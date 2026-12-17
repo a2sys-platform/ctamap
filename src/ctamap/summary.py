@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
-from . import info
+from . import info, overlay
 from .diff import segments
 from .mapjson import inverted_segments
 from .perturb import flagged_kinds
@@ -34,7 +34,7 @@ def _seg_kind(name: str) -> tuple:
     return kind, None, rest
 
 
-def summarize(m: Mapping, top: int = 10) -> dict:
+def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT) -> dict:
     span = float(m.get("span_us") or 0.0)
     tot = dict(m.get("totals_us", {}))
     nodes = m.get("nodes", [])
@@ -90,7 +90,9 @@ def summarize(m: Mapping, top: int = 10) -> dict:
         "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["hints"]],
         "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["below"]],
         "clock": ({"latency_ns": clk.get("latency_ns"), "residual_mad_ns": clk.get("residual_mad_ns"),
-                   "pairs": clk.get("pairs"), "ranks": len(clk.get("offset_ns", {}) or {}) or None}
+                   "pairs": clk.get("pairs"),
+                   "ranks": len(clk.get("offset_ns", {}) or {}) or len(m.get("ranks") or m.get("rank_counters") or {})
+                   or None}
                   if clk else None),
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
@@ -101,6 +103,7 @@ def summarize(m: Mapping, top: int = 10) -> dict:
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
     }
+    out["overlay"] = overlay.summary_block(m, on_span, by_kind[:top], top, hbm_low) if cnt else None  # added last
     return out
 
 
@@ -156,11 +159,13 @@ def render_text(s: Mapping) -> str:
     if cn:
         L.append("counters_mean_pct: " + ", ".join(f"{k} {v}" for k, v in cn["step_mean_pct"].items())
                  + f" (pass: {cn['pass']})")
+    if s.get("overlay"):
+        L += overlay.render_text(s["overlay"])
     return "\n".join(L)
 
 
-def summary(m: Mapping, top: int = 10, fmt: str = "text") -> str:
+def summary(m: Mapping, top: int = 10, fmt: str = "text", hbm_low: float = overlay.HBM_LOW_PCT) -> str:
     import json
 
-    s = summarize(m, top)
+    s = summarize(m, top, hbm_low)
     return json.dumps(s, indent=1, sort_keys=False) if fmt == "json" else render_text(s)

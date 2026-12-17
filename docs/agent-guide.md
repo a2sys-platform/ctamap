@@ -20,6 +20,7 @@ unstamped step time (`summary` prints it as `decision:`).
 ```bash
 ctamap summary MAP.json.gz                 # read this first: compact text, stable keys
 ctamap summary MAP.json.gz --json          # the same as ctamap.summary/1 JSON
+ctamap summary MAP.json.gz --launch KERNEL[:N]   # one launch: row groups, phases per lane, counters (ctamap.launch/1)
 ctamap view MAP.json.gz -o map.html [--launch KERNEL]     # for a human; --launch opens on one launch
                                                           # (--window=T0:T1 µs; use "=" when T0 is negative)
 ctamap export MAP.json.gz --png map.png [--launch KERNEL] # a picture you can look at
@@ -56,6 +57,29 @@ clock: 2 GPUs aligned by one latency 5340 ns over 64 pairs, median |residual| 52
 - `perturbation`: if the kernel you study is flagged (moved > 5 %), its stamped segments are less reliable; lower its
   level (`-DCTAMAP_LEVEL=1`) or stamp fewer kernels and compare.
 - `clock` (several GPUs): compare `median |residual|` with the waits you reason about; sub-µs waits below it are noise.
+
+### The counter overlay (maps with counter strips)
+
+`summary` ends with what the hardware did during each item (CUPTI PM sampling, device-wide, % of peak, one sample per
+`interval_ns`): `mean/min` on this GPU, and `GPUs lo-hi` = the range of every GPU's mean over the same interval.
+
+```
+overlay_by_kind (during the kind's work segments on the path):
+  kind                µs dram_rd dram_wr      sm  tensor   warps  nvl_rx  nvl_tx  | GPUs  dram_rd       sm
+  cu_moe_w13      1123.7  45/0     6/0    98/18    6/0    46/3     0/0     0/0    |         45-47    93-98
+overlay_phases (CTAs on the path; a phase runs from the previous mark to its own; ...):
+  cu_moe_w13: 43 launches, 3 CTAs on the path; compute 8 warps (compute+epilogue)
+    compute mma     9.31  47/0     6/0    99/20    6/0    47/3     0/0     0/0    |         47-53    94-99
+hbm_idle: 1569.6 µs (22.9% of path) with DRAM read < 10% while no compute CTA works or the path waits, ...
+```
+
+- A kernel on the path with low `dram_rd` and low `tensor` in its main phase is bound by neither HBM nor tensor pipes:
+  latency, synchronization or too little parallelism (check `warps`).
+- `dram_rd` near the HBM roofline (~80-90 % on H100) in a phase: that phase is bandwidth-bound; fewer bytes win.
+- `hbm_idle` is time the HBM could be streaming the next weights: the largest intervals name the path work around them
+  (prefetch / overlap candidates). `--hbm-low PCT` changes the threshold (default 10 %).
+- A wide `GPUs` range on one item: the GPUs do not do the same thing then (skew; compare `rank_counters` in the viewer).
+- Phases shorter than one sample (2 µs) read their neighbours too; trust phases of several samples.
 
 ## Proposing
 

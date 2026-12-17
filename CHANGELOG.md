@@ -1,7 +1,15 @@
 # Changelog
 
 All notable changes are listed here. Versions follow semantic versioning; schemas are versioned separately
-(`ctamap.map/1`, `ctamap.summary/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`).
+(`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`).
+
+## Unreleased
+
+- `summary` carries the counter overlay (`overlay` key, text tables): counters (mean/min, range over every GPU) during
+  each top segment, each kernel kind's work on the path and each phase of the CTAs on the path; HBM-idle time (DRAM read
+  below `--hbm-low` while nothing computes or the path waits) with its largest intervals.
+- `summary --launch KERNEL[:N]`: one launch in detail, schema `ctamap.launch/1`.
+- `summary` clock line: GPU count from `ranks` / `rank_counters` when the clock block has no offsets.
 
 ## 0.1.0 - unreleased
 

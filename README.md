@@ -21,7 +21,7 @@ What a map shows (µSmith App. H item -> ctamap):
 | waits: producer still working vs handoff | gray vs orange hatch (+ SM slot and launch) |
 | amber bands: no compute warp working | no-compute bands; µs and % per GPU |
 | clocks of several GPUs aligned by one latency fitted to matched sends / receives | `clocks.fit_one_latency`; residual reported |
-| DRAM / compute utilisation on the same axis (CUPTI samples) | counter strips from CUPTI PM sampling (DRAM, SM, tensor, NVLink, L2...) |
+| DRAM / compute utilisation on the same axis (CUPTI samples) | counter strips from CUPTI PM sampling (DRAM, SM, tensor, NVLink, L2...); `summary` prints them per segment, kind and phase, plus HBM-idle time |
 | a map per version, compared segment by segment; proposals name the segment and the target | `ctamap store`, `ctamap diff`, `ctamap propose` |
 | the timer writes slow the step: the measurement without them decides | perturbation block in every map, outlined in the viewer, printed by `summary` |
 

@@ -69,7 +69,30 @@ Maps written before the schema field existed (the engine ctamap came from) are r
 `producer_working_us`, `segments`), `top_segments` (`segment`, `kind`, `us`, `pct_of_path`, `fix`), `overlapped_waits`,
 `by_kind`, `no_compute` (`us`, `pct`, `gaps`, `longest_us`), `opaque`, `opaque_below`, `clock`, `perturbation`
 (`step`, `threshold_pct`, `flagged_kernels`, `flagged_nodes`, `top_segments_on_flagged_us`), `counters`
-(`labels`, `step_mean_pct`, `interval_ns`, `pass`), `decision_rule`. Key order is fixed.
+(`labels`, `step_mean_pct`, `interval_ns`, `pass`), `decision_rule`, `overlay` (added; `null` without counters).
+Key order is fixed.
+
+`overlay`: the counter strips over the summary's items. `labels`, `short` (label -> column name), `interval_ns`,
+`gpus` (strips on this map: 1, or every GPU's from `rank_counters`), `rank`; `top_segments` (`segment`, `us`,
+`counters`, `ranks`), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`: during the kind's work segments on
+the path), `phases` (per kernel kind with warp records on the path: `kind`, `launches`, `ctas`, `lanes` (`compute` /
+`loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median warp,
+`at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (`threshold_pct`, `us`, `pct_of_path`,
+`no_compute_us`, `path_wait_us`, `intervals`, `largest`: `start`, `end`, `us`, `during`, `before`, `after` (path
+work), `ranks`). `counters`: label -> `mean` (time-weighted, % of peak) and `min` (one interval: the lowest sample inside
+it; several: the lowest per-interval mean; never above the mean); `ranks`: label -> `lo`, `hi`, `lo_rank`, `hi_rank`,
+`n` over the GPUs' means on the same interval. A phase runs from the previous mark the warp passed to its own mark
+(`waited`: resident, not yet released).
+
+## `ctamap.launch/1` - `ctamap summary MAP --launch KERNEL[:N] --json`
+
+One launch (the longest of a kernel on the path, or the N-th in path order; a node name also works): `node`, `kind`,
+`grid`, `ctas`, `start`, `end`, `us`, `launch_index`, `launches_on_path`, `phases`, `roles`, `before` / `after` (the
+path segments around it), `segments` (its path segments, the handoff out of it included, each with `counters`,
+`ranks`), `overlay` (`labels`..., `launch`: counters over first start .. last end), `jobs` (row groups: `job`, `ctas`,
+`n`, `first_start`, `first_waited`, `last_end`, `path_ctas`, `cta_spans` (`wait` start..waited, `work` waited..main or
+end, `tail` main..end: `ctas`, `us_median`, `us_max`, counters over all of them), `warp_ctas`, `lanes` (up to 3 CTAs
+with warp records: `cta`, `on_path`, `lane`, `warps`, `roles`, `rows`: `phase`, `start`, `us`, counters))).
 
 Segment names (`top_segments.segment`, `ctamap diff`, `ctamap propose --segment`): `work <node>`, `handoff <producer> ->
 <node>`, `producer-working <producer> -> <node>`, `slot <node>`, `launch <node>`; proposals also accept

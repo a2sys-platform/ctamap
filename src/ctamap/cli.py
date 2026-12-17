@@ -3,7 +3,7 @@
     ctamap build    --raw RAW.json [--edges E.json | --streams S.json] [--cupti C.json] [--perturbation P.json]
                     [--meta k=v ...] -o MAP.json.gz
     ctamap build    --rewalk MAP [--edges E.json] -o MAP2.json.gz     (walk a stored map's CTA rows again)
-    ctamap summary  MAP [--json] [--top N]
+    ctamap summary  MAP [--json] [--top N] [--hbm-low PCT] [--launch KERNEL[:N]]
     ctamap view     MAP [-o MAP.html] [--launch KERNEL[:N] | --window T0:T1] [--tracks N]
     ctamap export   MAP (--perfetto OUT.json | --png OUT.png [--renderer auto|browser|matplotlib]) [--launch ...]
     ctamap diff     PREV CUR [--json OUT] [--top N]  |  --root R --key K [--version V]
@@ -95,7 +95,18 @@ def cmd_build(a) -> int:
 def cmd_summary(a) -> int:
     from .summary import summary
 
-    print(summary(mapjson.load(a.map), a.top, "json" if a.json else "text"))
+    m = mapjson.load(a.map)
+    if a.launch:
+        from .overlay import launch_detail, render_launch
+
+        k, _, n = a.launch.partition(":")
+        try:
+            d = launch_detail(m, k, int(n) if n else None)
+        except KeyError as e:
+            raise SystemExit(str(e).strip("'\""))
+        print(json.dumps(d, indent=1) if a.json else render_launch(d))
+        return 0
+    print(summary(m, a.top, "json" if a.json else "text", hbm_low=a.hbm_low))
     return 0
 
 
@@ -226,6 +237,8 @@ def main(argv=None) -> int:
     p.add_argument("map")
     p.add_argument("--json", action="store_true")
     p.add_argument("--top", type=int, default=10)
+    p.add_argument("--launch", help="KERNEL[:N]: one launch in detail (phases per CTA row group, with counters)")
+    p.add_argument("--hbm-low", type=float, default=10.0, help="DRAM read %% below which HBM counts as idle")
     p.set_defaults(fn=cmd_summary)
     for name, fn, hlp in (("view", cmd_view, "interactive self-contained HTML"),
                           ("export", cmd_export, "Perfetto / Chrome trace JSON and PNG")):

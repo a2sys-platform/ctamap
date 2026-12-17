@@ -1,0 +1,135 @@
+"""Counter overlay in `summary` (per segment, per kind, per phase, HBM idle) and `summary --launch`: a synthetic map
+with known counters, and a slice of a measured 8-GPU decode step map (tests/data/dsv_slice_w13.json.gz)."""
+import json
+import os
+
+import pytest
+from common import small_map
+
+from ctamap import mapjson, overlay, summary
+from ctamap.cli import main
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SLICE = os.path.join(HERE, "data", "dsv_slice_w13.json.gz")
+LABELS = ["dram_read_pct", "sm_active_pct", "tensor_pct"]
+
+
+def counters(dram_hi=50.0, dram_lo=5.0):
+    """10 µs samples over [0, 1000): DRAM read high before 300 µs, low after; SM busy before 520; tensor = t / 10."""
+    rows = []
+    for t in range(0, 1000, 10):
+        rows.append([float(t), float(t + 10), dram_hi if t < 300 else dram_lo, 100.0 if t < 520 else 0.0, t / 10.0])
+    return {"labels": list(LABELS), "metrics": list(LABELS), "interval_ns": 10000, "samples": rows}
+
+
+def synth():
+    m = small_map()
+    m["counters"] = counters()
+    m["rank_counters"] = {"0": counters(), "1": counters(dram_hi=30.0, dram_lo=1.0)}
+    return m
+
+
+def test_strips_mean_min_and_partial_samples():
+    st = overlay.Strips(counters())
+    s = st.stats([(10.0, 310.0)])
+    assert s["dram_read_pct"]["mean"] == pytest.approx((290 * 50 + 10 * 5) / 300, abs=0.05)
+    assert s["dram_read_pct"]["min"] == 5.0 and s["sm_active_pct"] == {"mean": 100.0, "min": 100.0}
+    # an interval inside one sample reads that sample
+    assert st.stats([(302.0, 304.0)])["dram_read_pct"] == {"mean": 5.0, "min": 5.0}
+    # several intervals: time-weighted mean, min = lowest per-interval mean
+    s2 = st.stats([(0.0, 100.0), (500.0, 600.0)])
+    assert s2["dram_read_pct"]["mean"] == pytest.approx(27.5) and s2["dram_read_pct"]["min"] == 5.0
+    assert s2["tensor_pct"]["min"] == pytest.approx(4.5)  # mean of 0.5 + 1.5 + ... over [0, 100)
+    assert st.stats([(2000.0, 2100.0)]) is None and st.stats([]) is None
+
+
+def test_summary_overlay_synthetic():
+    s = summary.summarize(synth(), top=5)
+    ov = s["overlay"]
+    assert list(s)[-1] == "overlay" and ov["labels"] == LABELS and ov["gpus"] == 2
+    seg = {r["segment"]: r for r in ov["top_segments"]}
+    g = seg["work l0.gemm"]
+    assert g["counters"]["dram_read_pct"]["mean"] == pytest.approx(48.5, abs=0.05)
+    assert g["ranks"]["dram_read_pct"]["lo_rank"] == 1 and g["ranks"]["dram_read_pct"]["hi"] == g["counters"][
+        "dram_read_pct"]["mean"]
+    assert seg["handoff l0.ar -> l0.small"]["counters"]["sm_active_pct"]["mean"] == 0.0
+    kind = {r["kind"]: r for r in ov["by_kind"]}
+    assert kind["big_gemm"]["work_us"] == 550.0 and kind["big_gemm"]["segments"] == 2
+    assert kind["big_gemm"]["counters"]["dram_read_pct"]["mean"] == pytest.approx(
+        (290 * 50 + 10 * 5 + 250 * 5) / 550, abs=0.1)
+    ph = {k["kind"]: k for k in ov["phases"]}
+    assert set(ph) == {"big_gemm", "attn"}
+    rows = {(r["lane"], r["phase"]): r for r in ph["big_gemm"]["rows"]}
+    assert rows[("compute", "main")]["us"] == 40.0 and rows[("loader", "end")]["us"] == 180.0
+    assert rows[("compute", "main")]["counters"]["dram_read_pct"]["mean"] == 50.0
+    arows = [r["phase"] for r in ph["attn"]["rows"]]
+    assert arows == ["waited", "pages", "combine", "end"]
+    pages = ph["attn"]["rows"][1]
+    assert pages["us"] == 80.0 and pages["counters"]["dram_read_pct"]["mean"] == 5.0
+    h = ov["hbm_idle"]
+    # DRAM low from 300 µs; no compute [310,320], [520,700], [740,750]; path waits [310,320], [630,700]
+    assert h["us"] == 200.0 and h["no_compute_us"] == 200.0 and h["path_wait_us"] == 80.0
+    big = h["largest"][0]
+    assert (big["start"], big["end"]) == (520.0, 700.0) and big["during"][0] == "no compute"
+    assert big["during"][1] == "handoff l0.ar -> l0.small" and big["before"] == "l0.attn" and big["after"] == "l0.small"
+    assert big["ranks"]["hi"] == 5.0
+    t = summary.render_text(s)
+    for key in ("overlay:", "overlay_top_segments:", "overlay_by_kind", "overlay_phases", "hbm_idle:"):
+        assert key in t
+    assert "dram_rd" in t and "48/5" in t
+    json.loads(summary.summary(synth(), fmt="json"))
+    # a higher threshold counts more idle time
+    assert summary.summarize(synth(), hbm_low=60.0)["overlay"]["hbm_idle"]["us"] > 200.0
+
+
+def test_summary_without_counters_has_no_overlay():
+    s = summary.summarize(small_map())
+    assert s["overlay"] is None and "overlay" not in summary.render_text(s)
+
+
+def test_launch_detail_synthetic(capsys):
+    d = overlay.launch_detail(synth(), "attn")
+    assert d["schema"] == "ctamap.launch/1" and d["node"] == "l0.attn" and d["us"] == 220.0
+    assert d["before"] == "work l0.gemm" and d["after"] == "work l0.ar"
+    segs = {s["segment"] for s in d["segments"]}
+    assert {"work l0.attn", "handoff l0.gemm -> l0.attn", "producer-working l0.gemm -> l0.attn"} <= segs
+    j = d["jobs"][0]
+    assert j["n"] == 1 and j["path_ctas"] == [0]
+    assert [r["phase"] for r in j["lanes"][0]["rows"]] == ["waited", "pages", "combine", "end"]
+    with pytest.raises(KeyError):
+        overlay.launch_detail(synth(), "nope")
+
+
+def test_real_slice_summary_and_launch(capsys):
+    m = mapjson.load(SLICE)
+    assert not mapjson.validate(m)
+    s = summary.summarize(m, top=6)
+    ov = s["overlay"]
+    assert ov["gpus"] == 8 and ov["interval_ns"] == 2000 and "dram_read_pct" in ov["labels"]
+    w13 = next(r for r in ov["top_segments"] if r["segment"] == "work layers.12.ffn.moe.w13")
+    dr = w13["counters"]["dram_read_pct"]
+    assert 30.0 < dr["mean"] < 60.0 and dr["min"] <= dr["mean"]
+    assert w13["ranks"]["dram_read_pct"]["n"] == 8
+    assert w13["ranks"]["dram_read_pct"]["lo"] <= w13["ranks"]["dram_read_pct"]["hi"]
+    ph = {k["kind"]: k for k in ov["phases"]}
+    rows = {(r["lane"], r["phase"]): r for r in ph["cu_moe_w13"]["rows"]}
+    assert ph["cu_moe_w13"]["ctas"] == 3  # the slot chain: three CTAs of the launch on the path
+    mma = rows[("compute", "mma")]
+    assert mma["us"] > 5.0 and mma["counters"]["dram_read_pct"]["mean"] > rows[("compute", "waited")]["counters"][
+        "dram_read_pct"]["mean"]
+    assert ov["hbm_idle"]["us"] >= 0.0
+    t = summary.render_text(s)
+    tail = t.split("overlay:", 1)[1].splitlines()
+    assert len(tail) < 120 and max(len(x) for x in tail) < 200  # compact, read by language models
+    # CLI: --launch prints one launch with its row groups and phases
+    assert main(["summary", SLICE, "--launch", "layers.12.ffn.moe.w13"]) == 0
+    out = capsys.readouterr().out
+    assert "schema: ctamap.launch/1" in out and "job compute+epilogue" in out and "mma" in out
+    assert main(["summary", SLICE, "--launch", "moe_w13:0", "--json"]) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d["node"] == "layers.12.ffn.moe.w13" and d["ctas"] == 1404 and d["overlay"]["gpus"] == 8
+    unrec = next(j for j in d["jobs"] if j["job"] == "unrecorded")
+    assert unrec["n"] == 1401 and {r["phase"] for r in unrec["cta_spans"]} == {"wait", "work", "tail"}
+    assert main(["summary", SLICE, "--hbm-low", "20"]) == 0 and "DRAM read < 20%" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["summary", SLICE, "--launch", "no_such_kernel"])
