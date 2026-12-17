@@ -1,0 +1,111 @@
+"""Code-generation side effects of stamping, checked on a real compiler.
+
+- ``strip_source(src)``: the source with every ctamap mark, the include and the stamp parameter removed - the
+  uninstrumented kernel as its author would have written it.
+- ``off_identity(src, kernels)``: the normal build (CTAMAP off) of the instrumented source against the build of the
+  stripped source; the kernels' machine code (the ``.text.<kernel>`` sections of the two cubins) must be byte-identical.
+  That is the "default build is free of instrumentation" guarantee.
+- ``compare(normal, stamped, block_threads)``: registers, local memory (spills), static shared memory and occupancy
+  of the two builds; ``occupancy_changed`` is a failure (``ctamap check-kernel --build`` exits non-zero), more
+  registers within the same occupancy is reported.
+"""
+from __future__ import annotations
+
+import re
+import struct
+from typing import Mapping, Optional, Sequence
+
+_MARK = re.compile(r"\bCTAMAP_[A-Z_]+\b")
+
+
+def _balanced(src: str, i: int) -> int:
+    """Index after the parenthesised group starting at src[i] == '('."""
+    depth = 0
+    for j in range(i, len(src)):
+        if src[j] == "(":
+            depth += 1
+        elif src[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    raise ValueError("unbalanced parentheses")
+
+
+def strip_source(src: str) -> str:
+    """Remove ``#include <ctamap/ctamap.cuh>``, ``CTAMAP_PARAM`` / ``CTAMAP_FWD_PARAM`` / ``CTAMAP_FWD`` and every
+    ``CTAMAP_*(...)`` statement (with its ``;``)."""
+    src = re.sub(r'^[ \t]*#[ \t]*include[ \t]*[<"]ctamap/ctamap\.cuh[>"][^\n]*\n', "", src, flags=re.M)
+    out, i = [], 0
+    for m in _MARK.finditer(src):
+        if m.start() < i:
+            continue
+        out.append(src[i:m.start()])
+        j = m.end()
+        k = j
+        while k < len(src) and src[k] in " \t":
+            k += 1
+        if k < len(src) and src[k] == "(":
+            j = _balanced(src, k)
+            k = j
+            while k < len(src) and src[k] in " \t":
+                k += 1
+            if k < len(src) and src[k] == ";":
+                j = k + 1
+        i = j
+    out.append(src[i:])
+    return "".join(out)
+
+
+def elf_sections(cubin: bytes) -> dict:
+    """{section name: bytes} of an ELF64 cubin."""
+    if cubin[:4] != b"\x7fELF" or cubin[4] != 2:
+        raise ValueError("not an ELF64 cubin")
+    shoff, = struct.unpack_from("<Q", cubin, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", cubin, 0x3A)
+    hdrs = []
+    for k in range(shnum):
+        o = shoff + k * shentsize
+        name, typ, flags, addr, off, size = struct.unpack_from("<IIQQQQ", cubin, o)
+        hdrs.append((name, typ, off, size))
+    _, _, so, ss = hdrs[shstrndx]
+    strtab = cubin[so:so + ss]
+    out = {}
+    for name, typ, off, size in hdrs:
+        n = strtab[name:strtab.index(b"\0", name)].decode()
+        out[n] = b"" if typ == 8 else cubin[off:off + size]  # SHT_NOBITS
+    return out
+
+
+def text_of(cubin: bytes, kernel: str) -> Optional[bytes]:
+    secs = elf_sections(cubin)
+    for n, b in secs.items():
+        if n.startswith(".text.") and (n[6:] == kernel or kernel in n[6:]):
+            return b
+    return None
+
+
+def off_identity(src: str, kernels: Sequence[str], arch: Optional[str] = None, defines: Sequence[str] = ()) -> dict:
+    """Compile the instrumented source with CTAMAP off and the stripped source; compare each kernel's machine code."""
+    from .nvrtc import compile_cubin
+
+    a, _ = compile_cubin(src, defines, arch)
+    b, _ = compile_cubin(strip_source(src), defines, arch)
+    res = {}
+    for k in kernels:
+        ta, tb = text_of(a, k), text_of(b, k)
+        res[k] = {"identical": ta is not None and ta == tb, "bytes": [None if ta is None else len(ta),
+                                                                      None if tb is None else len(tb)]}
+    return {"identical": all(v["identical"] for v in res.values()), "kernels": res}
+
+
+def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
+    """``normal`` / ``stamped``: ``nvrtc.Kernel.attrs(block_threads)`` of the two builds."""
+    out = {k: [normal.get(k), stamped.get(k)] for k in ("regs", "local_bytes", "static_smem", "occupancy")}
+    out["occupancy_changed"] = (normal.get("occupancy") is not None
+                                and normal.get("occupancy") != stamped.get("occupancy"))
+    out["spills_added"] = (stamped.get("local_bytes") or 0) > (normal.get("local_bytes") or 0)
+    out["smem_changed"] = normal.get("static_smem") != stamped.get("static_smem")
+    out["regs_added"] = (stamped.get("regs") or 0) - (normal.get("regs") or 0)
+    out["over_reg_budget"] = out["regs_added"] > reg_budget
+    out["ok"] = not (out["occupancy_changed"] or out["smem_changed"])
+    return out

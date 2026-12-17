@@ -1,0 +1,75 @@
+"""Map document (schema, round trip, legacy upgrade) and what info / summary read from it."""
+import json
+
+import pytest
+from common import small_map
+
+from ctamap import info as MI
+from ctamap import mapjson, summary
+
+
+def test_roundtrip_and_validate(tmp_path):
+    m = small_map()
+    for name in ("m.json", "m.json.gz"):
+        p = str(tmp_path / name)
+        mapjson.save(m, p)
+        assert mapjson.load(p) == m
+    assert mapjson.validate(m) == []
+    bad = small_map()
+    bad["path"][0]["kind"] = "nap"
+    bad["nodes"][0]["ctas"][0] = [0, 0, 5.0, 4.0, None]
+    bad["edges"].append(["nope", "l0.attn", "completion"])
+    errs = mapjson.validate(bad)
+    assert any("kind" in e for e in errs) and any("columns" in e for e in errs) and any("unknown node" in e
+                                                                                          for e in errs)
+    assert mapjson.validate({"schema": "x"})[0].startswith("missing")
+
+
+def test_legacy_upgrade_and_unknown_schema():
+    m = small_map()
+    del m["schema"]
+    m["nodes"][3]["cupti"] = True
+    u = mapjson.upgrade(m)
+    assert u["schema"] == mapjson.SCHEMA and u["nodes"][3]["source"] == "cupti" and u["nodes"][0]["source"] == "stamp"
+    with pytest.raises(ValueError):
+        mapjson.upgrade({"schema": "ctamap.map/99"})
+
+
+def test_compute_gaps_comm_not_compute():
+    g = MI.compute_gaps(small_map())
+    assert g["gaps"] == [[0.0, 10.0], [310.0, 320.0], [520.0, 700.0], [740.0, 750.0]]
+    assert g["no_compute_us"] == 210.0 and g["pct"] == 21.0
+    m = small_map()
+    m["nodes"][2]["comm"] = False  # an explicit flag wins over the name
+    assert MI.compute_gaps(m)["no_compute_us"] == 110.0
+
+
+def test_opaque_jobs_lanes_window():
+    o = MI.opaque(small_map())
+    assert [h["kernel"] for h in o["hints"]] == ["big_gemm"]  # attn / ar have named phases, small is < 50 µs
+    assert [b["kernel"] for b in o["below"]] == ["small"]
+    n = small_map()["nodes"][0]
+    assert [j["job"] for j in MI.cta_jobs(n)] == ["tma_load", "unrecorded"]
+    ln = MI.lanes(n, 0)
+    assert ln["loader"]["roles"] == ["tma_load"] and ln["compute"]["start"] == 10.0
+    w = MI.window(small_map(), 300.0, 520.0)
+    assert w["span_us"] == 220.0 and {x["name"] for x in w["nodes"]} == {"l0.gemm", "l0.attn", "l0.ar"}
+    assert MI.find_launch(small_map(), "big_gemm") == (0.0, 310.0, "l0.gemm")
+
+
+def test_summary_text_and_json_stable():
+    m = small_map()
+    m["perturbation"] = {"threshold_pct": 5.0, "flagged": ["big_gemm"],
+                         "step": {"unstamped_us": 950.0, "stamped_us": 1000.0, "delta_pct": 5.26}}
+    s = summary.summarize(m)
+    assert s["schema"] == "ctamap.summary/1"
+    assert list(s) == ["schema", "map", "path", "top_segments", "overlapped_waits", "by_kind", "no_compute", "opaque",
+                       "opaque_below", "clock", "perturbation", "counters", "decision_rule"]
+    assert s["top_segments"][0] == {"segment": "work l0.gemm", "kind": "work", "us": 300.0, "pct_of_path": 30.0,
+                                    "fix": "the kernel's own work: faster code (or less work) in l0.gemm"}
+    assert s["path"]["producer_working_us"] == 10.0 and s["no_compute"]["us"] == 210.0
+    assert s["perturbation"]["flagged_nodes"] == 2 and "950.0" in s["decision_rule"]
+    t = summary.render_text(s)
+    for key in ("path_us:", "perturbation:", "decision:", "top_segments", "no_compute:", "opaque", "clock:"):
+        assert key in t
+    json.loads(summary.summary(m, fmt="json"))

@@ -1,0 +1,461 @@
+"""Hardware-counter timeline of a GPU (CUPTI PM sampling) for the counter strips of the map (µSmith §3.2: "overlay
+these stamps on hardware counters sampled by Nsight Compute or CUPTI").
+
+PM sampling reads the GPU's performance monitors every ``interval_ns`` of GPU time, device-wide (not per SM or per
+kernel), with no kernel replay: the work runs once and the samples are a time series that lines up with the stamps.
+``native/pm_sampler.cpp`` wraps CUPTI's PM sampling and profiler-host APIs behind a C API; ``build()`` compiles it on
+the GPU machine against the CUPTI headers it finds (``$CUPTI_HOME``, ``$CUDA_HOME/extras/CUPTI``, or the
+``nvidia-cuda-cupti`` wheel).
+
+Use (GPU machine)::
+
+    s = PmSampler(device=0, metrics=pick_metrics(0), interval_ns=2000)   # seconds: build BEFORE the work
+    s.start(); ... the step ...; synchronize; tl = s.stop()
+    s.close()
+
+Pitfall (measured on H100, CUPTI 12.8, 7 metrics at 2 µs): the hardware buffer (512 MiB, KEEP_OLDEST) holds only
+~100-200 ms of samples, busy or idle; a longer window makes ``stop`` fail with ``cuptiPmSamplingDecodeData``:
+CUPTI_ERROR_OUT_OF_MEMORY (hardware-buffer overflow). Opening a sampler takes seconds, so open first, start right
+before the work, stop right after it. On several GPUs open every sampler first and only then start them all.
+
+``Timeline`` (CPU-testable) holds the samples; ``strips`` cuts them to a window and converts times to the map's µs
+axis. Sample timestamps are on CUPTI's clock, not %globaltimer: ``align_to_stamps`` / ``align.pm_to_kernels`` find
+the offset by correlating the SM-active strip with the CTA or kernel occupancy of the same window.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import subprocess
+from dataclasses import dataclass, field
+from typing import Mapping, Optional, Sequence
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = os.path.join(HERE, "native", "pm_sampler.cpp")
+
+# What the strips show, as (label, candidate metric names in preference order). The first candidate the chip's
+# PM sampling accepts is used (pick_metrics); names verified on H100 (GH100) by tests/gpu/prof/pm_probe.py.
+STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("dram_read_pct", ("dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+                       "dramc__read_throughput.avg.pct_of_peak_sustained_elapsed")),
+    ("dram_write_pct", ("dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+                        "dramc__write_throughput.avg.pct_of_peak_sustained_elapsed")),
+    ("sm_active_pct", ("sm__cycles_active.avg.pct_of_peak_sustained_elapsed",)),
+    ("tensor_pct", ("sm__pipe_tensor_op_hmma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+                    "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+                    "sm__inst_executed_pipe_tensor_op_hmma.avg.pct_of_peak_sustained_elapsed")),
+    ("warps_active_pct", ("sm__warps_active.avg.pct_of_peak_sustained_elapsed",)),
+    ("l2_pct", ("lts__t_sectors.avg.pct_of_peak_sustained_elapsed",
+                "lts__t_bytes.avg.pct_of_peak_sustained_elapsed")),
+    ("nvlink_rx_pct", ("nvlrx__bytes.avg.pct_of_peak_sustained_elapsed",
+                       "nvlrx__bytes_data_user.avg.pct_of_peak_sustained_elapsed")),
+    ("nvlink_tx_pct", ("nvltx__bytes.avg.pct_of_peak_sustained_elapsed",
+                       "nvltx__bytes_data_user.avg.pct_of_peak_sustained_elapsed")),
+)
+
+
+# ------------------------------------------------------------------------------------------- timeline (CPU)
+
+
+@dataclass
+class Timeline:
+    """Samples of one device: per sample [t0, t1) ns on the sampler's clock and one value per metric."""
+
+    metrics: list[str]
+    labels: list[str]
+    t0: list[int]
+    t1: list[int]
+    values: list[list[float]]  # samples x metrics
+    interval_ns: int = 0
+    offset_ns: float = 0.0  # added to t0/t1 to put them on %globaltimer (align)
+    overflow: bool = False
+    meta: dict = field(default_factory=dict)
+
+    def __len__(self) -> int:
+        return len(self.t0)
+
+    def clean(self, max_dev_ns: float = 60e9) -> int:
+        """Drop samples without a valid time (t0 == 0, t1 <= t0, or more than ``max_dev_ns`` from the median start:
+        seen with CUPTI 13 for the first sample of a window). Returns the number dropped."""
+        if not self.t0:
+            return 0
+        from statistics import median as _med
+
+        m = _med(self.t0)
+        keep = [i for i, (a, b) in enumerate(zip(self.t0, self.t1)) if a > 0 and b > a and abs(a - m) <= max_dev_ns]
+        dropped = len(self.t0) - len(keep)
+        self.t0 = [self.t0[i] for i in keep]
+        self.t1 = [self.t1[i] for i in keep]
+        self.values = [self.values[i] for i in keep]
+        self.meta["dropped_samples"] = self.meta.get("dropped_samples", 0) + dropped
+        return dropped
+
+    def to_json(self) -> dict:
+        return {"metrics": self.metrics, "labels": self.labels, "t0": self.t0, "t1": self.t1,
+                "values": self.values, "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
+                "overflow": self.overflow, "meta": self.meta}
+
+    @classmethod
+    def from_json(cls, d: Mapping) -> "Timeline":
+        return cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
+                   [list(map(float, v)) for v in d["values"]], int(d.get("interval_ns", 0)),
+                   float(d.get("offset_ns", 0.0)), bool(d.get("overflow", False)), dict(d.get("meta", {})))
+
+    def strips(self, origin_ns: int, span_ns: float, pad_ns: float = 0.0) -> dict:
+        """The samples that overlap [origin - pad, origin + span + pad] on %globaltimer, as the map's strips:
+        ``{"labels", "metrics", "samples": [[t0_us, t1_us, v...], ...]}`` with times relative to ``origin_ns``."""
+        lo, hi = -pad_ns, span_ns + pad_ns  # relative to origin; integer differences first (float64 step at 1e18)
+        rows = []
+        for a, b, v in zip(self.t0, self.t1, self.values):
+            a2, b2 = float(a - origin_ns) + self.offset_ns, float(b - origin_ns) + self.offset_ns
+            if b2 < lo or a2 > hi:
+                continue
+            rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + [round(x, 2) for x in v])
+        return {"labels": list(self.labels), "metrics": list(self.metrics), "interval_ns": self.interval_ns,
+                "offset_ns": self.offset_ns, "samples": rows}
+
+    def mean_in(self, start_ns: float, end_ns: float, base_ns: int = 0) -> list[Optional[float]]:
+        """Overlap-weighted mean of each metric over [start, end] (%globaltimer ns, relative to ``base_ns``); None
+        without samples."""
+        acc = [0.0] * len(self.metrics)
+        wsum = 0.0
+        for a, b, v in zip(self.t0, self.t1, self.values):
+            a2, b2 = float(a - base_ns) + self.offset_ns, float(b - base_ns) + self.offset_ns
+            w = min(b2, end_ns) - max(a2, start_ns)
+            if w <= 0:
+                continue
+            wsum += w
+            for i, x in enumerate(v):
+                acc[i] += w * x
+        return [x / wsum if wsum else None for x in acc]
+
+
+def align_offset(tl: Timeline, label: str, windows: Sequence[tuple[float, float]], search_ns: float = 200_000,
+                 step_ns: float = 250.0) -> tuple[float, float]:
+    """The offset (ns, added to sample times) that best lines the metric ``label`` up with known busy
+    ``windows`` on %globaltimer (marker kernels): maximises mean(inside) - mean(outside) over a grid of offsets
+    around the coarse guess (the difference of the first window's start and the first sample whose value is above
+    half the series' max). Returns (offset, contrast at that offset)."""
+    if label not in tl.labels:
+        raise KeyError(label)
+    k = tl.labels.index(label)
+    ser = [v[k] for v in tl.values]
+    if not ser:
+        raise ValueError("no samples")
+    mids = [(a + b) / 2.0 for a, b in zip(tl.t0, tl.t1)]
+    hi = max(ser)
+    first_hot = next((m for m, x in zip(mids, ser) if x >= hi / 2), mids[0])
+    guess = windows[0][0] - first_hot
+
+    def contrast(off: float) -> float:
+        ins, outs = [], []
+        for m, x in zip(mids, ser):
+            t = m + off
+            (ins if any(a <= t <= b for a, b in windows) else outs).append(x)
+        if not ins or not outs:
+            return -1e30
+        return sum(ins) / len(ins) - sum(outs) / len(outs)
+
+    best = (guess, contrast(guess))
+    n = int(search_ns / step_ns)
+    for i in range(-n, n + 1):
+        off = guess + i * step_ns
+        c = contrast(off)
+        if c > best[1]:
+            best = (off, c)
+    return best
+
+
+def occupancy_series(intervals: Sequence[tuple[float, float]], t0: float, dt: float, n: int,
+                     sms: int = 132):
+    """Mean number of resident CTAs / ``sms`` (capped at 1) in each of ``n`` bins of ``dt`` ns from ``t0``, from CTA
+    [start, end] intervals (%globaltimer ns): the stamp-side estimate of the SM-active strip. Uses the integral of
+    the coverage, I(x) = sum over a_i < x of (x - a_i) - sum over b_i < x of (x - b_i), at the bin edges."""
+    import numpy as np
+
+    iv = [(a, b) for a, b in intervals if b > a]
+    A = np.sort(np.array([a for a, _ in iv], dtype=np.float64))
+    B = np.sort(np.array([b for _, b in iv], dtype=np.float64))
+    cA, cB = np.concatenate([[0.0], np.cumsum(A)]), np.concatenate([[0.0], np.cumsum(B)])
+    E = t0 + dt * np.arange(n + 1, dtype=np.float64)
+    ka, kb = np.searchsorted(A, E), np.searchsorted(B, E)
+    I = (ka * E - cA[ka]) - (kb * E - cB[kb])
+    return np.minimum(np.diff(I) / dt / sms, 1.0)
+
+
+def align_to_stamps(tl: Timeline, intervals: Sequence[tuple[float, float]], label: str = "sm_active_pct",
+                    dt: float = 250.0, sms: int = 132, base_ns: int = 0) -> dict:
+    """The offset (ns, sample clock -> %globaltimer) that best lines the ``label`` strip up with the stamps'
+    occupancy (``occupancy_series`` of the CTA intervals of one stamped step, on %globaltimer): cross-correlation
+    over every shift that keeps the step inside the sampled window, on a ``dt`` grid. CUPTI's PM sample clock is not
+    %globaltimer (about 7.8 s apart on H100, measured on H100), and two clocks drift: align per window. Use a step that
+    occurs once in the window (a prefill), then apply the offset to the other steps of the same window. Returns
+    {"offset_ns", "corr" (Pearson at the best shift), "second_corr" (best shift more than 20 µs away)}.
+    ``intervals`` are relative to ``base_ns`` (an int: the step's origin), so no float64 holds a ~1e18 ns value."""
+    import numpy as np
+
+    if label not in tl.labels or not len(tl) or not intervals:
+        raise ValueError("no samples or no stamps")
+    k = tl.labels.index(label)
+    T0, T1 = int(min(tl.t0)), int(max(tl.t1))
+    npm = int((T1 - T0) / dt) + 1
+    pm = np.zeros(npm)
+    cnt = np.zeros(npm)
+    for a, b, v in zip(tl.t0, tl.t1, tl.values):  # ints: exact differences
+        i0, i1 = int((a - T0) / dt), max(int((b - T0) / dt), int((a - T0) / dt) + 1)
+        pm[i0:i1] += v[k]
+        cnt[i0:i1] += 1
+    pm = np.where(cnt > 0, pm / np.maximum(cnt, 1), np.nan)
+    pm = np.where(np.isnan(pm), np.nanmean(pm), pm)
+    G0 = min(a for a, _ in intervals)
+    G1 = max(b for _, b in intervals)
+    no = int((G1 - G0) / dt) + 1
+    if no >= npm:
+        raise ValueError("the step is longer than the sampled window")
+    occ = occupancy_series(intervals, G0, dt, no, sms)
+    o = occ - occ.mean()
+    if not np.any(o):
+        raise ValueError("flat occupancy")
+    # Pearson correlation for every shift s (pm[s:s+no] against occ)
+    c = np.correlate(pm, o, "valid")  # sum_k pm[s+k] * o[k]
+    w = np.ones(no)
+    s1 = np.correlate(pm, w, "valid")
+    s2 = np.correlate(pm * pm, w, "valid")
+    var = np.maximum(s2 - s1 * s1 / no, 1e-12)
+    r = c / np.sqrt(var * float((o * o).sum()))
+    best = int(np.nanargmax(r))
+    far = np.abs(np.arange(len(r)) - best) * dt > 20_000
+    second = float(np.nanmax(r[far])) if far.any() else None
+    # sample time T0 + s*dt lines up with base + G0: offset = base + G0 - (T0 + s*dt)
+    return {"offset_ns": float(base_ns - T0) + G0 - best * dt, "corr": float(r[best]), "second_corr": second,
+            "shifts": int(len(r))}
+
+
+# ------------------------------------------------------------------------------------------- native (GPU)
+
+
+def cupti_dirs() -> tuple[str, str]:
+    """(include dir, lib dir) of CUPTI: ``$CUPTI_HOME``, ``$CUDA_HOME/extras/CUPTI`` or ``$CUDA_HOME/targets/<arch>``
+    (CUDA toolkit), or the ``nvidia-cuda-cupti`` wheel."""
+    cands = []
+    if os.environ.get("CUPTI_HOME"):
+        cands.append(os.environ["CUPTI_HOME"])
+    cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
+    cands.append(os.path.join(cuda_home, "extras", "CUPTI"))
+    for t in ("x86_64-linux", "sbsa-linux", "aarch64-linux"):  # CUDA 13 toolkits keep CUPTI under targets/
+        cands.append(os.path.join(cuda_home, "targets", t))
+    try:
+        import nvidia.cuda_cupti as cc  # noqa: PLC0415
+
+        cands.append(list(cc.__path__)[0])
+    except ImportError:
+        pass
+    for root in cands:
+        inc = os.path.join(root, "include")
+        for lib in (os.path.join(root, "lib64"), os.path.join(root, "lib")):
+            if os.path.exists(os.path.join(inc, "cupti_pmsampling.h")) and os.path.isdir(lib):
+                return inc, lib
+    raise RuntimeError(f"no CUPTI with cupti_pmsampling.h (CUPTI >= 12.6) in {cands}; set CUPTI_HOME")
+
+
+def _libcupti(lib: str) -> str:
+    names = sorted(x for x in os.listdir(lib) if x.startswith("libcupti.so"))
+    if not names:
+        raise RuntimeError(f"no libcupti.so in {lib}")
+    return min(names, key=len)  # libcupti.so if present, else libcupti.so.<major>
+
+
+def build(out_dir: Optional[str] = None, cuda_home: Optional[str] = None) -> str:
+    """Compile native/pm_sampler.cpp into a shared library (cached by source content); returns its path."""
+    import hashlib
+
+    inc, lib = cupti_dirs()
+    cuda_home = cuda_home or os.environ.get("CUDA_HOME", "/usr/local/cuda")
+    with open(SOURCE, "rb") as f:
+        h = hashlib.sha256(f.read() + inc.encode()).hexdigest()[:12]
+    out_dir = out_dir or os.environ.get("CTAMAP_NATIVE_CACHE", os.path.join(os.path.expanduser("~"), ".cache",
+                                                                            "ctamap"))
+    os.makedirs(out_dir, exist_ok=True)
+    so = os.path.join(out_dir, f"libctamap_pms_{h}.so")
+    if os.path.exists(so):
+        return so
+    cxx = os.environ.get("CXX", "g++")
+    tmp = f"{so}.tmp{os.getpid()}"  # several ranks may build at once: each its own file, one rename wins
+    cmd = [cxx, "-O2", "-shared", "-fPIC", "-std=c++17", f"-I{inc}", f"-I{cuda_home}/include", SOURCE, "-o",
+           tmp, f"-L{lib}", f"-l:{_libcupti(lib)}", f"-Wl,-rpath,{lib}"]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if p.returncode != 0:
+        raise RuntimeError(f"pm_sampler build failed: {' '.join(cmd)}\n{p.stderr[-4000:]}")
+    os.replace(tmp, so)
+    return so
+
+
+class _Lib:
+    _inst = None
+
+    def __init__(self, path: str):
+        L = ctypes.CDLL(path)
+        L.pms_error.restype = ctypes.c_char_p
+        for fn in ("pms_chip", "pms_base_metrics"):
+            getattr(L, fn).argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+        L.pms_sub_metrics.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        L.pms_open.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_size_t]
+        L.pms_count.restype = ctypes.c_longlong
+        L.pms_read.restype = ctypes.c_longlong
+        L.pms_read.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+                               ctypes.POINTER(ctypes.c_double), ctypes.c_longlong]
+        L.pms_timestamp.restype = ctypes.c_uint64
+        self.L = L
+
+    @classmethod
+    def get(cls) -> "_Lib":
+        if cls._inst is None:
+            cls._inst = cls(build())
+        return cls._inst
+
+    def err(self) -> str:
+        return self.L.pms_error().decode(errors="replace")
+
+    def text(self, fn, *args) -> str:
+        n = fn(*args, None, 0)
+        if n < 0:
+            raise RuntimeError(self.err())
+        buf = ctypes.create_string_buffer(n + 16)
+        if fn(*args, buf, len(buf)) < 0:
+            raise RuntimeError(self.err())
+        return buf.value.decode(errors="replace")
+
+
+def chip(device: int = 0) -> str:
+    lib = _Lib.get()
+    return lib.text(lib.L.pms_chip, device)
+
+
+def base_metrics(device: int = 0) -> list[tuple[int, str]]:
+    """(metric type, base name) of every PM-sampling metric of the device's chip."""
+    lib = _Lib.get()
+    out = []
+    for ln in lib.text(lib.L.pms_base_metrics, device).splitlines():
+        t, _, name = ln.partition(" ")
+        if name:
+            out.append((int(t), name))
+    return out
+
+
+def sub_metrics(base: str, device: int = 0) -> tuple[list[str], str]:
+    lib = _Lib.get()
+    lines = lib.text(lib.L.pms_sub_metrics, device, base.encode()).splitlines()
+    desc = next((ln[2:] for ln in lines if ln.startswith("# ")), "")
+    return [ln for ln in lines if ln and not ln.startswith("# ")], desc
+
+
+def accepts(metrics: Sequence[str], device: int = 0) -> Optional[str]:
+    """None if PM sampling accepts this metric set in one pass, else CUPTI's reason."""
+    lib = _Lib.get()
+    h = lib.L.pms_open(device, ",".join(metrics).encode(), 100_000, 16 << 20, 16)
+    if h < 0:
+        return lib.err()
+    lib.L.pms_close(h)
+    return None
+
+
+def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS) -> list[tuple[str, str]]:
+    """(label, metric) of each strip whose first accepted candidate exists, then pruned until the set fits one
+    pass (dropping from the end)."""
+    chosen = []
+    for label, cands in strips:
+        for m in cands:
+            if accepts([m], device) is None:
+                chosen.append((label, m))
+                break
+    while chosen and accepts([m for _, m in chosen], device) is not None:
+        chosen.pop()
+    return chosen
+
+
+class PmSampler:
+    """One PM sampling session on one device (the process's CUDA context must exist).
+
+    The hardware buffer fills at the sampling rate whether kernels run or not: with the map's 7 strip metrics at
+    2 µs, 512 MiB held a 101 ms window and overflowed at 200 ms, busy or idle (H100, CUPTI 12.8). An
+    overflow makes ``stop`` fail with ``cuptiPmSamplingDecodeData``: CUPTI_ERROR_OUT_OF_MEMORY (CUPTI's documented
+    meaning: hardware-buffer record overflow). Construction (``pick_metrics`` + open) takes seconds: build first,
+    start right before the work (on several GPUs: open all, then start all)."""
+
+    def __init__(self, device: int = 0, metrics: Optional[Sequence[tuple[str, str]]] = None,
+                 interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000):
+        self.lib = _Lib.get()
+        self.metrics = list(metrics) if metrics is not None else pick_metrics(device)
+        if not self.metrics:
+            raise RuntimeError("no PM sampling metric accepted on this device")
+        self.device, self.interval_ns = device, int(interval_ns)
+        names = ",".join(m for _, m in self.metrics).encode()
+        self.h = self.lib.L.pms_open(device, names, self.interval_ns, hw_buffer, max_samples)
+        if self.h < 0:
+            raise RuntimeError(self.lib.err())
+
+    def start(self, drain_ms: float = 0.0) -> None:
+        """Start sampling. ``drain_ms`` > 0: a thread decodes the hardware buffer every ``drain_ms`` while sampling;
+        0 (default): decode only at ``stop``. On H100 (CUPTI 12.8, driver 580) decoding while sampling made the
+        decode report a hardware-buffer overflow at every interval <= 20 µs , while one decode after
+        ``stop`` took 5448 samples of an 11 ms window at 2 µs: keep sampled windows short (one step)."""
+        import threading
+
+        if self.lib.L.pms_start(self.h) < 0:
+            raise RuntimeError(self.lib.err())
+        self._stop_evt = threading.Event()
+        self._drain_err = None
+        self._thread = None
+        if drain_ms > 0:
+            def drain():
+                while not self._stop_evt.wait(drain_ms / 1000.0):
+                    if self.lib.L.pms_decode(self.h) < 0:
+                        self._drain_err = self.lib.err()
+                        return
+            self._thread = threading.Thread(target=drain, daemon=True)
+            self._thread.start()
+
+    def stop(self) -> Timeline:
+        """Stop, decode everything recorded, return the samples (call after the GPU work synchronized)."""
+        L = self.lib.L
+        if getattr(self, "_thread", None) is not None:
+            self._stop_evt.set()
+            self._thread.join()
+            self._thread = None
+        if getattr(self, "_drain_err", None):
+            L.pms_stop(self.h)
+            raise RuntimeError(f"decode while sampling: {self._drain_err}")
+        if L.pms_stop(self.h) < 0 or L.pms_decode(self.h) < 0:
+            raise RuntimeError(self.lib.err())
+        n = L.pms_count(self.h)
+        m = len(self.metrics)
+        t0 = (ctypes.c_uint64 * max(n, 1))()
+        t1 = (ctypes.c_uint64 * max(n, 1))()
+        vals = (ctypes.c_double * max(n * m, 1))()
+        k = L.pms_read(self.h, t0, t1, vals, n)
+        tl = Timeline([x for _, x in self.metrics], [x for x, _ in self.metrics], list(t0[:k]), list(t1[:k]),
+                      [list(vals[i * m:(i + 1) * m]) for i in range(k)], self.interval_ns,
+                      overflow=bool(L.pms_overflow(self.h)), meta={"device": self.device})
+        tl.clean()
+        return tl
+
+    def timestamp(self) -> int:
+        """cuptiGetTimestamp (ns), for comparing clocks."""
+        return int(self.lib.L.pms_timestamp())
+
+    def close(self) -> None:
+        if self.h >= 0:
+            self.lib.L.pms_close(self.h)
+            self.h = -1
+
+
+def save(tl: Timeline, path: str) -> None:
+    with open(path, "w") as f:
+        json.dump(tl.to_json(), f)
+
+
+def load(path: str) -> Timeline:
+    with open(path) as f:
+        return Timeline.from_json(json.load(f))
+

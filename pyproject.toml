@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctamap"
+version = "0.1.0"
+description = "Per-CTA maps of GPU kernel steps: phase stamps, critical path, wait split, multi-GPU clocks, counters"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0 (pending approval)" }
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+gpu = ["torch", "cuda-python", "cupti-python"]
+png = ["matplotlib"]
+cute = ["nvidia-cutlass-dsl"]
+triton = ["triton"]
+test = ["pytest", "matplotlib"]
+
+[project.scripts]
+ctamap = "ctamap.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ctamap = ["include/ctamap/*.cuh", "native/*.cpp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

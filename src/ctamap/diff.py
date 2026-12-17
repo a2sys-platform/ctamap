@@ -1,0 +1,115 @@
+"""Compare two maps of the same step shape, segment by segment (µSmith App. H: each promoted version's map against the
+previous one). The unstamped step time decides whether a version is kept; this says where the walked path changed.
+
+Segment names (all µs):
+
+- ``work <node>``: the path's work on the node (summed over its segments);
+- ``handoff <producer> -> <node>``: producer finished, consumer not yet released;
+- ``producer-working <producer> -> <node>``: the consumer was resident and waited while its producer still worked
+  (overlapped: not part of the span; a shorter producer shows here);
+- ``slot <node>``, ``launch <node>``: waits for an SM slot / the first launch.
+
+Proposal segments (``segment_value``) also accept ``kind <kind> <work|handoff|slot|launch|wait_producer>`` (the path's
+total of one kernel kind), ``total <category>`` and ``span``. Nodes are matched by name, so a renamed or fused node
+shows as one segment gone and one new.
+"""
+from __future__ import annotations
+
+from typing import Mapping, Optional
+
+from .info import opaque, render_opaque_text
+
+
+def segments(m: Mapping) -> dict[str, float]:
+    out: dict[str, float] = {}
+
+    def add(k: str, v: float) -> None:
+        out[k] = round(out.get(k, 0.0) + v, 3)
+
+    for s in m.get("path", []):
+        d = (s["end"] or 0.0) - (s["start"] or 0.0)
+        node = s["node"]
+        if s["kind"] == "work":
+            add(f"work {node}", d)
+        elif s["kind"] == "handoff":
+            prod = s.get("producer", ["?"])[0]
+            add(f"handoff {prod} -> {node}", d)
+        else:
+            add(f"{s['kind']} {node}", d)
+        if s.get("wait_producer"):
+            prod = s.get("producer", ["?"])[0]
+            add(f"producer-working {prod} -> {node}", s["wait_producer"])
+    return out
+
+
+def segment_value(m: Mapping, segment: str) -> Optional[float]:
+    """The length (µs) of a proposal's segment in a map (see ``mapstore``): a ``segments`` name, ``kind <kind>
+    <category>``, ``total <category>`` or ``span``; None if the map has no such segment."""
+    p = segment.split()
+    if segment == "span":
+        return m.get("span_us")
+    if len(p) == 3 and p[0] == "kind":
+        v = m.get("by_kind_us", {}).get(p[1], {}).get(p[2])
+        return None if v is None else round(v, 3)
+    if len(p) == 2 and p[0] == "total":
+        v = m.get("totals_us", {}).get(p[1])
+        return None if v is None else round(v, 3)
+    return segments(m).get(segment)
+
+
+def check_proposals(props: list, prev: Mapping, cur: Mapping) -> list[dict]:
+    out = []
+    for e in props:
+        a, b = segment_value(prev, e["segment"]), segment_value(cur, e["segment"])
+        out.append({**e, "prev_us": a, "cur_us": b,
+                    "reached": None if b is None else b <= e["target_us"]})
+    return out
+
+
+def compare(prev: Mapping, cur: Mapping, top: int = 25) -> dict:
+    a, b = segments(prev), segments(cur)
+    rows = []
+    for k in set(a) | set(b):
+        pa, pb = a.get(k), b.get(k)
+        rows.append({"segment": k, "prev_us": pa, "cur_us": pb, "delta_us": round((pb or 0.0) - (pa or 0.0), 3),
+                     "status": "gone" if pb is None else "new" if pa is None else "both"})
+    rows.sort(key=lambda r: -abs(r["delta_us"]))
+    tp, tc = prev.get("totals_us", {}), cur.get("totals_us", {})
+    kinds = sorted(set(tp) | set(tc))
+    bk = {}
+    for k in set(prev.get("by_kind_us", {})) | set(cur.get("by_kind_us", {})):
+        x, y = prev.get("by_kind_us", {}).get(k, {}), cur.get("by_kind_us", {}).get(k, {})
+        bk[k] = {c: round(y.get(c, 0.0) - x.get(c, 0.0), 3) for c in set(x) | set(y)}
+    return {
+        "span_us": {"prev": prev.get("span_us"), "cur": cur.get("span_us"),
+                    "delta": round((cur.get("span_us") or 0.0) - (prev.get("span_us") or 0.0), 3)},
+        "totals_delta_us": {k: round(tc.get(k, 0.0) - tp.get(k, 0.0), 3) for k in kinds},
+        "by_kind_delta_us": dict(sorted(bk.items(), key=lambda kv: -sum(abs(v) for v in kv[1].values()))),
+        "segments": rows[:top] if top else rows,
+        "n_segments": len(rows),
+        "meta": {"prev": prev.get("meta", {}), "cur": cur.get("meta", {})},
+        "opaque": opaque(cur),
+        "perturbation": {"prev": (prev.get("perturbation") or {}).get("step"),
+                         "cur": (cur.get("perturbation") or {}).get("step")},
+    }
+
+
+def render_text(d: Mapping) -> str:
+    sp = d["span_us"]
+    lines = [f"walked path {sp['prev']} -> {sp['cur']} µs ({sp['delta']:+.2f})",
+             "totals: " + ", ".join(f"{k} {v:+.2f}" for k, v in d["totals_delta_us"].items()),
+             f"{'segment':<70} {'prev':>9} {'cur':>9} {'delta':>9}"]
+    for r in d["segments"]:
+        f = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
+        lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}")
+    if d.get("proposals"):
+        lines.append("proposals against the previous version (segment: before -> after, target):")
+        for e in d["proposals"]:
+            f = lambda v: "-" if v is None else f"{v:.1f}"  # noqa: E731
+            st = "reached" if e["reached"] else ("not reached" if e["reached"] is False else "segment gone")
+            lines.append(f"  {e['by']}: {e['segment']}: {f(e['prev_us'])} -> {f(e['cur_us'])} µs, target "
+                         f"{e['target_us']:.1f} µs ({st}){'; ' + e['note'] if e.get('note') else ''}")
+    if d.get("opaque"):
+        lines.append(render_opaque_text(d["opaque"], "(current map)"))
+    lines.append("stamped maps explain; decide keeps on the unstamped step time")
+    return "\n".join(lines)

@@ -1,0 +1,132 @@
+# Collecting a map
+
+A map needs four inputs: the **layout** of the step's launches, the **raw stamp words** of one replay, the
+**edges** between launches, and (for unstamped kernels and the perturbation numbers) **CUPTI kernel intervals**.
+Counters are optional. `ctamap.build.build_map` turns them into the map document; `ctamap.Session` does the GPU side
+with torch.
+
+```
+pip install -e .[gpu,png]          # torch, cuda-python, cupti-python (match your CUDA major), matplotlib
+```
+
+## One GPU
+
+```python
+import torch
+from ctamap import Graph, Slot, Session, cupti, perturb
+from ctamap.nvrtc import Kernel, ptr, i32
+
+src = open("kernels.cu").read()
+k_norm = Kernel.build(src, "my_kernel")                       # normal build
+k_stmp = Kernel.build(src, "my_kernel", stamped=True, warps=8)   # -DCTAMAP=1 -DCTAMAP_WARPS=8
+
+sess = Session([Slot("prep", grid=(64,), stamped=False),     # normal build: Level 0 (CUPTI only)
+                Slot("main", kind="gemm", grid=(132,), warps=8, phases=("load", "mma"), roles=("loader", "mma"))])
+stream = torch.cuda.current_stream().cuda_stream
+tr = cupti.KernelTracer()
+...warm up; then the unstamped pass (decides), then the stamped pass:
+sess.zero()
+prep.launch(...); k_stmp.launch(grid, block, [..., ptr(sess.ptr("main"))], stream)
+torch.cuda.synchronize()
+steps = cupti.match(tr.collect(), [("prep", "prep_kernel"), ("main", "my_kernel")])
+m = sess.build(graph=Graph.chain(sess.layout.names), cupti=steps[-1], perturbation=..., meta={"key": "decode_B1"})
+```
+
+`examples/01_producer_consumer/run.py` is the complete version (three kernels, PDL, CUPTI, perturbation, counters).
+
+### Edges without a graph IR
+
+The walk needs, per launch, the launches it waits for:
+
+- one stream, launches in issue order: `Graph.chain(names)` (the default). Mark PDL consumers with
+  `programmatic=[...]` (informational: the walk reads early residency from the stamps);
+- several streams: `Graph.from_streams([(name, stream), ...], waits=[(src, dst), ...])`: each launch waits for the
+  previous launch on its stream, plus every cross-stream event wait you list;
+- a graph you already have (your own IR, `cudaGraphGetEdges` of a captured graph): `Graph(names).edge(src, dst)`.
+
+Edges matter: on a step with parallel branches a chain gives a different walk (the same span, a different split).
+`tests/test_equivalence.py` shows it on a real map.
+
+### CUDA graphs
+
+Capture the stamped launches with their stamp pointers (`sess.ptr(name)` is a fixed address); every replay overwrites
+the records, so `sess.raw()` after a replay is that replay. Zero the buffer before the replay you map when some marks
+are conditional: a slot a replay did not write keeps the previous replay's value (the parser drops values outside the
+warp's own [start, end] window, but zeroing is cleaner). CUPTI records of graph kernels carry the graph node id;
+`cupti.match` matches by kernel name in start order, which works for one stream.
+
+### Selective stamping
+
+Stamp only the kernels you study: give the others `Slot(stamped=False)` and launch their normal build. Their bars come
+from CUPTI (Level 0), so the walk still crosses them, and the rest of the step is not perturbed.
+
+## Several GPUs
+
+Each GPU writes its own buffer; their `%globaltimer`s differ (by seconds on the same node). Stamp the send / receive of
+a communication kernel (see the all-reduce template), then:
+
+```python
+from ctamap.build import build_maps
+maps = build_maps({0: (layout, raw0), 1: (layout, raw1)}, graph,
+                  send_phase="sent", recv_phase="arrive{src}")     # or pairs={(a, b): [(send_ns, recv_ns), ...]}
+```
+
+`build_maps` matches (send on GPU a, receive on GPU b) by (CTA, warp) of the same launch, fits **one latency and one
+offset per GPU** by least squares (`clocks.fit_one_latency`, µSmith App. H), and reports the median |residual| over
+every pair (the alignment error) and the receives that would land before their send. Every rank's map gets the shared
+axis (`axis.shift_us`: 0 = the median GPU's first stamp), the per-GPU table and the arrival skew.
+
+**Valid pairs only.** A receive time is the arrival only if the receiver was already waiting; stamp it only if the
+first poll failed (example 2 and the template do). With one direction only, latency and offset cannot be separated
+and the fit reports `latency_ns: null`.
+
+`examples/02_two_gpu_sendrecv/run.py` runs it on two GPUs.
+
+## Counters (CUPTI PM sampling)
+
+`ctamap.counters.PmSampler` samples DRAM read/write, SM active, tensor pipe, warps active, L2 and NVLink rx/tx
+(% of peak, device-wide) every `interval_ns` of GPU time, with no kernel replay. It needs CUPTI >= 12.6 headers (the
+CUDA toolkit's, found through `$CUPTI_HOME`, `$CUDA_HOME/extras/CUPTI` or `$CUDA_HOME/targets/<arch>`) and a C++
+compiler on the GPU machine; `counters.build()` compiles the small native wrapper once.
+
+Pitfalls, measured on H100:
+
+- **The hardware buffer fills at the sampling rate whether kernels run or not.** With 7 metrics at 2 µs a 512 MiB
+  buffer held a ~100 ms window and overflowed at ~200 ms; an overflow makes `stop()` fail in
+  `cuptiPmSamplingDecodeData` with `CUPTI_ERROR_OUT_OF_MEMORY` (CUPTI's code for a hardware-buffer overflow). Keep the
+  sampled window to the step you map.
+- **Opening a sampler takes seconds** (metric selection + configuration; ~7 s on H100). Open first, start right before
+  the work, stop right after it. On several GPUs: open on every GPU, wait until all are open, then start them all;
+  a GPU that starts sampling while another is still opening samples idle time and overflows.
+- **Decode after stop.** Decoding while sampling reported overflows at every interval <= 20 µs.
+- **The sample clock is not `%globaltimer`.** `align.pm_to_kernels` finds the offset by correlating the SM-active strip
+  with the kernels' occupancy (it reports the correlation and the second-best one; a close second means ambiguous).
+
+### Separate passes (tools do not stack their costs)
+
+Stamps, CUPTI tracing and PM sampling each cost something; run them in separate passes over the same step and put
+them on one axis:
+
+| Pass | Build | Tools | Gives |
+|---|---|---|---|
+| U | normal | CUPTI activity | the decision numbers: step time, kernel durations |
+| S | stamped (selected kernels) | CUPTI activity | the map; CUPTI places the unstamped kernels; stamped durations for the perturbation block |
+| C | normal | CUPTI activity + PM sampling | counter strips without stamp perturbation |
+
+Pass C's samples go onto pass S's axis in two steps: `align.pm_to_kernels` (PM clock -> CUPTI clock of pass C) and
+`align.kernel_warp` (a piecewise-linear map through matched kernel boundaries: kernel i's start / end in pass C ->
+its first CTA start / last CTA end in pass S), then `align.strips_on_map`. The map's `counters.alignment` records
+both errors: the PM correlation, and the spread of the per-kernel offsets (how far a single offset would be off) and
+the stretch (pass S span / pass C span: the stamp slow-down the warp absorbs).
+
+## Perturbation
+
+Every map should carry `perturbation` (`perturb.compare`): per stamped kernel the CUPTI duration in pass U and pass S
+(and, for PDL consumers, the time after the producer finished), the step delta, and the build's code-generation delta
+(`codegen.compare`). `summary` prints it next to the decision rule; the viewer puts it in the header and outlines the
+kernels moved by more than the threshold (5 %). Decide on pass U's numbers.
+
+## Raw files
+
+`Session.save_raw(path)` writes `{"schema": "ctamap.raw/1", "layout", "words"}` (+ `cupti`, `perturbation`, `meta`,
+`comm` if you add them); `ctamap build --raw path --edges edges.json -o map.json.gz` builds the map elsewhere.

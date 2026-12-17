@@ -1,0 +1,38 @@
+"""Per-segment diff, the map store, proposals (µSmith App. H: a map per version, proposals name a segment)."""
+from common import small_map
+
+from ctamap import diff, store
+
+
+def test_segments_and_compare():
+    a = small_map()
+    b = small_map()
+    b["path"][0]["end"] = 250.0
+    b["span_us"] = 940.0
+    s = diff.segments(a)
+    assert s["work l0.gemm"] == 300.0 and s["handoff l0.gemm -> l0.attn"] == 10.0
+    assert s["producer-working l0.gemm -> l0.attn"] == 10.0
+    d = diff.compare(a, b)
+    assert d["span_us"]["delta"] == -60.0 and d["segments"][0]["segment"] == "work l0.gemm"
+    assert "unstamped" in diff.render_text(d)
+    assert diff.segment_value(a, "kind attn handoff") == 10.0 and diff.segment_value(a, "span") == 1000.0
+    assert diff.segment_value(a, "total work") == 890.0 and diff.segment_value(a, "work nope") is None
+
+
+def test_store_previous_and_proposals(tmp_path):
+    root = str(tmp_path)
+    store.store(root, "v1", "decode_B1", small_map(), "<html>")
+    e = store.propose(root, "decode_B1", "work l0.gemm", 200.0, "agent-1", note="split K")
+    assert e["base_us"] == 300.0 and e["base_version"] == "v1"
+    m2 = small_map()
+    m2["path"][0]["end"] = 190.0
+    store.store(root, "v2", "decode_B1", m2)
+    cur = store.latest(root, "decode_B1")
+    prev = store.previous(root, "decode_B1", cur["version"])
+    assert (prev["version"], cur["version"]) == ("v1", "v2")
+    props = [p for p in store.proposals(root, "decode_B1") if p["base_version"] == "v1"]
+    chk = diff.check_proposals(props, store.load(root, prev), store.load(root, cur))
+    assert chk[0]["cur_us"] == 180.0 and chk[0]["reached"] is True
+    with open(tmp_path / "proposals.jsonl", "a") as f:
+        f.write("{torn\n")
+    assert len(store.proposals(root)) == 1

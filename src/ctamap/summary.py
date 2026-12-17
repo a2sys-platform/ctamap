@@ -1,0 +1,166 @@
+"""``ctamap summary``: a compact, stable report of one map for people and agents (schema ``ctamap.summary/1``,
+docs/schema.md). Everything an agent needs to pick the next change without opening the viewer: the walked path and
+its split, the segments that cost most, what kind of fix each one calls for, no-compute time, opaque kernels, the clock
+fit, and how much the stamps perturbed the step.
+
+The text form has one fact per line, ``key: value`` first, so it can be grepped; the order and keys are stable within
+a schema version.
+"""
+from __future__ import annotations
+
+from typing import Mapping
+
+from . import info
+from .diff import segments
+from .mapjson import inverted_segments
+from .perturb import flagged_kinds
+
+SCHEMA = "ctamap.summary/1"
+FIX = {
+    "work": "the kernel's own work: faster code (or less work) in {node}",
+    "handoff": "producer finished, consumer not yet released: different synchronization between {prod} and {node} "
+               "(PDL / earlier trigger / flag instead of grid completion / fusion)",
+    "producer-working": "consumer resident, producer still working: speed up the producer {prod} (or overlap more)",
+    "slot": "waited for an SM slot: grid larger than one wave or low occupancy in {node}",
+    "launch": "time before the first kernel started (launch latency / host)",
+}
+
+
+def _seg_kind(name: str) -> tuple:
+    kind, _, rest = name.partition(" ")
+    if "->" in rest:
+        prod, _, node = rest.partition(" -> ")
+        return kind, prod, node
+    return kind, None, rest
+
+
+def summarize(m: Mapping, top: int = 10) -> dict:
+    span = float(m.get("span_us") or 0.0)
+    tot = dict(m.get("totals_us", {}))
+    nodes = m.get("nodes", [])
+    segs = segments(m)
+    rows = []
+    for name, us in sorted(segs.items(), key=lambda kv: -kv[1]):
+        kind, prod, node = _seg_kind(name)
+        rows.append({"segment": name, "kind": kind, "us": round(us, 3),
+                     "pct_of_path": round(100.0 * us / span, 2) if span else None,
+                     "fix": FIX.get(kind, "").format(node=node, prod=prod)})
+    on_span = [r for r in rows if r["kind"] != "producer-working"][:top]
+    overlapped = [r for r in rows if r["kind"] == "producer-working"][:max(3, top // 3)]
+    by_kind = []
+    for k, d in (m.get("by_kind_us") or {}).items():
+        t = sum(v for kk, v in d.items() if kk != "wait_producer")
+        by_kind.append({"kind": k, "on_path_us": round(t, 3), **{kk: round(v, 3) for kk, v in d.items()}})
+    by_kind.sort(key=lambda r: -r["on_path_us"])
+    gaps = info.compute_gaps(m)
+    longest = max((b - a for a, b in gaps["gaps"]), default=0.0)
+    op = info.opaque(m)
+    clk = m.get("clock") or {}
+    pert = m.get("perturbation") or None
+    flagged = sorted(flagged_kinds(m)) if pert else []
+    flagged_us = sum(r["us"] for r in on_span if _seg_kind(r["segment"])[2] in flagged)
+    cnt = m.get("counters") or {}
+    cmean = {}
+    if cnt.get("samples"):
+        for i, lab in enumerate(cnt.get("labels", [])):
+            acc = wsum = 0.0
+            for s in cnt["samples"]:
+                a, b, v = max(s[0], 0.0), min(s[1], span), s[2 + i]
+                if b > a and v is not None:
+                    acc += (b - a) * v
+                    wsum += b - a
+            cmean[lab] = round(acc / wsum, 1) if wsum else None
+    out = {
+        "schema": SCHEMA,
+        "map": {"meta": dict(m.get("meta") or {}), "nodes": len(nodes),
+                "stamped_nodes": sum(1 for n in nodes if n.get("source", "stamp") == "stamp" and n.get("ctas")),
+                "cupti_nodes": sum(1 for n in nodes if n.get("source") == "cupti" or n.get("cupti")),
+                "unseen_nodes": sum(1 for n in nodes if not n.get("ctas")),
+                "missing_records": m.get("missing_records", 0),
+                "inverted_segments": inverted_segments(m),
+                "timer_resolution_ns": m.get("timer_resolution_ns")},
+        "path": {"span_us": span, "work_us": tot.get("work", 0.0), "handoff_us": tot.get("handoff", 0.0),
+                 "slot_us": tot.get("slot", 0.0), "launch_us": tot.get("launch", 0.0),
+                 "producer_working_us": tot.get("wait_producer", 0.0), "segments": len(m.get("path", []))},
+        "top_segments": on_span,
+        "overlapped_waits": overlapped,
+        "by_kind": by_kind[:top],
+        "no_compute": {"us": gaps["no_compute_us"], "pct": gaps["pct"], "gaps": gaps["n_gaps"],
+                       "longest_us": round(longest, 3)},
+        "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["hints"]],
+        "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["below"]],
+        "clock": ({"latency_ns": clk.get("latency_ns"), "residual_mad_ns": clk.get("residual_mad_ns"),
+                   "pairs": clk.get("pairs"), "ranks": len(clk.get("offset_ns", {}) or {}) or None}
+                  if clk else None),
+        "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
+                          "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
+                          "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
+        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "interval_ns": cnt.get("interval_ns"),
+                      "pass": cnt.get("pass", "same")} if cnt else None),
+        "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
+                         + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
+                             "unstamped_us") is not None else ""),
+    }
+    return out
+
+
+def render_text(s: Mapping) -> str:
+    p = s["path"]
+    L = [f"schema: {s['schema']}"]
+    meta = s["map"]["meta"]
+    if meta:
+        L.append("meta: " + ", ".join(f"{k}={v}" for k, v in meta.items() if not isinstance(v, (dict, list))))
+    mp = s["map"]
+    L.append(f"nodes: {mp['nodes']} (stamped {mp['stamped_nodes']}, cupti-only {mp['cupti_nodes']}, unseen "
+             f"{mp['unseen_nodes']}); missing records {mp['missing_records']}; timer step {mp['timer_resolution_ns']} ns"
+             + (f"; {mp['inverted_segments']} path segments end before they start (edge not a full dependency)"
+                if mp["inverted_segments"] else ""))
+    L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + slot "
+             f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
+             f"{p['producer_working_us']:.1f}")
+    pt = s.get("perturbation")
+    if pt and pt.get("step"):
+        st = pt["step"]
+        L.append(f"perturbation: step unstamped {st.get('unstamped_us')} µs, stamped {st.get('stamped_us')} µs, "
+                 f"delta {st.get('delta_pct')}%; kernels over {pt['threshold_pct']}%: "
+                 f"{', '.join(pt['flagged_kernels']) or 'none'}")
+    else:
+        L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+    L.append(f"decision: {s['decision_rule']}")
+    L.append("top_segments (on the path; fix it calls for):")
+    for r in s["top_segments"]:
+        L.append(f"  {r['us']:9.2f} µs {r['pct_of_path'] or 0:5.1f}%  {r['segment']}  -> {r['fix']}")
+    if s["overlapped_waits"]:
+        L.append("overlapped_waits (consumer resident while producer worked; not on the span):")
+        for r in s["overlapped_waits"]:
+            L.append(f"  {r['us']:9.2f} µs  {r['segment']}")
+    L.append("by_kind (µs on path: work / handoff / producer-working):")
+    for r in s["by_kind"]:
+        L.append(f"  {r['kind']:<28} {r['on_path_us']:9.1f}  ({r.get('work', 0):.1f} / {r.get('handoff', 0):.1f} / "
+                 f"{r.get('wait_producer', 0):.1f})")
+    nc = s["no_compute"]
+    L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
+             f"{nc['longest_us']:.1f} µs")
+    if s["opaque"]:
+        L.append("opaque (kernels on the path without named phases; add Level 2-3 marks): " + "; ".join(
+            f"{o['kernel']} {o['opaque_us']:.0f} µs ({o['frac']:.1%})" for o in s["opaque"]))
+    else:
+        L.append("opaque: none above the hint threshold")
+    c = s.get("clock")
+    if c and c.get("latency_ns") is not None:
+        L.append(f"clock: {c['ranks']} GPUs aligned by one latency {c['latency_ns']:.0f} ns over {c['pairs']} pairs, "
+                 f"median |residual| {c['residual_mad_ns']} ns")
+    else:
+        L.append("clock: single GPU (no alignment)")
+    cn = s.get("counters")
+    if cn:
+        L.append("counters_mean_pct: " + ", ".join(f"{k} {v}" for k, v in cn["step_mean_pct"].items())
+                 + f" (pass: {cn['pass']})")
+    return "\n".join(L)
+
+
+def summary(m: Mapping, top: int = 10, fmt: str = "text") -> str:
+    import json
+
+    s = summarize(m, top)
+    return json.dumps(s, indent=1, sort_keys=False) if fmt == "json" else render_text(s)

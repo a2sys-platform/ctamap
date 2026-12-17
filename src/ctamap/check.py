@@ -1,0 +1,527 @@
+"""``ctamap check-kernel``: validate an instrumented kernel source against the instrumentation spec
+(docs/instrumenting-kernels.md).
+
+Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
+
+  E001  an instrumented kernel's parameter list does not end with CTAMAP_PARAM
+  E002  the first statement is not CTAMAP_START()
+  E003  a path leaves the kernel without CTAMAP_END() (the last statement, and the statement right before every
+        ``return``, must be CTAMAP_END(); ``asm("exit;")`` is reported too)
+  E004  CTAMAP_WAITED() before the dependency wait (griddepcontrol.wait, cudaGridDependencySynchronize or a device
+        function that wraps it)
+  E005  a phase / role name not declared in CTAMAP_PHASES / CTAMAP_ROLES
+  E006  plain CTAMAP_PHASE inside a loop: state the loop mode (CTAMAP_PHASE_LAST / _FIRST / CTAMAP_ACC_*)
+  E007  CTAMAP_ACC_BEGIN / CTAMAP_ACC_END unbalanced for a name
+  E008  CTAMAP_END() under a lane-divergent condition (it is warp-collective)
+  E009  a device function uses marks without CTAMAP_FWD_PARAM
+  E010  more than 24 named phases
+  W101  a dependency wait without CTAMAP_WAITED() (Level 1 incomplete: the map cannot split wait from work)
+  W102  CTAMAP_WAITED() without a recognised dependency wait
+  W103  a mark under a lane-divergent condition (marks are warp-collective; it records only if lane L takes it)
+  W104  more than 6 named phases used by one kernel (keep 3-5 coarse phases)
+  W105  CTAMAP_WAITED() is not the statement right after the wait
+
+CuTe DSL (``.py``): the same rules on ``@cute.kernel`` functions that call a ``ctamap.cute.Stamp``.
+
+With ``--sass`` (needs NVRTC from cuda-python; no GPU): the normal build of the source must compile to the same
+machine code as the source with every mark stripped (``codegen.off_identity``). With ``--build`` (NVRTC; a GPU gives
+exact occupancy, else it is computed from the ptxas report): registers, spills, shared memory and occupancy of the
+stamped vs the normal build; a changed occupancy or shared-memory size is an error.
+"""
+from __future__ import annotations
+
+import ast
+import re
+from dataclasses import dataclass, field
+from typing import Optional
+
+WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
+DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|threadIdx\.x\s*<|%\s*32\b|&\s*31\b|"
+                       r"\bthread_rank\(\)\s*==")
+
+
+@dataclass
+class Finding:
+    code: str
+    line: int
+    msg: str
+    kernel: str = ""
+
+    @property
+    def error(self) -> bool:
+        return self.code.startswith("E")
+
+    def __str__(self) -> str:
+        return f"{'ERROR' if self.error else 'WARN '} {self.code} line {self.line}{' ' + self.kernel if self.kernel else ''}: {self.msg}"
+
+
+@dataclass
+class Report:
+    path: str
+    findings: list = field(default_factory=list)
+    kernels: list = field(default_factory=list)  # instrumented kernels found
+    levels: dict = field(default_factory=dict)  # kernel -> 0..3
+    build: Optional[dict] = None
+
+    @property
+    def ok(self) -> bool:
+        return not any(f.error for f in self.findings) and (self.build is None or self.build.get("ok", True))
+
+    def to_json(self) -> dict:
+        return {"schema": "ctamap.check/1", "path": self.path, "ok": self.ok, "kernels": self.kernels,
+                "levels": self.levels, "findings": [{"code": f.code, "line": f.line, "kernel": f.kernel,
+                                                     "message": f.msg} for f in self.findings],
+                "build": self.build}
+
+
+# ------------------------------------------------------------------------------------------------ CUDA C++
+
+
+def _blank(src: str) -> str:
+    """Comments and string / char literals replaced by spaces (newlines kept), so positions and lines stay valid."""
+    out = list(src)
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif c in "\"'":
+            j = i + 1
+            while j < n and src[j] != c:
+                j += 2 if src[j] == "\\" else 1
+            for k in range(i + 1, min(j, n)):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j + 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _match(s: str, i: int, o: str, c: str) -> int:
+    d = 0
+    for j in range(i, len(s)):
+        if s[j] == o:
+            d += 1
+        elif s[j] == c:
+            d -= 1
+            if d == 0:
+                return j
+    return -1
+
+
+def _line(s: str, i: int) -> int:
+    return s.count("\n", 0, i) + 1
+
+
+def _functions(s: str):
+    """(kind 'kernel'|'device', name, params text, params start, body start, body end) of every function definition
+    marked __global__ or __device__."""
+    out = []
+    for m in re.finditer(r"\b(__global__|__device__)\b", s):
+        i = m.end()
+        brace = s.find("{", i)
+        semi = s.find(";", i)
+        if brace < 0 or (0 <= semi < brace):
+            continue  # a declaration or a __device__ variable
+        head = s[i:brace]
+        # the parameter list: the last balanced (...) in the head
+        close = head.rfind(")")
+        if close < 0:
+            continue
+        depth, k = 0, close
+        while k >= 0:
+            if head[k] == ")":
+                depth += 1
+            elif head[k] == "(":
+                depth -= 1
+                if depth == 0:
+                    break
+            k -= 1
+        nm = re.search(r"(\w+)\s*$", head[:k])
+        if not nm or nm.group(1) in ("__launch_bounds__", "__forceinline__"):
+            continue
+        end = _match(s, brace, "{", "}")
+        if end < 0:
+            continue
+        out.append(("kernel" if m.group(1) == "__global__" else "device", nm.group(1), head[k + 1:close],
+                    i + k + 1, brace, end))
+    return out
+
+
+def _statements(s: str, a: int, b: int):
+    """Top-level statements of the block s[a:b] (a after '{', b at '}') as (start, end, text)."""
+    out, i, start, depth = [], a, a, 0
+    while i < b:
+        c = s[i]
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "{" and depth == 0:
+            j = _match(s, i, "{", "}")
+            nxt = j + 1
+            while nxt < b and s[nxt] in " \t\r\n":
+                nxt += 1
+            if s.startswith("while", nxt) and re.match(r"\s*\(", s[nxt + 5:]):  # do { } while (...);
+                semi = s.find(";", nxt)
+                out.append((start, semi + 1, s[start:semi + 1].strip()))
+                i, start = semi + 1, semi + 1
+                continue
+            if s.startswith("else", nxt):
+                i = nxt
+                continue
+            out.append((start, j + 1, s[start:j + 1].strip()))
+            i, start = j + 1, j + 1
+            continue
+        elif c == ";" and depth == 0:
+            out.append((start, i + 1, s[start:i + 1].strip()))
+            start = i + 1
+        i += 1
+    return [x for x in out if x[2]]
+
+
+def _loop_spans(s: str, a: int, b: int):
+    spans = []
+    for m in re.finditer(r"\b(for|while)\s*\(", s[a:b]):
+        p = a + m.end() - 1
+        q = _match(s, p, "(", ")")
+        k = q + 1
+        while k < b and s[k] in " \t\r\n":
+            k += 1
+        if k < b and s[k] == "{":
+            spans.append((k, _match(s, k, "{", "}")))
+        elif k < b and s[k] != ";":
+            spans.append((k, s.find(";", k)))
+    for m in re.finditer(r"\bdo\s*\{", s[a:b]):
+        k = a + m.end() - 1
+        spans.append((k, _match(s, k, "{", "}")))
+    return spans
+
+
+def _cond_spans(s: str, a: int, b: int):
+    """(condition text, body start, body end) of every if / else-branch."""
+    out = []
+    for m in re.finditer(r"\bif\s*\(", s[a:b]):
+        p = a + m.end() - 1
+        q = _match(s, p, "(", ")")
+        cond = s[p + 1:q]
+        k = q + 1
+        while k < b and s[k] in " \t\r\n":
+            k += 1
+        e = _match(s, k, "{", "}") if s[k] == "{" else s.find(";", k)
+        out.append((cond, k, e))
+        n = e + 1
+        while n < b and s[n] in " \t\r\n":
+            n += 1
+        if s.startswith("else", n):  # the else branch shares the condition's divergence
+            k2 = n + 4
+            while k2 < b and s[k2] in " \t\r\n":
+                k2 += 1
+            if s.startswith("if", k2):
+                continue
+            e2 = _match(s, k2, "{", "}") if s[k2] == "{" else s.find(";", k2)
+            out.append((cond, k2, e2))
+    return out
+
+
+_MARK = re.compile(r"\b(CTAMAP_[A-Z_]+)\s*\(([^()]*)\)")
+
+
+def check_cuda(src: str, path: str = "<source>") -> Report:
+    rep = Report(path)
+    s = _blank(src)
+    phases, roles = [], []
+    for m in re.finditer(r"\bCTAMAP_PHASES\s*\(", s):
+        q = _match(s, m.end() - 1, "(", ")")
+        phases += [x.strip() for x in s[m.end():q].split(",") if x.strip()]
+    for m in re.finditer(r"\bCTAMAP_ROLES\s*\(", s):
+        q = _match(s, m.end() - 1, "(", ")")
+        roles += [x.strip() for x in s[m.end():q].split(",") if x.strip()]
+    if len(phases) > 24:
+        rep.findings.append(Finding("E010", 1, f"{len(phases)} named phases declared, at most 24"))
+    funcs = _functions(s)
+    waiters = {name for kind, name, _, _, a, b in funcs if kind == "device"
+               and any(re.search(p, src[a:b]) for p in WAIT_PATTERNS)}
+    wait_re = re.compile("|".join(list(WAIT_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(waiters)]))
+    for kind, name, params, ps, a, b in funcs:
+        body = s[a + 1:b]
+        marks = list(_MARK.finditer(s, a, b))
+        uses = bool(marks) or "CTAMAP_PARAM" in params
+        if kind == "device":
+            if marks and "CTAMAP_FWD_PARAM" not in params:
+                rep.findings.append(Finding("E009", _line(s, a), "uses ctamap marks without CTAMAP_FWD_PARAM", name))
+            continue
+        if not uses:
+            rep.levels[name] = 0
+            continue
+        rep.kernels.append(name)
+        names_used = {m.group(1) for m in marks}
+        F = lambda code, pos, msg: rep.findings.append(Finding(code, _line(s, pos), msg, name))  # noqa: E731
+        if not params.strip().endswith("CTAMAP_PARAM"):
+            F("E001", ps, "the parameter list must end with CTAMAP_PARAM")
+        stm = _statements(s, a + 1, b)
+        if not stm or not re.fullmatch(r"CTAMAP_START\s*\(\s*\)\s*;", stm[0][2]):
+            F("E002", stm[0][0] if stm else a, "the first statement must be CTAMAP_START();")
+        if not stm or not re.fullmatch(r"CTAMAP_END\s*\(\s*\)\s*;", stm[-1][2]):
+            F("E003", stm[-1][0] if stm else b, "the last statement must be CTAMAP_END();")
+        for m in re.finditer(r"\breturn\b", body):
+            pos = a + 1 + m.start()
+            k = pos - 1
+            while k > a and s[k] in " \t\r\n":
+                k -= 1
+            prev_end = k
+            if s[k] != ";":
+                F("E003", pos, "a return not preceded by CTAMAP_END(); (wrap it: { CTAMAP_END(); return; })")
+                continue
+            j = k - 1
+            while j > a and s[j] not in ";{}":
+                j -= 1
+            if not re.fullmatch(r"\s*CTAMAP_END\s*\(\s*\)\s*;", s[j + 1:prev_end + 1]):
+                F("E003", pos, "a return not preceded by CTAMAP_END();")
+        for m in re.finditer(r"\bexit\s*;", src[a:b]):
+            F("E003", a + m.start(), "PTX exit: the warp leaves without CTAMAP_END()")
+        # the dependency wait
+        waits = [m.start() + a + 1 for m in wait_re.finditer(src[a + 1:b])]  # raw: asm strings are blanked in s
+        wmarks = [m for m in marks if m.group(1) == "CTAMAP_WAITED"]
+        if waits and not wmarks:
+            F("W101", waits[0], "a dependency wait without CTAMAP_WAITED() after it (Level 1 incomplete)")
+        for wm in wmarks:
+            if not waits:
+                F("W102", wm.start(), "CTAMAP_WAITED() without a recognised dependency wait in this kernel")
+            elif wm.start() < waits[0]:
+                F("E004", wm.start(), "CTAMAP_WAITED() before the dependency wait")
+            else:
+                prev = [st for st in stm if st[1] <= wm.start()]
+                if prev and not wait_re.search(prev[-1][2]):
+                    F("W105", wm.start(), "CTAMAP_WAITED() is not right after the wait (it marks when the wait "
+                                          "returned)")
+        # names
+        nph = set()
+        for m in marks:
+            mk, arg = m.group(1), m.group(2).split(",")[0].strip()
+            if mk == "CTAMAP_PHASE_AT":
+                nph.add(arg)
+                if arg not in phases:
+                    F("E005", m.start(), f"phase {arg!r} (the first of a CTAMAP_PHASE_AT run) is not declared")
+            elif mk.startswith(("CTAMAP_PHASE", "CTAMAP_ACC_")):
+                nph.add(arg)
+                if arg not in phases:
+                    F("E005", m.start(), f"phase {arg!r} is not declared in CTAMAP_PHASES")
+            elif mk == "CTAMAP_ROLE" and arg not in roles:
+                F("E005", m.start(), f"role {arg!r} is not declared in CTAMAP_ROLES")
+        if len(nph) > 6:
+            F("W104", a, f"{len(nph)} named phases in one kernel; keep 3-5 coarse phases (overhead and readability)")
+        # loops
+        loops = _loop_spans(s, a + 1, b)
+        for m in marks:
+            if m.group(1) == "CTAMAP_PHASE" and any(x <= m.start() <= y for x, y in loops):
+                F("E006", m.start(), f"CTAMAP_PHASE({m.group(2)}) inside a loop: use CTAMAP_PHASE_LAST, "
+                                     "CTAMAP_PHASE_FIRST or CTAMAP_ACC_BEGIN/END")
+            if m.group(1) in ("CTAMAP_START", "CTAMAP_END") and any(x <= m.start() <= y for x, y in loops):
+                F("E003" if m.group(1) == "CTAMAP_END" else "E002", m.start(), f"{m.group(1)} inside a loop")
+        acc: dict = {}
+        for m in marks:
+            if m.group(1) in ("CTAMAP_ACC_BEGIN", "CTAMAP_ACC_END"):
+                acc.setdefault(m.group(2).strip(), []).append((m.group(1), m.start()))
+        for nm, ev in acc.items():
+            b_ = sum(1 for e, _ in ev if e == "CTAMAP_ACC_BEGIN")
+            e_ = len(ev) - b_
+            if b_ != e_ or ev[0][0] != "CTAMAP_ACC_BEGIN":
+                F("E007", ev[0][1], f"CTAMAP_ACC_BEGIN/END({nm}) unbalanced ({b_} begin, {e_} end)")
+        # divergence
+        for cond, x, y in _cond_spans(s, a + 1, b):
+            if not DIVERGENT.search(cond):
+                continue
+            for m in marks:
+                if x <= m.start() <= y:
+                    if m.group(1) == "CTAMAP_END":
+                        F("E008", m.start(), f"CTAMAP_END() under a lane-divergent condition ({cond.strip()})")
+                    elif m.group(1) not in ("CTAMAP_START",):
+                        F("W103", m.start(), f"{m.group(1)} under a lane-divergent condition ({cond.strip()}): "
+                                             "marks are warp-collective")
+        lvl = 1 if names_used & {"CTAMAP_START", "CTAMAP_END"} else 0
+        if "CTAMAP_ROLE" in names_used:
+            lvl = 2
+        if any(x.startswith(("CTAMAP_PHASE", "CTAMAP_ACC")) for x in names_used):
+            lvl = 3
+        rep.levels[name] = lvl
+    return rep
+
+
+# ------------------------------------------------------------------------------------------------ CuTe DSL
+
+
+def check_cute(src: str, path: str = "<source>") -> Report:
+    rep = Report(path)
+    tree = ast.parse(src)
+    declared = set()
+    for node in ast.walk(tree):  # literal configs: {"warps": .., "phases": [...], "roles": [...]}
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and k.value in ("phases", "roles") and isinstance(v, (ast.List,
+                                                                                                   ast.Tuple)):
+                    declared |= {e.value for e in v.elts if isinstance(e, ast.Constant)}
+    base = {"start", "waited", "main", "end"}
+
+    def is_kernel(fn) -> bool:
+        return any("kernel" in ast.unparse(d) for d in fn.decorator_list)
+
+    def mark(n):
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute):
+            return n.value.func.attr
+        return None
+
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef) or not is_kernel(fn):
+            continue
+        calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr in ("start", "waited", "main", "phase", "phase_if", "role", "end")]
+        if not calls:
+            rep.levels[fn.name] = 0
+            continue
+        rep.kernels.append(fn.name)
+        F = lambda code, ln, msg: rep.findings.append(Finding(code, ln, msg, fn.name))  # noqa: E731
+        body = [b for b in fn.body if not (isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant))]
+        if not body or mark(body[0]) != "start":
+            F("E002", fn.lineno, "the first statement must be st.start(gS)")
+        if not body or mark(body[-1]) != "end":
+            F("E003", fn.lineno, "the last statement must be st.end(gS)")
+        for parent in ast.walk(fn):
+            for fld in ("body", "orelse"):
+                seq = getattr(parent, fld, None)
+                if not isinstance(seq, list):
+                    continue
+                for i, st in enumerate(seq):
+                    if isinstance(st, ast.Return) and (i == 0 or mark(seq[i - 1]) != "end"):
+                        F("E003", st.lineno, "a return not preceded by st.end(gS)")
+        for loop in [n for n in ast.walk(fn) if isinstance(n, (ast.For, ast.While))]:
+            for n in ast.walk(loop):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "phase":
+                    F("E006", n.lineno, "st.phase inside a loop stores every iteration: use st.phase_if(gS, name, "
+                                        "pred) with a predicate true once (first / last / every Nth)")
+        for c in calls:
+            if c.func.attr in ("phase", "phase_if", "role") and len(c.args) >= 2 and isinstance(c.args[1],
+                                                                                              ast.Constant):
+                nm = c.args[1].value
+                if declared and nm not in declared and nm not in base:
+                    F("E005", c.lineno, f"{nm!r} is not in any literal phases/roles list")
+        used = {c.func.attr for c in calls}
+        rep.levels[fn.name] = 3 if used & {"phase", "phase_if"} else 2 if "role" in used else 1
+    return rep
+
+
+# ------------------------------------------------------------------------------------------------ builds
+
+
+def occupancy_sm90(regs: int, smem: int, threads: int) -> int:
+    """CTAs per SM on H100 (sm_90) from the per-thread registers, per-CTA shared memory and block size."""
+    warps = -(-threads // 32)
+    per_warp = -(-max(regs, 1) * 32 // 256) * 256
+    by_regs = (65536 // (per_warp * warps)) if per_warp * warps else 32
+    by_warps = 64 // warps
+    by_smem = (233472 // (smem + 1024)) if smem else 32
+    return max(0, min(32, by_regs, by_warps, by_smem))
+
+
+def _ptxas_info(log: str, kernel: str) -> dict:
+    out = {}
+    lines = log.splitlines()
+    for i, ln in enumerate(lines):
+        if "Compiling entry function" in ln and kernel in ln:
+            for nx in lines[i + 1:i + 6]:
+                m = re.search(r"Used (\d+) registers", nx)
+                if m:
+                    out["regs"] = int(m.group(1))
+                m = re.search(r"(\d+) bytes smem", nx)
+                if m:
+                    out["static_smem"] = int(m.group(1))
+                m = re.search(r"(\d+) bytes spill stores", nx)
+                if m:
+                    out["spill_stores"] = int(m.group(1))
+                m = re.search(r"(\d+) bytes stack frame", nx)
+                if m:
+                    out["local_bytes"] = int(m.group(1))
+            break
+    return out
+
+
+def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, arch: Optional[str] = None,
+                sass: bool = True) -> dict:
+    """Compile normal and stamped builds of each kernel (NVRTC) and compare registers / spills / shared memory /
+    occupancy; with ``sass`` also the off-build identity. Works without a GPU (occupancy from the ptxas report)."""
+    from . import codegen
+    from .nvrtc import compile_cubin
+
+    s = _blank(src)
+    res = {"kernels": {}, "ok": True}
+    a, la = compile_cubin(src, [], arch)
+    b, lb = compile_cubin(src, ["CTAMAP=1", f"CTAMAP_WARPS={int(warps)}"], arch)
+    for k in kernels:
+        bt = block
+        m = re.search(r"__launch_bounds__\s*\(\s*(\d+)[^)]*\)\s*\w*\s*" + re.escape(k) + r"\s*\(", s)
+        if bt is None:
+            bt = int(m.group(1)) if m else 128
+        n, st = _ptxas_info(la, k), _ptxas_info(lb, k)
+        for d in (n, st):
+            d["occupancy"] = occupancy_sm90(d.get("regs", 0), d.get("static_smem", 0), bt)
+        c = codegen.compare(n, st)
+        c["block"] = bt
+        c["spill_stores"] = [n.get("spill_stores"), st.get("spill_stores")]
+        res["kernels"][k] = c
+        res["ok"] = res["ok"] and c["ok"]
+    if sass:
+        idt = codegen.off_identity(src, kernels, arch)
+        res["off_identity"] = idt
+        res["ok"] = res["ok"] and idt["identical"]
+    return res
+
+
+def check_file(path: str, build: bool = False, sass: bool = False, warps: int = 4, block: Optional[int] = None,
+               arch: Optional[str] = None) -> Report:
+    src = open(path).read()
+    rep = check_cute(src, path) if path.endswith(".py") else check_cuda(src, path)
+    if (build or sass) and not path.endswith(".py") and rep.kernels:
+        try:
+            if build:
+                rep.build = build_check(src, rep.kernels, warps, block, arch, sass=sass)
+            else:
+                from . import codegen
+
+                idt = codegen.off_identity(src, rep.kernels, arch)
+                rep.build = {"off_identity": idt, "ok": idt["identical"]}
+        except Exception as ex:  # noqa: BLE001
+            rep.build = {"ok": False, "error": f"{type(ex).__name__}: {ex}"}
+    return rep
+
+
+def render(rep: Report) -> str:
+    L = [f"{rep.path}: {'OK' if rep.ok else 'FAILED'}; instrumented kernels: "
+         + (", ".join(f"{k} (Level {rep.levels.get(k)})" for k in rep.kernels) or "none")]
+    L += [f"  {f}" for f in rep.findings]
+    if rep.build:
+        if rep.build.get("error"):
+            L.append(f"  build: {rep.build['error']}")
+        for k, c in (rep.build.get("kernels") or {}).items():
+            L.append(f"  build {k} (block {c['block']}): regs {c['regs'][0]} -> {c['regs'][1]}, smem "
+                     f"{c['static_smem'][0]} -> {c['static_smem'][1]}, stack {c['local_bytes'][0]} -> "
+                     f"{c['local_bytes'][1]}, CTAs/SM {c['occupancy'][0]} -> {c['occupancy'][1]}"
+                     + ("  OCCUPANCY CHANGED" if c["occupancy_changed"] else "")
+                     + ("  SMEM CHANGED" if c["smem_changed"] else ""))
+        idt = rep.build.get("off_identity")
+        if idt:
+            L.append("  off build == stripped source: " + ("yes" if idt["identical"] else "NO ") + " ("
+                     + ", ".join(f"{k}: {'same' if v['identical'] else 'DIFFERENT'}" for k, v in idt["kernels"].items())
+                     + ")")
+    return "\n".join(L)

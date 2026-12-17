@@ -1,0 +1,95 @@
+---
+name: ctamap
+description: Map where a GPU step's time goes, CTA by CTA - the critical path through the step's kernels, each wait split into "producer still working" vs "handoff", no-compute time, opaque kernels, multi-GPU clock alignment, hardware counters on the same axis - and compare maps across versions with proposals that name the segment they cut. Use when a latency-bound step (decode, small batches) must get faster and kernel durations alone cannot say whether a kernel is slow or waiting; when deciding between faster code and different synchronization; and to instrument a kernel you are optimizing. Not for deciding whether a change is kept (use the unstamped step time).
+---
+
+# ctamap for agents
+
+## When to use
+
+- A step is latency-bound and per-kernel durations (CUPTI, Nsight Systems) do not tell work from waiting.
+- You need to choose the next change: faster code in a kernel (slow producer) or different synchronization between
+  two kernels (slow handoff), or a grid that does not fit one wave (slot).
+- You changed a kernel and want to know which segment of the path moved, and whether your proposal's target was met.
+
+Rule: **the map explains, the unstamped measurement decides.** Never report stamped µs as a speed-up; quote the
+unstamped step time (`summary` prints it as `decision:`).
+
+## Commands
+
+```bash
+ctamap summary MAP.json.gz                 # read this first: compact text, stable keys
+ctamap summary MAP.json.gz --json          # the same as ctamap.summary/1 JSON
+ctamap view MAP.json.gz -o map.html [--launch KERNEL]     # for a human; --launch opens on one launch
+ctamap export MAP.json.gz --png map.png [--launch KERNEL] # a picture you can look at
+ctamap export MAP.json.gz --perfetto trace.json           # ui.perfetto.dev
+ctamap diff PREV.json.gz CUR.json.gz [--json d.json]      # what moved, per segment
+ctamap store MAP.json.gz --root maps --version V --key decode_B1
+ctamap propose --root maps --key decode_B1 --segment "work l3.attn" --target 40 --by me --note "split KV"
+ctamap diff --root maps --key decode_B1                   # latest version vs the one before, with proposals
+ctamap check-kernel kernel.cu [--build --sass]            # after instrumenting
+ctamap validate MAP.json.gz
+```
+
+## Reading `summary`
+
+```
+path_us: 70.1 = work 69.1 + handoff 1.0 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 32.7
+perturbation: step unstamped 68.3 µs, stamped 71.6 µs, delta 4.87%; kernels over 5.0%: pc
+decision: stamped map explains; decide keeps on the unstamped step time (68.304 µs)
+top_segments (on the path; fix it calls for):
+      37.57 µs  53.6%  work scale  -> the kernel's own work: faster code (or less work) in scale
+       0.96 µs   1.4%  handoff pc -> reduce  -> producer finished, consumer not yet released: different synchronization...
+overlapped_waits (consumer resident while producer worked; not on the span):
+      29.82 µs  producer-working pc -> reduce
+no_compute: 35.5 µs (50.7% of path) in 2 gaps, longest 34.6 µs
+opaque (kernels on the path without named phases; add Level 2-3 marks): ...
+clock: 2 GPUs aligned by one latency 1830 ns over 64 pairs, median |residual| 41 ns
+```
+
+- `path_us` is the walked path; its parts sum to it. `producer-working` is waiting that overlapped the producer.
+- `top_segments` are the largest pieces of the path with the kind of fix each calls for. Segment names are the ones
+  `diff` and `propose` use.
+- `by_kind` sums the path per kernel kind (the same kernel in every layer).
+- A large `producer-working X -> Y` says: X is the bottleneck, not Y.
+- `perturbation`: if the kernel you study is flagged (moved > 5 %), its stamped segments are less reliable; lower its
+  level (`-DCTAMAP_LEVEL=1`) or stamp fewer kernels and compare.
+- `clock` (several GPUs): compare `median |residual|` with the waits you reason about; sub-µs waits below it are noise.
+
+## Proposing
+
+A proposal names the segment it cuts and how short it can get, before you implement it:
+
+```bash
+ctamap propose --root maps --key decode_B1 --segment "handoff l3.qkv -> l3.attn" --target 0.5 --by agent-7 \
+  --note "PDL with trigger after the last K tile"
+```
+
+After the change: measure the unstamped step (decides), map the new version, `ctamap store` it, and
+`ctamap diff --root maps --key decode_B1` reports the segment before -> after and whether the target was reached.
+
+## Instrumenting a kernel you are optimizing
+
+The default build compiles every mark to nothing (verified by `ctamap check-kernel --sass`), so add marks once and
+never remove them.
+
+1. **Level 1** (every kernel you own): `#include <ctamap/ctamap.cuh>`; `CTAMAP_PARAM` as the last parameter;
+   `CTAMAP_START();` first; `CTAMAP_WAITED();` right after `griddepcontrol.wait` (or the dependency spin);
+   `CTAMAP_END();` last and before every `return`.
+2. **Level 2** (warp-specialized kernels): `CTAMAP_ROLES(loader, mma);` at file scope, `CTAMAP_ROLE(loader);` at the
+   top of each warp role's branch (whole warp, not inside `elect_one`).
+3. **Level 3** (the kernel under study): `CTAMAP_PHASES(fill, mainloop, epilogue);` - 3 to 5 coarse phases; inside
+   loops use `CTAMAP_PHASE_FIRST`, `CTAMAP_PHASE_LAST` or `CTAMAP_ACC_BEGIN/END`.
+4. Start from a template (`templates/cuda/*.cu`, `templates/cute/*.py`) for warp-specialized GEMM, split-K, PDL
+   consumer, all-reduce.
+5. Check: `ctamap check-kernel kernel.cu --build --sass` must print OK: every path reaches `CTAMAP_END`, `WAITED`
+   follows the wait, names are declared, loop modes stated, the off build is byte-identical to the stripped source,
+   and the stamped build keeps occupancy and shared memory.
+6. Host: `Slot(name, grid=..., warps=<CTAMAP_WARPS>, phases=(...), roles=(...))` in the same order as the macros;
+   launch the stamped build with the slice pointer as the last argument (docs/collecting.md).
+
+## Do not
+
+- Do not put a mark inside a lane-divergent branch, or a plain `CTAMAP_PHASE` in a loop.
+- Do not stamp every kernel at Level 3; stamp the ones you study (selective stamping), the rest stay Level 0-1.
+- Do not compare a stamped step time with an unstamped one.

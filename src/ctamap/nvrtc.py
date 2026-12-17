@@ -1,0 +1,153 @@
+"""Compile and launch CUDA C++ kernels in both builds (normal and stamped) with NVRTC and the driver API through
+``cuda-python`` (``pip install cuda-python``). Used by the examples and by ``ctamap check-kernel --build``; any other
+launcher works as long as it appends the stamp pointer as the last kernel argument of the stamped build.
+
+    src = open("kernels.cu").read()
+    k = Kernel.build(src, "my_kernel", stamped=False)                   # normal build: CTAMAP macros are empty
+    ks = Kernel.build(src, "my_kernel", stamped=True, warps=8)          # -DCTAMAP=1 -DCTAMAP_WARPS=8
+    k.launch(grid, block, [ptr(x), i32(n)], stream=torch.cuda.current_stream().cuda_stream)
+    ks.launch(grid, block, [ptr(x), i32(n), ptr(stamp_slice)], ...)
+    k.attrs()   # registers, local memory (spills), static shared memory, ptxas log
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+from dataclasses import dataclass, field
+from typing import Optional, Sequence
+
+INCLUDE = os.path.abspath(os.path.join(os.path.dirname(__file__), "include"))  # holds ctamap/ctamap.cuh
+
+
+def _cu():
+    from cuda.bindings import driver  # noqa: PLC0415
+
+    return driver
+
+
+def _nvrtc():
+    from cuda.bindings import nvrtc  # noqa: PLC0415
+
+    return nvrtc
+
+
+def _ck(res, what: str = ""):
+    err = res[0] if isinstance(res, tuple) else res
+    if int(err) != 0:
+        raise RuntimeError(f"{what}: {err}")
+    if isinstance(res, tuple):
+        return res[1] if len(res) == 2 else res[1:]
+    return None
+
+
+def ptr(x) -> tuple:
+    """A device pointer argument (an int, or anything with ``data_ptr()``)."""
+    return (int(x.data_ptr()) if hasattr(x, "data_ptr") else int(x), ctypes.c_void_p)
+
+
+def i32(x) -> tuple:
+    return (int(x), ctypes.c_int)
+
+
+def u64(x) -> tuple:
+    return (int(x), ctypes.c_ulonglong)
+
+
+def f32(x) -> tuple:
+    return (float(x), ctypes.c_float)
+
+
+def compile_cubin(src: str, defines: Sequence[str] = (), arch: Optional[str] = None,
+                  include_dirs: Sequence[str] = (), name: str = "kernel.cu", extra: Sequence[str] = ()) -> tuple:
+    """(cubin bytes, compile log incl. ptxas -v) of ``src``."""
+    nv = _nvrtc()
+    arch = arch or os.environ.get("CTAMAP_ARCH", "sm_90")
+    prog = _ck(nv.nvrtcCreateProgram(src.encode(), name.encode(), 0, [], []), "nvrtcCreateProgram")
+    opts = [f"--gpu-architecture={arch}", "-std=c++17", "--ptxas-options=-v", "-lineinfo",
+            f"-I{INCLUDE}", *[f"-I{d}" for d in include_dirs], *[f"-D{d}" for d in defines], *extra]
+    cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
+    if os.path.isdir(os.path.join(cuda_home, "include")):
+        opts.append(f"-I{os.path.join(cuda_home, 'include')}")
+    ob = [o.encode() for o in opts]
+    res = nv.nvrtcCompileProgram(prog, len(ob), ob)
+    n = _ck(nv.nvrtcGetProgramLogSize(prog), "log size")
+    buf = b" " * n
+    nv.nvrtcGetProgramLog(prog, buf)
+    log = buf.decode(errors="replace").rstrip("\x00 ")
+    if int(res[0]) != 0:
+        raise RuntimeError(f"NVRTC failed ({' '.join(opts)}):\n{log}")
+    n = _ck(nv.nvrtcGetCUBINSize(prog), "cubin size")
+    cub = b" " * n
+    nv.nvrtcGetCUBIN(prog, cub)
+    nv.nvrtcDestroyProgram(prog)
+    return cub, log
+
+
+@dataclass
+class Kernel:
+    name: str
+    stamped: bool
+    cubin: bytes
+    log: str
+    module: object = None
+    func: object = None
+    defines: list = field(default_factory=list)
+
+    @classmethod
+    def build(cls, src: str, name: str, stamped: bool = False, warps: int = 4, defines: Sequence[str] = (),
+              arch: Optional[str] = None, include_dirs: Sequence[str] = (), load: bool = True) -> "Kernel":
+        d = list(defines) + ([f"CTAMAP=1", f"CTAMAP_WARPS={int(warps)}"] if stamped else [])
+        cub, log = compile_cubin(src, d, arch, include_dirs)
+        k = cls(name, stamped, cub, log, defines=d)
+        if load:
+            k.load()
+        return k
+
+    def load(self) -> "Kernel":
+        cu = _cu()
+        _ck(cu.cuInit(0), "cuInit")
+        self.module = _ck(cu.cuModuleLoadData(self.cubin), "cuModuleLoadData")
+        self.func = _ck(cu.cuModuleGetFunction(self.module, self.name.encode()), f"cuModuleGetFunction {self.name}")
+        return self
+
+    def attrs(self, block_threads: Optional[int] = None, dyn_smem: int = 0) -> dict:
+        cu = _cu()
+        A = cu.CUfunction_attribute
+        g = lambda a: int(_ck(cu.cuFuncGetAttribute(a, self.func), str(a)))  # noqa: E731
+        out = {"regs": g(A.CU_FUNC_ATTRIBUTE_NUM_REGS), "local_bytes": g(A.CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES),
+               "static_smem": g(A.CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES),
+               "max_threads": g(A.CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK)}
+        if block_threads:
+            out["occupancy"] = int(_ck(cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(self.func, block_threads,
+                                                                                    dyn_smem), "occupancy"))
+        out["ptxas"] = [ln.strip() for ln in self.log.splitlines() if "ptxas" in ln and self.name in ln
+                        or "registers" in ln or "spill" in ln]
+        return out
+
+    def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False) -> None:
+        """``args``: (value, ctype) pairs (``ptr``, ``i32``...). ``pdl``: programmatic dependent launch (the kernel
+        may start before the previous kernel on the stream finished; it must call griddepcontrol.wait)."""
+        cu = _cu()
+        g = tuple(grid) + (1,) * (3 - len(tuple(grid)))
+        b = tuple(block) + (1,) * (3 - len(tuple(block)))
+        params = (tuple(a[0] for a in args), tuple(a[1] for a in args)) if args else 0
+        st = cu.CUstream(int(stream))
+        if not pdl:
+            _ck(cu.cuLaunchKernel(self.func, *g, *b, smem, st, params, 0), f"launch {self.name}")
+            return
+        cfg = cu.CUlaunchConfig()
+        cfg.gridDimX, cfg.gridDimY, cfg.gridDimZ = g
+        cfg.blockDimX, cfg.blockDimY, cfg.blockDimZ = b
+        cfg.sharedMemBytes = smem
+        cfg.hStream = st
+        at = cu.CUlaunchAttribute()
+        at.id = cu.CUlaunchAttributeID.CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION
+        at.value.programmaticStreamSerializationAllowed = 1
+        cfg.attrs = [at]
+        cfg.numAttrs = 1
+        _ck(cu.cuLaunchKernelEx(cfg, self.func, params, 0), f"launch(pdl) {self.name}")
+
+
+def kernel_pair(src: str, name: str, warps: int = 4, **kw) -> tuple:
+    """(normal, stamped) builds of one kernel."""
+    return Kernel.build(src, name, False, **kw), Kernel.build(src, name, True, warps=warps, **kw)

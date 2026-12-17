@@ -1,0 +1,132 @@
+"""Stamp overhead on H100, measured (docs/instrumenting-kernels.md "Overhead model" quotes these numbers).
+
+Example 1's step (scale -> pc_kernel -> reduce) with pc_kernel built as:
+  normal | L1 (start/waited/end) | L2 (+ roles) | L3 (+ 4 named phases, FIRST/ACC in the tile loop; register record,
+  one store per warp at the end) | L3-direct (the same marks, each also stored to global memory at once: the older
+  design, one store per mark per warp, i.e. per loop iteration for marks in loops)
+and reduce_kernel normal vs L1. Variants are interleaved in rounds (drift cancels); per variant: pc's own time (end -
+max(start, scale end)) and the step span, medians over all reps, from CUPTI. Also the cost of the tools themselves:
+the unstamped step by CUDA events without CUPTI and with CUPTI activity tracing. Prints a table and OVERHEAD_OK."""
+import json
+import os
+import sys
+from statistics import median
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "src"))
+
+import torch  # noqa: E402
+
+from ctamap import codegen, cupti  # noqa: E402
+from ctamap.nvrtc import Kernel, f32, i32, ptr, u64  # noqa: E402
+
+EX = os.path.join(HERE, "..", "..", "examples", "01_producer_consumer", "kernels.cu")
+CTAS, TILES, TR, K = 264, 8, 16, 256
+
+
+def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int:
+    src = open(EX).read()
+    torch.zeros(1, device="cuda")
+    scale = Kernel.build(src, "scale_kernel")
+    no_acc = src.replace("CTAMAP_ACC_BEGIN(load);", "").replace("CTAMAP_ACC_END(load);", "") \
+        .replace("CTAMAP_ACC_BEGIN(compute);", "").replace("CTAMAP_ACC_END(compute);", "")
+    pcs = {"normal": Kernel.build(src, "pc_kernel"),
+           "L1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=1"]),
+           "L1-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=1", "CTAMAP_TIMER=1"]),
+           "L2": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=2"]),
+           "L3": Kernel.build(src, "pc_kernel", True, 5),
+           "L3-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_TIMER=1"]),
+           "L3-noacc": Kernel.build(no_acc, "pc_kernel", True, 5),
+           "L3-direct": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_DIRECT=1"])}
+    rds = {"normal": Kernel.build(src, "reduce_kernel"), "L1": Kernel.build(src, "reduce_kernel", True, 2),
+           "L1-t1": Kernel.build(src, "reduce_kernel", True, 2, defines=["CTAMAP_TIMER=1"]),
+           "L1-w1": Kernel.build(src, "reduce_kernel", True, 1)}
+    cg = {k: codegen.compare(pcs["normal"].attrs(160), v.attrs(160)) for k, v in pcs.items() if k != "normal"}
+    for k in ("L1", "L1-t1", "L1-w1"):
+        cg[f"reduce {k}"] = codegen.compare(rds["normal"].attrs(256), rds[k].attrs(256))
+    rows = CTAS * TILES * TR
+    x = torch.randn(rows * K, device="cuda")
+    w = torch.randn(K, device="cuda")
+    y = torch.zeros(rows, device="cuda")
+    part = torch.zeros(132, device="cuda")
+    buf = torch.zeros(CTAS * (16 + 5 * 32) + 132 * (16 + 2 * 32) + 64, dtype=torch.int64, device="cuda")
+    pbuf, rbuf = buf.data_ptr(), buf.data_ptr() + 8 * CTAS * (16 + 5 * 32)
+    st = torch.cuda.current_stream().cuda_stream
+
+    def step(pv: str, rv: str = "normal") -> None:
+        scale.launch((264,), (256,), [ptr(x), u64(x.numel()), f32(1.0)], st)
+        a = [ptr(x), ptr(w), ptr(y), i32(TILES), i32(iters)] + ([ptr(pbuf)] if pv != "normal" else [])
+        pcs[pv].launch((CTAS,), (160,), a, st, pdl=True)
+        b = [ptr(y), ptr(part), u64(rows), i32(2000)] + ([ptr(rbuf)] if rv != "normal" else [])
+        rds[rv].launch((132,), (256,), b, st, pdl=True)
+
+    # tools: events without and with CUPTI (unstamped)
+    def ev_time(n=200):
+        e0, e1 = torch.cuda.Event(True), torch.cuda.Event(True)
+        for _ in range(20):
+            step("normal")
+        e0.record()
+        for _ in range(n):
+            step("normal")
+        e1.record()
+        torch.cuda.synchronize()
+        return e0.elapsed_time(e1) * 1000.0 / n
+    no_tracer = [ev_time() for _ in range(5)]
+    tr = cupti.KernelTracer()
+    with_tracer = [ev_time() for _ in range(5)]
+    tr.collect()
+    variants = [(p, "normal") for p in pcs] + [("normal", k) for k in ("L1", "L1-t1", "L1-w1")]
+    res = {f"{p}|{r}": {"own": [], "span": [], "reduce_own": []} for p, r in variants}
+    order = ["scale", "pc", "reduce"]
+    launches = [("scale", "scale_kernel"), ("pc", "pc_kernel"), ("reduce", "reduce_kernel")]
+    for _ in range(rounds):
+        for p, r in variants:
+            for _ in range(5):
+                step(p, r)
+            torch.cuda.synchronize()
+            tr.collect()
+            for _ in range(per):
+                step(p, r)
+            torch.cuda.synchronize()
+            steps = cupti.match(tr.collect(), launches)
+            own = cupti.own_durations(steps, order)
+            d = res[f"{p}|{r}"]
+            d["own"] += own["pc"]
+            d["reduce_own"] += own["reduce"]
+            d["span"] += cupti.step_spans(steps)
+    tr.close()
+    base = res["normal|normal"]
+    table = {}
+    for k, d in res.items():
+        o, s, ro = median(d["own"]), median(d["span"]), median(d["reduce_own"])
+        table[k] = {"pc_own_us": round(o / 1000, 3), "pc_own_delta_pct": round(100 * (o / median(base["own"]) - 1), 2),
+                    "reduce_own_us": round(ro / 1000, 3),
+                    "reduce_own_delta_pct": round(100 * (ro / median(base["reduce_own"]) - 1), 2),
+                    "step_us": round(s / 1000, 3), "step_delta_pct": round(100 * (s / median(base["span"]) - 1), 2),
+                    "n": len(d["own"])}
+    out = {"iters": iters, "table": table, "codegen": cg,
+           "tools": {"step_us_events_no_cupti": round(median(no_tracer), 3),
+                     "step_us_events_with_cupti": round(median(with_tracer), 3),
+                     "cupti_tracing_delta_pct": round(100 * (median(with_tracer) / median(no_tracer) - 1), 2)}}
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, f"overhead_iters{iters}.json"), "w") as f:
+        json.dump(out, f, indent=1)
+    print(f"iters={iters}  (pc own time = end - scale end; medians over {rounds * per} steps per variant)")
+    print(f"{'variant (pc|reduce)':<22}{'pc own us':>10}{'d%':>8}{'red own':>9}{'d%':>8}{'step us':>9}{'d%':>8}  regs")
+    for k, v in table.items():
+        p = k.split("|")[0]
+        rv = k.split("|")[1]
+        regs = cg[p]["regs"] if p in cg else (cg[f"reduce {rv}"]["regs"] if rv != "normal" else "")
+        print(f"{k:<22}{v['pc_own_us']:>10.3f}{v['pc_own_delta_pct']:>8.2f}{v['reduce_own_us']:>9.3f}"
+              f"{v['reduce_own_delta_pct']:>8.2f}{v['step_us']:>9.3f}{v['step_delta_pct']:>8.2f}  {regs}")
+    print("tools:", json.dumps(out["tools"]))
+    print("OVERHEAD_OK")
+    return 0
+
+
+if __name__ == "__main__":
+    o = sys.argv[1] if len(sys.argv) > 1 else "out/overhead"
+    rc = 0
+    for it in (int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "200,20").split(",")):
+        rc |= main(o, it)
+    sys.exit(rc)

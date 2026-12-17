@@ -1,0 +1,287 @@
+"""``ctamap`` command line (docs/agent-guide.md lists the exact commands).
+
+    ctamap build    --raw RAW.json [--edges E.json | --streams S.json] [--cupti C.json] [--perturbation P.json]
+                    [--meta k=v ...] -o MAP.json.gz
+    ctamap build    --rewalk MAP [--edges E.json] -o MAP2.json.gz     (walk a stored map's CTA rows again)
+    ctamap summary  MAP [--json] [--top N]
+    ctamap view     MAP [-o MAP.html] [--launch KERNEL[:N] | --window T0:T1] [--tracks N]
+    ctamap export   MAP (--perfetto OUT.json | --png OUT.png [--renderer auto|browser|matplotlib]) [--launch ...]
+    ctamap diff     PREV CUR [--json OUT] [--top N]  |  --root R --key K [--version V]
+    ctamap store    --root R --version V --key K MAP
+    ctamap propose  --root R --key K --segment SEG --target US --by WHO [--version V] [--note TEXT]
+    ctamap check-kernel SRC... [--build] [--sass] [--warps N] [--block N] [--json]
+    ctamap validate MAP
+    ctamap import-legacy MAP [--edges E.json] -o MAP2.json.gz
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from . import mapjson
+
+
+def _load_json(path: str):
+    import gzip
+
+    op = gzip.open if path.endswith(".gz") else open
+    with op(path, "rt") as f:
+        return json.load(f)
+
+
+def _window(m, launch, window, pad=5.0):
+    from . import info
+
+    if launch:
+        k, _, n = launch.partition(":")
+        w = info.find_launch(m, k, int(n) if n else None)
+        if w is None:
+            raise SystemExit(f"no launch of {k} on the path")
+        return (w[0] - pad, w[1] + pad)
+    if window:
+        a, b = (float(x) for x in window.split(":"))
+        return (a, b)
+    return None
+
+
+def cmd_build(a) -> int:
+    from .graph import Graph, infer
+    from .record import Layout
+
+    if a.rewalk:
+        from .walk import ctas_from_map, walk
+
+        m = mapjson.load(a.rewalk)
+        names = [n["name"] for n in m["nodes"]]
+        edges = _load_json(a.edges) if a.edges else m.get("edges") or None
+        if isinstance(edges, dict):
+            edges = edges.get("edges")
+        g = infer(names, edges)
+        p = walk(g, ctas_from_map(m), slot_gap_ns=a.slot_gap_ns)
+        out = mapjson.path_from_rows(m, p)
+        out["edges"] = g.to_json()
+        mapjson.save(out, a.out)
+        print(f"{a.out}: path {out['span_us']} µs, totals {out['totals_us']} (edges: "
+              f"{'given' if edges else 'chain in issue order'})")
+        return 0
+    from .build import build_map, strip_private
+
+    d = _load_json(a.raw)
+    lay = Layout.from_json(d["layout"])
+    words = d["words"]
+    g = None
+    if a.edges:
+        e = _load_json(a.edges)
+        g = Graph.from_json(lay.names, e.get("edges", e) if isinstance(e, dict) else e)
+    elif a.streams:
+        g = infer(lay.names, None, _load_json(a.streams))
+    cupti = _load_json(a.cupti) if a.cupti else d.get("cupti")
+    pert = _load_json(a.perturbation) if a.perturbation else d.get("perturbation")
+    meta = dict(d.get("meta", {}))
+    for kv in a.meta or []:
+        k, _, v = kv.partition("=")
+        meta[k] = v
+    m = strip_private(build_map(lay, words, g, meta=meta, cupti=cupti, perturbation=pert, comm=d.get("comm", ()),
+                                slot_gap_ns=a.slot_gap_ns, counters=d.get("counters")))
+    mapjson.save(m, a.out)
+    print(f"{a.out}: path {m['span_us']} µs, {m['missing_records']} records missing")
+    return 0
+
+
+def cmd_summary(a) -> int:
+    from .summary import summary
+
+    print(summary(mapjson.load(a.map), a.top, "json" if a.json else "text"))
+    return 0
+
+
+def cmd_view(a) -> int:
+    from .view import render_html
+
+    m = mapjson.load(a.map)
+    out = a.out or (a.map.split(".json")[0] + ".html")
+    with open(out, "w") as f:
+        f.write(render_html(m, title=a.title or os.path.basename(a.map), tracks=a.tracks,
+                            window=_window(m, a.launch, a.window)))
+    print(out)
+    return 0
+
+
+def cmd_export(a) -> int:
+    m = mapjson.load(a.map)
+    if a.perfetto:
+        from .perfetto import save
+
+        save(m, a.perfetto)
+        print(a.perfetto)
+    if a.png:
+        from .png import render_png
+
+        render_png(m, a.png, a.renderer, title=a.title or os.path.basename(a.map), window=_window(m, a.launch, a.window),
+                   tracks=a.tracks)
+        print(a.png)
+    if not (a.perfetto or a.png):
+        raise SystemExit("export: give --perfetto and/or --png")
+    return 0
+
+
+def cmd_diff(a) -> int:
+    from . import diff, store
+
+    props = None
+    if a.root:
+        cur_e = store.latest(a.root, a.key, a.version)
+        if cur_e is None:
+            print(f"no map for {a.key} {a.version or ''}", file=sys.stderr)
+            return 2
+        prev_e = store.previous(a.root, a.key, cur_e["version"])
+        if prev_e is None:
+            print(f"{a.key} {cur_e['version']}: no earlier map to compare with", file=sys.stderr)
+            return 2
+        prev, cur = store.load(a.root, prev_e), store.load(a.root, cur_e)
+        print(f"{a.key}: {prev_e['version']} -> {cur_e['version']}")
+        props = [e for e in store.proposals(a.root, a.key) if e["base_version"] == prev_e["version"]]
+    else:
+        if len(a.maps) != 2:
+            raise SystemExit("diff: two map files, or --root/--key")
+        prev, cur = mapjson.load(a.maps[0]), mapjson.load(a.maps[1])
+    d = diff.compare(prev, cur, a.top)
+    if props:
+        d["proposals"] = diff.check_proposals(props, prev, cur)
+    d["schema"] = "ctamap.diff/1"
+    print(diff.render_text(d))
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(d, f, indent=1)
+    return 0
+
+
+def cmd_store(a) -> int:
+    from . import store
+    from .view import render_html
+
+    m = mapjson.load(a.map)
+    e = store.store(a.root, a.version, a.key, m, render_html(m, title=f"{a.key} {a.version}"))
+    print(json.dumps(e))
+    return 0
+
+
+def cmd_propose(a) -> int:
+    from . import store
+
+    e = store.propose(a.root, a.key, a.segment, a.target, a.by, a.version, a.note)
+    print(json.dumps(e))
+    return 0
+
+
+def cmd_check(a) -> int:
+    from .check import check_file, render
+
+    reps = [check_file(p, build=a.build, sass=a.sass, warps=a.warps, block=a.block) for p in a.sources]
+    if a.json:
+        print(json.dumps([r.to_json() for r in reps], indent=1))
+    else:
+        print("\n".join(render(r) for r in reps))
+    return 0 if all(r.ok for r in reps) else 1
+
+
+def cmd_validate(a) -> int:
+    errs = mapjson.validate(mapjson.load(a.map))
+    print("\n".join(errs) if errs else f"{a.map}: valid {mapjson.SCHEMA}")
+    return 1 if errs else 0
+
+
+def cmd_import(a) -> int:
+    from .adapters.legacy import from_legacy_map
+
+    m = _load_json(a.map)
+    e = _load_json(a.edges) if a.edges else None
+    if isinstance(e, dict):
+        e = e.get("edges")
+    out = from_legacy_map(m, e)
+    mapjson.save(out, a.out)
+    print(a.out)
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="ctamap", description="per-CTA maps of GPU kernel steps (µSmith App. H)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("build", help="raw stamps (+ edges, CUPTI) -> map; or re-walk a map")
+    p.add_argument("--raw")
+    p.add_argument("--rewalk")
+    p.add_argument("--edges")
+    p.add_argument("--streams")
+    p.add_argument("--cupti")
+    p.add_argument("--perturbation")
+    p.add_argument("--meta", nargs="*")
+    p.add_argument("--slot-gap-ns", type=float, default=2000.0)
+    p.add_argument("-o", "--out", required=True)
+    p.set_defaults(fn=cmd_build)
+    p = sub.add_parser("summary", help="compact text / JSON report of a map")
+    p.add_argument("map")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--top", type=int, default=10)
+    p.set_defaults(fn=cmd_summary)
+    for name, fn, hlp in (("view", cmd_view, "interactive self-contained HTML"),
+                          ("export", cmd_export, "Perfetto / Chrome trace JSON and PNG")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("map")
+        p.add_argument("--launch", help="KERNEL[:N]: open on the longest (or N-th) launch of a kernel on the path")
+        p.add_argument("--window", help="T0:T1 µs")
+        p.add_argument("--tracks", type=int, default=4)
+        p.add_argument("--title")
+        if name == "view":
+            p.add_argument("-o", "--out")
+        else:
+            p.add_argument("--perfetto")
+            p.add_argument("--png")
+            p.add_argument("--renderer", default="auto", choices=("auto", "browser", "matplotlib"))
+        p.set_defaults(fn=fn)
+    p = sub.add_parser("diff", help="per-segment comparison of two maps")
+    p.add_argument("maps", nargs="*")
+    p.add_argument("--root")
+    p.add_argument("--key")
+    p.add_argument("--version")
+    p.add_argument("--top", type=int, default=25)
+    p.add_argument("--json")
+    p.set_defaults(fn=cmd_diff)
+    p = sub.add_parser("store", help="keep a map under a version in a map store")
+    p.add_argument("map")
+    p.add_argument("--root", required=True)
+    p.add_argument("--version", required=True)
+    p.add_argument("--key", required=True)
+    p.set_defaults(fn=cmd_store)
+    p = sub.add_parser("propose", help="record a proposal: the segment it cuts and the target length")
+    p.add_argument("--root", required=True)
+    p.add_argument("--key", required=True)
+    p.add_argument("--segment", required=True)
+    p.add_argument("--target", type=float, required=True)
+    p.add_argument("--by", required=True)
+    p.add_argument("--version")
+    p.add_argument("--note", default="")
+    p.set_defaults(fn=cmd_propose)
+    p = sub.add_parser("check-kernel", help="validate an instrumented kernel source")
+    p.add_argument("sources", nargs="+")
+    p.add_argument("--build", action="store_true", help="compile both builds (NVRTC): regs / spills / smem / occupancy")
+    p.add_argument("--sass", action="store_true", help="off build == stripped source, byte for byte (NVRTC)")
+    p.add_argument("--warps", type=int, default=4)
+    p.add_argument("--block", type=int)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("validate", help="check a map against the schema")
+    p.add_argument("map")
+    p.set_defaults(fn=cmd_validate)
+    p = sub.add_parser("import-legacy", help="a map stored by the engine ctamap came from -> ctamap.map/1")
+    p.add_argument("map")
+    p.add_argument("--edges")
+    p.add_argument("-o", "--out", required=True)
+    p.set_defaults(fn=cmd_import)
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

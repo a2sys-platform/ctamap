@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes are listed here. Versions follow semantic versioning; schemas are versioned separately
+(`ctamap.map/1`, `ctamap.summary/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`).
+
+## 0.1.0 - unreleased
+
+First version, extracted from an internal engine's profiling tools and made runtime-agnostic.
+
+- Kernel side: `ctamap.cuh` (CUDA C++; register-held warp records, one coalesced store per warp, no barrier, loop
+  modes LAST / FIRST / ACC, `CTAMAP_LEVEL`, compiled out by default), `ctamap.cute` (CuTe DSL), `ctamap.triton`
+  (Triton, Level 1).
+- Host side: `Session` (torch stamp buffer), `nvrtc` (both builds with cuda-python), `cupti` (kernel intervals),
+  `counters` (CUPTI PM sampling), `align` (separate passes on one axis), `perturb` + `codegen` (overhead and code
+  generation deltas in every map).
+- Core: record parser (`ctamap1`, `cta1`, legacy `stamp2`), edges without a graph IR (`Graph.chain`,
+  `Graph.from_streams`, explicit), backward critical-path walk with producer-working / handoff / slot / launch, one-
+  latency multi-GPU clock fit, no-compute bands, jobs and lanes, opaque hints.
+- Outputs: interactive offline HTML viewer, PNG (browser or matplotlib), Chrome-trace / Perfetto JSON, `summary`
+  text + JSON, per-segment `diff`, map store with proposals.
+- `ctamap check-kernel`: static rules for instrumented CUDA C++ / CuTe DSL sources, build comparison (registers,
+  spills, shared memory, occupancy) and the off-build identity check.
+- Adapter for the engine the tool came from (`ctamap.adapters.legacy`, `ctamap import-legacy`).

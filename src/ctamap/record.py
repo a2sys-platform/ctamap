@@ -1,0 +1,383 @@
+"""Stamp records: the buffer layout the kernel-side macros write, and the parser that turns raw int64 words into
+per-CTA / per-warp times.
+
+Formats (``Slot.fmt``):
+
+- ``ctamap1`` (``include/ctamap/ctamap.cuh``, ``ctamap.cute``): per CTA a 16-word header and ``warps`` warp records of
+  32 words each. Warp record word 0 = role + 1, words 1 + k = ``%clock64`` at phase k (0 start, 1 waited, 2 main,
+  3 end, 4.. named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word with bit 63 set is an
+  accumulated phase: bits 0..47 cycles, bits 48..62 the count (mod 2^15).
+- ``cta1`` (``ctamap.triton`` and the CTA-only legacy layout): the 16-word header only; slots 0..3 ``%globaltimer`` at
+  start / waited / main / end, 4..7 ``%clock64`` at the same points, 8 ``%smid``, 9 cta id.
+- ``stamp2`` (legacy per-warp layout of the engine this tool came from): the ``cta1`` header with slots 10..12 =
+  warps, words per warp (1 + 4 + named), magic; warp words are clocks of the last pass, no globaltimer lanes.
+
+Times. Within one warp (one SM) ``%clock64`` is exact; across SMs only ``%globaltimer`` is comparable. A phase clock is
+placed at ``gt_anchor + (clock - clock_anchor) / clock_ghz`` with the warp's own (or the CTA header's) start as
+anchor; ``clock_ghz`` is fitted from CTAs that ran >= 2 us. %globaltimer values are ~1.7e18 ns, where a float64 has a
+256 ns step, so integer differences are taken first.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from statistics import median
+from typing import Mapping, Optional, Sequence
+
+MAGIC = 0x43544D4150310000  # ctamap.cuh CTAMAP_MAGIC ("CTMAP1")
+STAMP2_MAGIC = 0x5354414D5032  # legacy per-warp layout
+HDR_WORDS = 16
+WARP_WORDS = 32
+MAX_NAMED = 24
+LANE_GT_START, LANE_GT_WAITED, LANE_GT_END = 29, 30, 31
+G0, G1, G2, G3, C0, C1, C2, C3, SM, CTA_ID, WARPS_SLOT, WW_SLOT, MAGIC_SLOT = range(13)
+BASE_PHASES = ("start", "waited", "main", "end")
+ACC_BIT = 1 << 63
+DEFAULT_CLOCK_GHZ = 1.98  # H100 SXM boost; only used when no CTA is long enough to fit the clock
+NODE_ALIGN_WORDS = 16  # each node's slice starts at a 128-byte boundary
+FORMATS = ("ctamap1", "cta1", "stamp2")
+
+
+@dataclass(frozen=True)
+class Slot:
+    """One launch (node) of the step in the stamp buffer. ``stamped=False``: the kernel runs its normal build and has
+    no records (its interval may come from CUPTI)."""
+
+    name: str
+    kind: str = ""
+    grid: tuple = (1, 1, 1)
+    warps: int = 4
+    phases: tuple = ()  # named phases, CTAMAP_PHASES order
+    roles: tuple = ()  # CTAMAP_ROLES order
+    stamped: bool = True
+    fmt: str = "ctamap1"
+
+    @property
+    def ctas(self) -> int:
+        if not self.stamped:
+            return 0
+        n = 1
+        for g in self.grid:
+            n *= int(g)
+        return n
+
+    @property
+    def rec_words(self) -> int:
+        if self.fmt == "ctamap1":
+            return HDR_WORDS + self.warps * WARP_WORDS
+        if self.fmt == "stamp2":
+            return HDR_WORDS + self.warps * (1 + len(BASE_PHASES) + len(self.phases))
+        return HDR_WORDS
+
+    @property
+    def all_phases(self) -> tuple:
+        return BASE_PHASES + tuple(self.phases)
+
+    def to_json(self) -> dict:
+        return {"name": self.name, "kind": self.kind, "grid": list(self.grid), "warps": self.warps,
+                "phases": list(self.phases), "roles": list(self.roles), "stamped": self.stamped, "fmt": self.fmt}
+
+    @classmethod
+    def from_json(cls, d: Mapping) -> "Slot":
+        return cls(d["name"], d.get("kind", ""), tuple(d.get("grid", (1, 1, 1))), int(d.get("warps", 4)),
+                   tuple(d.get("phases", ())), tuple(d.get("roles", ())), bool(d.get("stamped", True)),
+                   d.get("fmt", "ctamap1"))
+
+
+@dataclass(frozen=True)
+class Layout:
+    """The launches of one step in issue order and where each one's records live in the stamp buffer."""
+
+    slots: tuple
+    align_words: int = NODE_ALIGN_WORDS
+    fixed_offsets: tuple = ()  # explicit word offset per slot (a runtime with its own buffer layout); () = computed
+
+    def __post_init__(self):
+        for s in self.slots:
+            if s.fmt not in FORMATS:
+                raise ValueError(f"{s.name}: unknown record format {s.fmt!r}")
+            if s.fmt == "ctamap1" and len(s.phases) > MAX_NAMED:
+                raise ValueError(f"{s.name}: {len(s.phases)} named phases, at most {MAX_NAMED}")
+            if s.warps < 0 or (s.fmt == "ctamap1" and s.stamped and s.warps < 1):
+                raise ValueError(f"{s.name}: ctamap1 records need warps >= 1")
+        names = [s.name for s in self.slots]
+        if len(set(names)) != len(names):
+            raise ValueError("node names must be unique")
+
+    @property
+    def names(self) -> list:
+        return [s.name for s in self.slots]
+
+    def node_words(self, j: int) -> int:
+        a = max(1, self.align_words)
+        s = self.slots[j]
+        return -(-s.ctas * s.rec_words // a) * a
+
+    @property
+    def offsets(self) -> list:
+        if self.fixed_offsets:
+            return list(self.fixed_offsets)
+        out, off = [], 0
+        for j in range(len(self.slots)):
+            out.append(off)
+            off += self.node_words(j)
+        return out
+
+    @property
+    def words(self) -> int:
+        if self.fixed_offsets:
+            return max((o + s.ctas * s.rec_words for o, s in zip(self.fixed_offsets, self.slots)), default=0)
+        return sum(self.node_words(j) for j in range(len(self.slots)))
+
+    def index(self, name: str) -> int:
+        return self.names.index(name)
+
+    def to_json(self) -> dict:
+        d = {"slots": [s.to_json() for s in self.slots], "align_words": self.align_words}
+        if self.fixed_offsets:
+            d["offsets"] = list(self.fixed_offsets)
+        return d
+
+    @classmethod
+    def from_json(cls, d: Mapping) -> "Layout":
+        return cls(tuple(Slot.from_json(x) for x in d["slots"]), int(d.get("align_words", NODE_ALIGN_WORDS)),
+                   tuple(d.get("offsets", ())))
+
+
+# ----------------------------------------------------------------------------------------- parsed records
+
+
+@dataclass(frozen=True)
+class WarpStamp:
+    warp: int
+    role: int  # index into the node's roles, -1: not set
+    t: tuple  # ns from the step origin per phase (BASE_PHASES + named); None: not passed
+    acc: tuple = ()  # (phase index, ns, count) of accumulated phases
+
+
+@dataclass(frozen=True)
+class CtaStamp:
+    node: int
+    cta: int
+    sm: int
+    s: float  # start, ns from the step origin
+    w: float  # dependency wait returned (= s if not stamped)
+    m: Optional[float]  # main loads consumed (None: not taken)
+    e: float  # end
+    warps: tuple = ()
+
+
+@dataclass
+class StampSet:
+    layout: Layout
+    ctas: list  # per node: list[CtaStamp]
+    origin_ns: int  # raw %globaltimer of the earliest start (the step origin)
+    missing: list  # (node name, cta) records not written
+    resolution_ns: int  # smallest positive step between distinct raw timer values (0: unknown)
+    clock_ghz: float = 0.0
+    sources: list = field(default_factory=list)  # per node "stamp" | "cupti" | "none"
+
+
+def fit_clock_ghz(anchors: Sequence[tuple], min_ns: int = 2000) -> float:
+    """SM clock in cycles per ns from (g0, g1, c0, c1) pairs: median of (c1 - c0) / (g1 - g0) over intervals of at least
+    ``min_ns`` (the %globaltimer step makes short ones noisy); pooled over all otherwise."""
+    r = [(c1 - c0) / (g1 - g0) for g0, g1, c0, c1 in anchors if g1 - g0 >= min_ns and c1 > c0]
+    if r:
+        return float(median(r))
+    dg = sum(g1 - g0 for g0, g1, c0, c1 in anchors if g1 > g0 and c1 > c0)
+    dc = sum(c1 - c0 for g0, g1, c0, c1 in anchors if g1 > g0 and c1 > c0)
+    return dc / dg if dg > 0 and dc > 0 else DEFAULT_CLOCK_GHZ
+
+
+def _i(x) -> int:
+    x = int(x)
+    return x - (1 << 64) if x >= (1 << 63) else x  # accept uint64 views
+
+
+def _u(x) -> int:
+    return int(x) & ((1 << 64) - 1)
+
+
+def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
+          node_offsets_ns: Optional[Sequence[float]] = None, clock_ghz: Optional[float] = None) -> StampSet:
+    """Raw int64 words (``layout.words`` of them, e.g. ``buf.cpu().tolist()``) -> per node, per CTA stamps.
+
+    ``offset_ns`` (or per node ``node_offsets_ns``) is added to every raw timer value: the clock offset of this GPU to
+    the reference GPU (``clocks.fit_*``); 0 on one GPU."""
+    if len(raw) < layout.words:
+        raise ValueError(f"{len(raw)} words, the layout needs {layout.words}")
+    offs = [int(round(x)) for x in (node_offsets_ns if node_offsets_ns is not None
+                                    else [offset_ns] * len(layout.slots))]  # whole ns: keep integer arithmetic
+    rows_by_node: list = []
+    missing: list = []
+    anchors: list = []
+    sm_pts: dict = {}
+    vals: set = set()
+    for j, (sl, o) in enumerate(zip(layout.slots, layout.offsets)):
+        rows = []
+        R = sl.rec_words
+        for c in range(sl.ctas):
+            b = o + c * R
+            r = [_i(x) for x in raw[b:b + R]]
+            hdr_ok = r[CTA_ID] == c
+            if sl.fmt == "ctamap1":
+                hdr_ok = hdr_ok and _u(r[MAGIC_SLOT]) == MAGIC and r[WARPS_SLOT] == sl.warps
+                warps = []
+                for w in range(sl.warps):
+                    q = r[HDR_WORDS + w * WARP_WORDS:HDR_WORDS + (w + 1) * WARP_WORDS]
+                    if not (q[1] and q[LANE_GT_START] and q[4]):
+                        continue  # warp did not record (exited without CTAMAP_END, or beyond the block)
+                    warps.append((w, q))
+                    if q[LANE_GT_END]:
+                        anchors.append((q[LANE_GT_START], q[LANE_GT_END], q[1], q[4]))
+                    else:  # CTAMAP_TIMER=1: %globaltimer at start only; the clock rate comes from the SM's starts
+                        sm_pts.setdefault(r[SM], []).append((q[LANE_GT_START], q[1]))
+                if not hdr_ok or not warps:
+                    missing.append((sl.name, c))
+                    continue
+                rows.append(("w", c, r, warps))
+                for _, q in warps:
+                    vals.update(x for x in (q[LANE_GT_START], q[LANE_GT_WAITED], q[LANE_GT_END]) if x)
+            else:
+                if not hdr_ok or not (r[G0] and r[G1] and r[G3]):
+                    missing.append((sl.name, c))
+                    continue
+                anchors.append((r[G0], r[G3], r[C0], r[C3]))
+                vals.update(x for x in (r[G0], r[G1], r[G2], r[G3]) if x)
+                warps = []
+                nph = len(sl.all_phases)
+                if sl.fmt == "stamp2" and _u(r[MAGIC_SLOT]) == STAMP2_MAGIC and r[WARPS_SLOT] == sl.warps \
+                        and r[WW_SLOT] == 1 + nph:
+                    for w in range(sl.warps):
+                        q = r[HDR_WORDS + w * (1 + nph):HDR_WORDS + (w + 1) * (1 + nph)]
+                        warps.append((w, q))
+                rows.append(("h", c, r, warps))
+        rows_by_node.append(rows)
+    for pts in sm_pts.values():  # %clock64 is one counter per SM: its first and last warp start give the rate
+        if len(pts) > 1:
+            pts.sort()
+            (g0, c0), (g1, c1) = pts[0], pts[-1]
+            anchors.append((g0, g1, c0, c1))
+    ghz = clock_ghz or fit_clock_ghz(anchors)
+    origin_raw = None
+    for j, rows in enumerate(rows_by_node):
+        for kind, c, r, warps in rows:
+            s0 = min(q[LANE_GT_START] for _, q in warps) if kind == "w" else r[G0]
+            s0 = s0 + offs[j]
+            origin_raw = s0 if origin_raw is None else min(origin_raw, s0)
+    origin = int(origin_raw) if origin_raw is not None else 0
+    sv = sorted(vals)
+    diffs = [b - a for a, b in zip(sv, sv[1:]) if b > a]
+
+    def rel(g, j) -> float:  # raw %globaltimer -> ns from the origin (integer difference first)
+        return float(g - origin + offs[j])
+
+    out = []
+    sources = []
+    for j, (sl, rows) in enumerate(zip(layout.slots, rows_by_node)):
+        nph = len(sl.all_phases)
+        cs = []
+        for kind, c, r, warps in rows:
+            if kind == "w":
+                ws = []
+                for w, q in warps:
+                    gs, cs0 = q[LANE_GT_START], q[1]
+                    hi = (rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(gs, j) + (q[4] - cs0) / ghz) + 1000.0
+                    lo = rel(gs, j) - 1000.0
+                    ts, acc = [], []
+                    for k in range(nph):
+                        x = q[1 + k] if 1 + k < LANE_GT_START else 0
+                        if k == 1 and q[LANE_GT_WAITED]:
+                            ts.append(rel(q[LANE_GT_WAITED], j))
+                            continue
+                        if x and _u(x) & ACC_BIT:
+                            u = _u(x)
+                            acc.append((k, (u & ((1 << 48) - 1)) / ghz, (u >> 48) & 0x7FFF))
+                            ts.append(None)
+                            continue
+                        if not x:
+                            ts.append(None)
+                            continue
+                        t = rel(gs, j) + (x - cs0) / ghz
+                        ts.append(t if lo <= t <= hi else None)  # outside: a stale value from an earlier replay
+                    role = (q[0] - 1) if 0 < q[0] <= len(sl.roles) else -1
+                    ws.append(WarpStamp(w, role, tuple(ts), tuple(acc)))
+                s = min(x.t[0] for x in ws if x.t[0] is not None) if any(x.t[0] is not None for x in ws) else \
+                    min(rel(q[LANE_GT_START], j) for _, q in warps)
+                e = max(rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(q[LANE_GT_START], j) + (q[4] - q[1]) / ghz
+                        for _, q in warps)
+                waited = [x.t[1] for x in ws if x.t[1] is not None]
+                wt = min(waited) if waited else s
+                m = None
+                if r[C2] and r[C0] and r[G0]:
+                    m = rel(r[G0], j) + (r[C2] - r[C0]) / ghz
+                    if not (s - 1000.0 <= m <= e + 1000.0):
+                        m = None
+                cs.append(CtaStamp(j, c, int(r[SM]), s, max(wt, s), m, max(e, s), tuple(ws)))
+            else:
+                g0 = rel(r[G0], j)
+                ws = []
+                for w, q in warps:
+                    ts = []
+                    for x in q[1:]:
+                        if not x:
+                            ts.append(None)
+                            continue
+                        t = g0 + (x - r[C0]) / ghz
+                        ts.append(t if g0 - 1000.0 <= t <= rel(r[G3], j) + 1000.0 else None)
+                    role = (q[0] - 1) if 0 < q[0] <= len(sl.roles) else -1
+                    ws.append(WarpStamp(w, role, tuple(ts)))
+                cs.append(CtaStamp(j, c, int(r[SM]), g0, rel(r[G1], j), rel(r[G2], j) if r[G2] else None,
+                                   rel(r[G3], j), tuple(ws)))
+        out.append(cs)
+        sources.append("stamp" if cs else "none")
+    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources)
+
+
+def cupti_offset(st: StampSet, node_times: Mapping[int, tuple]) -> tuple:
+    """Offset (ns) from CUPTI kernel timestamps to this set's raw %globaltimer: per stamped node, (first CTA start) -
+    CUPTI start; returns (median, median absolute deviation, nodes used). ``node_times``: node index -> (start, end) ns
+    of the same launch as the stamps."""
+    d = []
+    for j, (a, _) in node_times.items():
+        cs = st.ctas[j] if 0 <= j < len(st.ctas) else []
+        if cs:  # integers: both clocks are ~1e18 ns, where a float64 has a 256 ns step
+            d.append((st.origin_ns - int(a)) + int(round(min(x.s for x in cs))))
+    if not d:
+        raise ValueError("no stamped node with a CUPTI record")
+    m = int(round(median(d)))
+    return m, float(median(abs(x - m) for x in d)), len(d)
+
+
+def rebase(st: StampSet) -> float:
+    """Shift every time so the earliest CTA start is 0 again (after ``fill_unstamped`` placed a kernel before the first
+    stamped CTA); ``origin_ns`` moves with it. Returns the shift (ns, >= 0)."""
+    from dataclasses import replace
+
+    starts = [x.s for cs in st.ctas for x in cs]
+    if not starts or min(starts) >= 0:
+        return 0.0
+    d = float(-math.floor(min(starts)))  # whole ns, so origin_ns stays an integer
+    sh = lambda t: None if t is None else t + d  # noqa: E731
+    st.ctas = [[replace(x, s=x.s + d, w=x.w + d, m=sh(x.m), e=x.e + d,
+                        warps=tuple(replace(w, t=tuple(sh(t) for t in w.t)) for w in x.warps)) for x in cs]
+               for cs in st.ctas]
+    st.origin_ns -= int(d)
+    return d
+
+
+def fill_unstamped(st: StampSet, node_times: Mapping[int, tuple], offset_ns: float) -> list:
+    """Every node without records gets one synthetic CTA (cta -1, sm -1) spanning its CUPTI interval (+ ``offset_ns``,
+    onto %globaltimer): start = waited = CUPTI start, end = CUPTI end. Level 0 of the instrumentation spec: the walk
+    crosses such kernels at kernel resolution. Returns the filled node indices."""
+    filled = []
+    off = int(round(offset_ns))
+    for j, (a, b) in node_times.items():
+        if 0 <= j < len(st.ctas) and not st.ctas[j]:
+            s0 = float(int(a) - st.origin_ns + off)
+            e0 = float(int(b) - st.origin_ns + off)
+            st.ctas[j] = [CtaStamp(j, -1, -1, s0, s0, None, e0)]
+            if j < len(st.sources):
+                st.sources[j] = "cupti"
+            filled.append(j)
+    return filled

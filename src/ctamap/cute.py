@@ -1,0 +1,155 @@
+"""Stamps for CuTe DSL kernels (``nvidia-cutlass-dsl``), writing the same ``ctamap1`` record as ``ctamap.cuh``.
+
+A kernel builder takes ``stamp=None`` (the normal build: every call below returns at trace time without emitting
+anything, so the IR is the uninstrumented kernel's) or a dict ``{"warps": W, "phases": [...], "roles": [...]}``
+(the stamped build), makes ``st = Stamp(stamp)`` at trace time and, inside the kernel, with ``gS`` the int64 stamp
+tensor (the kernel's last argument, the launch's slice of ``Session``'s buffer)::
+
+    st.start(gS)                      first statement                                   (Level 1)
+    st.waited(gS)                     after the dependency wait (griddepcontrol.wait)   (Level 1)
+    st.role(gS, "loader")             this warp's role                                  (Level 2)
+    st.phase(gS, "mma")               a named phase, last pass kept                     (Level 3)
+    st.phase_if(gS, "mma", pred)      only where ``pred`` (an Int32/Boolean) is true: loop modes
+                                      FIRST (pred = i == 0), LAST-once (i == n - 1), every Nth (i % N == 0)
+    st.phase_at(gS, "arrive0", i)     phase arrive<i> of consecutively declared names, runtime i
+    st.main(gS)                       after the main loads were consumed (optional)
+    st.end(gS)                        last statement of every warp that records (no barrier)
+
+Cost model (direct mode): each mark is one ``%clock64`` read and one 8-byte store by lane 0 of each recorded warp
+(``start`` / ``waited`` / ``end`` add a ``%globaltimer`` read and store), so keep marks out of hot loops or use
+``phase_if`` with a predicate that is true once. The CUDA C++ header keeps the record in a register and stores once
+per warp; CuTe DSL has no portable way to carry a register through the DSL's control flow, so this module stores at
+each mark. Accumulated phases (ACC) are CUDA C++ only.
+"""
+from __future__ import annotations
+
+BASE = ("start", "waited", "main", "end")
+MAGIC = 0x43544D4150310000
+HDR, WW = 16, 32
+GT_LANE = {"start": 29, "waited": 30, "end": 31}
+HDR_GT = {"start": 0, "waited": 1, "end": 3}
+HDR_CLK = {"start": 4, "waited": 5, "main": 6, "end": 7}
+
+
+class Stamp:
+    def __init__(self, cfg=None):
+        self.on = cfg is not None
+        if not self.on:
+            return
+        self.warps = int(cfg["warps"])
+        self.phases = BASE + tuple(cfg.get("phases", ()))
+        self.roles = tuple(cfg.get("roles", ()))
+        if len(self.phases) > 28:
+            raise ValueError("at most 24 named phases")
+        self.rec = HDR + self.warps * WW
+
+    # ------------------------------------------------------------------ PTX pieces
+    def _prologue(self) -> str:
+        """p: lane 0 of a recorded warp; z: thread 0 of the CTA (header writer); w: warp; o: CTA record address."""
+        return (
+            ".reg .pred p, q, z; .reg .u32 l, tx, ty, tz, nx, ny, t, w, cx, cy, cz, gx, gy, sm; "
+            ".reg .u64 c64, o, a, v, g, id; "
+            "mov.u32 l, %laneid; mov.u32 tx, %tid.x; mov.u32 ty, %tid.y; mov.u32 tz, %tid.z; "
+            "mov.u32 nx, %ntid.x; mov.u32 ny, %ntid.y; mad.lo.u32 t, tz, ny, ty; mad.lo.u32 t, t, nx, tx; "
+            "shr.u32 w, t, 5; setp.eq.u32 p, l, 0; setp.lt.and.u32 p, w, " + str(self.warps) + ", p; "
+            "setp.eq.u32 z, t, 0; "
+            "mov.u32 cx, %ctaid.x; mov.u32 cy, %ctaid.y; mov.u32 cz, %ctaid.z; mov.u32 gx, %nctaid.x; "
+            "mov.u32 gy, %nctaid.y; mul.wide.u32 id, cz, gy; cvt.u64.u32 c64, cy; add.u64 id, id, c64; "
+            "cvt.u64.u32 c64, gx; mul.lo.u64 id, id, c64; cvt.u64.u32 c64, cx; add.u64 id, id, c64; "
+            "mul.lo.u64 o, id, " + str(self.rec * 8) + "; add.u64 o, o, $1; "
+        )
+
+    def _wstore(self, slot: int, reg: str) -> str:
+        """lane 0 of each recorded warp: ``reg`` -> warp record word ``slot``."""
+        return ("cvt.u64.u32 c64, w; mul.lo.u64 a, c64, " + str(WW * 8) + "; add.u64 a, a, o; "
+                "add.u64 a, a, " + str((HDR + slot) * 8) + "; @p st.global.u64 [a], " + reg + "; ")
+
+    def _hstore(self, slot: int, reg: str) -> str:
+        return "add.u64 a, o, " + str(slot * 8) + "; @z st.global.u64 [a], " + reg + "; "
+
+    def _asm(self, body: str, base, pred=None):
+        from cutlass._mlir.dialects import llvm
+        from cutlass.cutlass_dsl import T
+
+        if pred is None:
+            return llvm.inline_asm(T.i32(), [base], "{ " + body + "mov.u32 $0, 0; }", "=r,l",
+                                   has_side_effects=True, is_align_stack=False, asm_dialect=llvm.AsmDialect.AD_ATT)
+        return llvm.inline_asm(T.i32(), [base, pred], "{ " + body + "mov.u32 $0, 0; }", "=r,l,r",
+                               has_side_effects=True, is_align_stack=False, asm_dialect=llvm.AsmDialect.AD_ATT)
+
+    @staticmethod
+    def _base(gS):
+        v = gS.iterator.toint()
+        return v.ir_value() if hasattr(v, "ir_value") else v
+
+    @staticmethod
+    def _pred(x):
+        from cutlass import Int32
+
+        v = Int32(x)
+        return v.ir_value() if hasattr(v, "ir_value") else v
+
+    def _mark(self, gS, name: str, pred=None, index=None) -> None:
+        k = self.phases.index(name)
+        body = self._prologue()
+        if pred is not None:
+            body += "setp.ne.u32 q, $2, 0; and.pred p, p, q; and.pred z, z, q; "
+        if index is not None:  # runtime phase index: slot 1 + k + index
+            body += ("mov.u64 v, %clock64; cvt.u64.u32 c64, w; mul.lo.u64 a, c64, " + str(WW * 8) + "; add.u64 a, a, o; "
+                     "add.u64 a, a, " + str((HDR + 1 + k) * 8) + "; cvt.u64.u32 c64, $2; shl.b64 c64, c64, 3; "
+                     "add.u64 a, a, c64; @p st.global.u64 [a], v; ")
+            self._asm(body, self._base(gS), self._pred(index))
+            return
+        body += "mov.u64 v, %clock64; " + self._wstore(1 + k, "v")
+        if name in GT_LANE:
+            body += "mov.u64 g, %globaltimer; " + self._wstore(GT_LANE[name], "g") + self._hstore(HDR_GT[name], "g")
+        if name in HDR_CLK:
+            body += self._hstore(HDR_CLK[name], "v")
+        if name == "end":
+            body += ("mov.u32 sm, %smid; cvt.u64.u32 v, sm; " + self._hstore(8, "v") + self._hstore(9, "id")
+                     + "mov.u64 v, " + str(self.warps) + "; " + self._hstore(10, "v")
+                     + "mov.u64 v, " + str(WW) + "; " + self._hstore(11, "v")
+                     + "mov.u64 v, " + str(MAGIC) + "; " + self._hstore(12, "v"))
+        self._asm(body, self._base(gS), None if pred is None else self._pred(pred))
+
+    # ------------------------------------------------------------------ API
+    def start(self, gS) -> None:
+        if self.on:
+            self._mark(gS, "start")
+
+    def waited(self, gS) -> None:
+        if self.on:
+            self._mark(gS, "waited")
+
+    def main(self, gS) -> None:
+        if self.on:
+            self._mark(gS, "main")
+
+    def phase(self, gS, name: str) -> None:
+        if self.on:
+            self._mark(gS, name)
+
+    def phase_if(self, gS, name: str, pred) -> None:
+        if self.on:
+            self._mark(gS, name, pred)
+
+    def phase_at(self, gS, name0: str, i) -> None:
+        """Phase ``name0`` + i of consecutively declared names (``arrive0``, ``arrive1``...) for a runtime index."""
+        if not self.on:
+            return
+        if isinstance(i, int):
+            base = name0.rstrip("0123456789")
+            self._mark(gS, f"{base}{int(name0[len(base):] or 0) + i}")
+        else:
+            self._mark(gS, name0, index=i)
+
+    def end(self, gS) -> None:
+        if self.on:
+            self._mark(gS, "end")
+
+    def role(self, gS, name: str) -> None:
+        if not self.on:
+            return
+        r = self.roles.index(name) + 1
+        body = self._prologue() + "mov.u64 v, " + str(r) + "; " + self._wstore(0, "v")
+        self._asm(body, self._base(gS))
