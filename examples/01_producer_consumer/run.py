@@ -146,12 +146,9 @@ def main() -> int:
             ivs = [(float(st[k][0] - base), float(st[k][1] - base)) for st in c_steps for k in st]
             pm = align.pm_to_kernels(tl, ivs, base_ns=base)
             c4 = c_steps[len(c_steps) // 2]
-            st_s = sess.collect()
-            dst = {}
-            for j, nm in enumerate(sess.layout.names):
-                cs = st_s.ctas[j]
-                if cs:
-                    dst[nm] = (min(c.s for c in cs), max(c.e for c in cs))
+            m0 = sess.build(raw=raw, cupti=last)  # the map's own times (CUPTI-only kernels placed) for the warp
+            dst = {n["name"]: (1000.0 * min(r[2] for r in n["ctas"]), 1000.0 * max(r[5] for r in n["ctas"]))
+                   for n in m0["nodes"] if n["ctas"]}
             src_iv = {k: (float(v[0] - base), float(v[1] - base)) for k, v in c4.items() if k in dst}
             warp = align.kernel_warp(src_iv, dst)
             span = max(e for _, e in dst.values())

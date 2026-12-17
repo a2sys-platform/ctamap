@@ -1,9 +1,11 @@
 """Stamp overhead on H100, measured (docs/instrumenting-kernels.md "Overhead model" quotes these numbers).
 
 Example 1's step (scale -> pc_kernel -> reduce) with pc_kernel built as:
-  normal | L1 (start/waited/end) | L2 (+ roles) | L3 (+ 4 named phases, FIRST/ACC in the tile loop; register record,
-  one store per warp at the end) | L3-direct (the same marks, each also stored to global memory at once: the older
-  design, one store per mark per warp, i.e. per loop iteration for marks in loops)
+  normal | L1 (start/waited/end) | L1-t1 (%globaltimer at start only) | L2 (+ roles) | L3 (+ 4 named phases,
+  FIRST/ACC in the tile loop; register record, one store per warp at the end) | L3-t1 | L3-noacc (the ACC marks
+  removed) | L3-if (ACC on every 4th tile, FIRST as a t == 0 guard: marks run only on those passes) | L3-direct (the
+  same marks as L3, each also stored to global memory at once: the older design, one store per mark per warp, i.e. per
+  loop iteration for marks in loops)
 and reduce_kernel normal vs L1. Variants are interleaved in rounds (drift cancels); per variant: pc's own time (end -
 max(start, scale end)) and the step span, medians over all reps, from CUPTI. Also the cost of the tools themselves:
 the unstamped step by CUDA events without CUPTI and with CUPTI activity tracing. Prints a table and OVERHEAD_OK."""
@@ -30,6 +32,14 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     scale = Kernel.build(src, "scale_kernel")
     no_acc = src.replace("CTAMAP_ACC_BEGIN(load);", "").replace("CTAMAP_ACC_END(load);", "") \
         .replace("CTAMAP_ACC_BEGIN(compute);", "").replace("CTAMAP_ACC_END(compute);", "")
+    guarded = src  # the same information, marks only on sampled passes: ACC every 4th tile, FIRST via a t == 0 guard
+    for a_, b_ in (("CTAMAP_ACC_BEGIN(load);", "CTAMAP_ACC_BEGIN_IF(load, (t & 3) == 0);"),
+                   ("CTAMAP_ACC_END(load);", "CTAMAP_ACC_END_IF(load, (t & 3) == 0);"),
+                   ("CTAMAP_ACC_BEGIN(compute);", "CTAMAP_ACC_BEGIN_IF(compute, (t & 3) == 0);"),
+                   ("CTAMAP_ACC_END(compute);", "CTAMAP_ACC_END_IF(compute, (t & 3) == 0);"),
+                   ("CTAMAP_PHASE_FIRST(first_full);", "CTAMAP_PHASE_IF(first_full, t == 0);")):
+        assert a_ in guarded
+        guarded = guarded.replace(a_, b_)
     pcs = {"normal": Kernel.build(src, "pc_kernel"),
            "L1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=1"]),
            "L1-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=1", "CTAMAP_TIMER=1"]),
@@ -37,6 +47,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L3": Kernel.build(src, "pc_kernel", True, 5),
            "L3-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_TIMER=1"]),
            "L3-noacc": Kernel.build(no_acc, "pc_kernel", True, 5),
+           "L3-if": Kernel.build(guarded, "pc_kernel", True, 5),
            "L3-direct": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_DIRECT=1"])}
     rds = {"normal": Kernel.build(src, "reduce_kernel"), "L1": Kernel.build(src, "reduce_kernel", True, 2),
            "L1-t1": Kernel.build(src, "reduce_kernel", True, 2, defines=["CTAMAP_TIMER=1"]),

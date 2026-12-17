@@ -102,3 +102,21 @@ def test_occupancy_sm90():
     assert occupancy_sm90(32, 0, 256) == 8
     assert occupancy_sm90(128, 0, 256) == 2
     assert occupancy_sm90(60, 33792, 160) == 6
+
+
+def test_guarded_loop_marks():
+    src = r'''
+CTAMAP_PHASES(a, b);
+extern "C" __global__ void k(int* x, int n CTAMAP_PARAM) {
+  CTAMAP_START();
+  for (int t = 0; t < n; ++t) {
+    CTAMAP_PHASE_IF(a, t == 0);
+    CTAMAP_ACC_BEGIN_IF(b, (t & 3) == 0);
+    x[t] = t;
+    CTAMAP_ACC_END_IF(b, (t & 3) == 0);
+  }
+  CTAMAP_END();
+}'''
+    r = check_cuda(src)
+    assert r.findings == [] and r.levels == {"k": 3}
+    assert "E007" in codes(check_cuda(src.replace("    CTAMAP_ACC_END_IF(b, (t & 3) == 0);\n", "")))

@@ -236,7 +236,31 @@ def _cond_spans(s: str, a: int, b: int):
     return out
 
 
-_MARK = re.compile(r"\b(CTAMAP_[A-Z_]+)\s*\(([^()]*)\)")
+_MARK = re.compile(r"\b(CTAMAP_[A-Z_]+)\s*\(")
+
+
+class _Mark:
+    """A mark ``CTAMAP_X(args)`` found with balanced parentheses (args may contain parentheses)."""
+
+    def __init__(self, name: str, args: str, pos: int):
+        self._g = (None, name, args)
+        self._pos = pos
+
+    def group(self, i: int) -> str:
+        return self._g[i]
+
+    def start(self) -> int:
+        return self._pos
+
+
+def _marks(s: str, a: int, b: int) -> list:
+    out = []
+    for m in _MARK.finditer(s, a, b):
+        q = _match(s, m.end() - 1, "(", ")")
+        if q < 0 or q > b:
+            continue
+        out.append(_Mark(m.group(1), s[m.end():q], m.start()))
+    return out
 
 
 def check_cuda(src: str, path: str = "<source>") -> Report:
@@ -257,7 +281,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     wait_re = re.compile("|".join(list(WAIT_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(waiters)]))
     for kind, name, params, ps, a, b in funcs:
         body = s[a + 1:b]
-        marks = list(_MARK.finditer(s, a, b))
+        marks = _marks(s, a, b)
         uses = bool(marks) or "CTAMAP_PARAM" in params
         if kind == "device":
             if marks and "CTAMAP_FWD_PARAM" not in params:
@@ -333,8 +357,9 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                 F("E003" if m.group(1) == "CTAMAP_END" else "E002", m.start(), f"{m.group(1)} inside a loop")
         acc: dict = {}
         for m in marks:
-            if m.group(1) in ("CTAMAP_ACC_BEGIN", "CTAMAP_ACC_END"):
-                acc.setdefault(m.group(2).strip(), []).append((m.group(1), m.start()))
+            if m.group(1) in ("CTAMAP_ACC_BEGIN", "CTAMAP_ACC_END", "CTAMAP_ACC_BEGIN_IF", "CTAMAP_ACC_END_IF"):
+                ev_ = m.group(1).replace("_IF", "")
+                acc.setdefault(m.group(2).split(",")[0].strip(), []).append((ev_, m.start()))
         for nm, ev in acc.items():
             b_ = sum(1 for e, _ in ev if e == "CTAMAP_ACC_BEGIN")
             e_ = len(ev) - b_

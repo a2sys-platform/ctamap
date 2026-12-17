@@ -63,12 +63,16 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_PHASE_LAST(name)` | in a loop: keep the last pass |
 | `CTAMAP_PHASE_FIRST(name)` | in a loop: keep the first pass |
 | `CTAMAP_ACC_BEGIN(name)` / `CTAMAP_ACC_END(name)` | in a loop: sum the time between the two marks over all passes, and count the passes |
+| `CTAMAP_PHASE_IF(name, cond)` | the mark runs only where the warp-uniform `cond` holds: FIRST once (`i == 0`), LAST once (`i == n - 1`), every Nth |
+| `CTAMAP_ACC_BEGIN_IF(name, cond)` / `CTAMAP_ACC_END_IF(name, cond)` | ACC on sampled passes only (e.g. `(i & 3) == 0`); the count says how many were summed |
 | `CTAMAP_PHASE_AFTER(name, dep)` | a phase whose read cannot be hoisted above the computation of `dep` |
 | `CTAMAP_PHASE_AT(name0, i)` | phase `name0 + i` of consecutively declared names (`arrive0..arrive7`) for a runtime `i` |
 | `CTAMAP_END()` | the warp's end; writes the warp's record (and the CTA header from warp `CTAMAP_HEADER_WARP`, default 0) |
 
 Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per CTA>` (warps beyond it record
-nothing; the host `Slot(warps=...)` must match), optionally `-DCTAMAP_LEVEL=1|2|3`, `-DCTAMAP_HEADER_WARP=<w>`.
+nothing; the host `Slot(warps=...)` must match), optionally `-DCTAMAP_LEVEL=1|2|3`, `-DCTAMAP_HEADER_WARP=<w>`,
+`-DCTAMAP_TIMER=1` (`%globaltimer` at each warp's start only; waited / end are placed from `%clock64` at a rate the
+host fits per SM). `-DCTAMAP_DIRECT=1` is a measurement knob (each mark also stored at once, the older design).
 
 ## Where to put the marks
 
@@ -140,7 +144,8 @@ How the stamped build is kept cheap (CUDA C++):
 3. **`%globaltimer` only where it is needed** (start, waited, end of each warp): it is the only clock comparable across
    SMs and GPUs. Everything else is `%clock64`, placed on the timer axis through the warp's own start.
 4. **Loop modes instead of per-iteration stores.** LAST / FIRST / ACC keep the information of a mark inside a loop in
-   the register.
+   the register. The remaining per-iteration cost is the clock read itself (it also orders the surrounding
+   instructions); the guarded forms (`CTAMAP_PHASE_IF`, `CTAMAP_ACC_*_IF`) run the mark only on the passes you sample.
 5. **Selective stamping.** Only the kernels under study run their stamped build; the rest run their normal build and
    appear from CUPTI (Level 0), so the rest of the step is not perturbed.
 6. **Level gating.** `-DCTAMAP_LEVEL=1` builds the same source with only the Level 1 marks.

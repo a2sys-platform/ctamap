@@ -239,6 +239,21 @@ __device__ __forceinline__ void write_record(long long* buf, long long r, unsign
 #define CTAMAP_PHASE_AFTER(name, dep) ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, 1 + (ctamap_ph_##name), ctamap::clk_after(dep))
 // phase number (ctamap_ph_<name0> + i) for a runtime i: names declared consecutively (arrive0, arrive1, ...)
 #define CTAMAP_PHASE_AT(name0, i) ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, 1 + (ctamap_ph_##name0) + (i), ctamap::clk())
+// guarded forms for loops: the mark (and its clock read) runs only where cond is true; cond must be warp-uniform.
+// FIRST once: CTAMAP_PHASE_IF(x, i == 0); LAST once: CTAMAP_PHASE_IF(x, i == n - 1); sampled ACC every 4th pass:
+// CTAMAP_ACC_BEGIN_IF(x, (i & 3) == 0) ... CTAMAP_ACC_END_IF(x, (i & 3) == 0) (the record's count says how many).
+#define CTAMAP_PHASE_IF(name, cond) \
+  do {                              \
+    if (cond) CTAMAP_PHASE(name);   \
+  } while (0)
+#define CTAMAP_ACC_BEGIN_IF(name, cond) \
+  do {                                  \
+    if (cond) CTAMAP_ACC_BEGIN(name);   \
+  } while (0)
+#define CTAMAP_ACC_END_IF(name, cond) \
+  do {                                \
+    if (cond) CTAMAP_ACC_END(name);   \
+  } while (0)
 #define CTAMAP_ACC_BEGIN(name) ctamap::acc_begin(ctamap_a, ctamap_ln, 1 + (ctamap_ph_##name), ctamap::clk())
 #define CTAMAP_ACC_END(name) ctamap::acc_end(ctamap_buf, ctamap_r, ctamap_a, ctamap_ln, 1 + (ctamap_ph_##name), ctamap::clk())
 #define CTAMAP_END()                                                     \
@@ -284,8 +299,11 @@ __device__ __forceinline__ void write_record(long long* buf, long long r, unsign
 #define CTAMAP_PHASE_FIRST(name) ((void)0)
 #define CTAMAP_PHASE_AFTER(name, dep) ((void)0)
 #define CTAMAP_PHASE_AT(name0, i) ((void)0)
+#define CTAMAP_PHASE_IF(name, cond) ((void)0)
 #define CTAMAP_ACC_BEGIN(name) ((void)0)
 #define CTAMAP_ACC_END(name) ((void)0)
+#define CTAMAP_ACC_BEGIN_IF(name, cond) ((void)0)
+#define CTAMAP_ACC_END_IF(name, cond) ((void)0)
 #define CTAMAP_END() ((void)0)
 
 #endif
