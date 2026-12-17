@@ -134,3 +134,12 @@ def test_timer_start_only_records():
     assert st.missing == [] and st.clock_ghz == pytest.approx(2.0)
     assert [(c.s, c.w, c.e) for c in st.ctas[0]] == [(0.0, 100.0, 3000.0), (5000.0, 5100.0, 9000.0),
                                                        (10.0, 50.0, 4000.0)]
+
+
+def test_stale_warp_record_is_dropped():
+    lay = Layout((Slot("k", grid=(1,), warps=2),))
+    raw = synth.ctamap1(lay, {(0, 0): dict(sm=0, warps={0: W(1_000_000, 1_000_100, 1_002_000),
+                                                       1: W(0, 50, 900)})})  # warp 1: an older replay's record
+    st = parse(raw, lay)
+    (c,) = st.ctas[0]
+    assert [w.warp for w in c.warps] == [0] and c.e - c.s == pytest.approx(2000.0)

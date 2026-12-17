@@ -40,7 +40,7 @@ def kernel_of(node: Mapping) -> str:
 
 def is_comm(node: Mapping) -> bool:
     """Communication kernels do not count as compute for the no-compute bands: ``"comm": true`` on the node (set by
-    ``Session.launch(..., comm=True)``), else a kind with a communication prefix / suffix."""
+    ``build_map(..., comm=[names])``), else a kind with a communication prefix / suffix."""
     if "comm" in node:
         return bool(node["comm"])
     k = kernel_of(node)

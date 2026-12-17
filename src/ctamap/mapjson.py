@@ -179,6 +179,8 @@ def upgrade(m: dict) -> dict:
         return m
     if "schema" in m and m["schema"] != SCHEMA:
         raise ValueError(f"unsupported map schema {m['schema']!r} (this ctamap reads {SCHEMA})")
+    if not isinstance(m.get("nodes"), list) or not isinstance(m.get("path"), list):
+        raise ValueError("not a map: no 'nodes' / 'path' lists (a map document, or a legacy map with those fields)")
     m = dict(m)
     m["schema"] = SCHEMA
     m.setdefault("columns", list(COLUMNS))

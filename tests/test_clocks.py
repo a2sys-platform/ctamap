@@ -81,3 +81,17 @@ def test_pairs_from_phases_and_build_maps_two_gpus():
 def test_axis_shift_integer_precision():
     o = {0: 1_700_000_000_000_000_123, 1: 1_700_000_000_000_000_623}
     assert C.axis_shift_us(o, {}, 1) - C.axis_shift_us(o, {}, 0) == pytest.approx(0.5)
+
+
+def test_axis_uses_the_origin_after_cupti_rebase():
+    """Two GPUs with identical clocks; GPU 1 has an unstamped kernel 10 µs before its first stamped CTA."""
+    lay = Layout((Slot("u", stamped=False), Slot("x", grid=(1,), warps=1, phases=("sent", "arrive0", "arrive1"))))
+    per_rank, cupti = {}, {}
+    for r in (0, 1):
+        p = 1 - r
+        ws = {0: dict(start=0, waited=10, end=5000, phases={4: 100, (5 if p == 0 else 6): 1600})}
+        per_rank[r] = (lay, synth.ctamap1(lay, {(1, 0): dict(sm=0, warps=ws)}))
+        cupti[r] = {"x": (1_000_000, 1_005_000)} if r == 0 else {"u": (990_000, 995_000), "x": (1_000_000, 1_005_000)}
+    maps = build_maps(per_rank, Graph(["u", "x"]), cupti=cupti)
+    xs = {r: maps[r]["nodes"][1]["ctas"][0][2] + maps[r]["axis"]["shift_us"] for r in maps}
+    assert xs[0] == pytest.approx(xs[1], abs=0.01)

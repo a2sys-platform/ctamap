@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Per-CTA maps of GPU kernel steps: phase stamps, critical path, wait split, multi-GPU clocks, counters"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "Apache-2.0 (pending approval)" }
+license = { text = "Not yet licensed: Apache-2.0 proposed, pending approval (see LICENSE)" }
 dependencies = ["numpy"]
 
 [project.optional-dependencies]

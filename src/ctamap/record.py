@@ -34,7 +34,8 @@ G0, G1, G2, G3, C0, C1, C2, C3, SM, CTA_ID, WARPS_SLOT, WW_SLOT, MAGIC_SLOT = ra
 BASE_PHASES = ("start", "waited", "main", "end")
 ACC_BIT = 1 << 63
 DEFAULT_CLOCK_GHZ = 1.98  # H100 SXM boost; only used when no CTA is long enough to fit the clock
-NODE_ALIGN_WORDS = 16  # each node's slice starts at a 128-byte boundary
+NODE_ALIGN_WORDS = 16
+STALE_NS = 100_000  # a warp record whose start is this far outside its CTA header's window is an older replay's  # each node's slice starts at a 128-byte boundary
 FORMATS = ("ctamap1", "cta1", "stamp2")
 
 
@@ -232,6 +233,9 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         anchors.append((q[LANE_GT_START], q[LANE_GT_END], q[1], q[4]))
                     else:  # CTAMAP_TIMER=1: %globaltimer at start only; the clock rate comes from the SM's starts
                         sm_pts.setdefault(r[SM], []).append((q[LANE_GT_START], q[1]))
+                if hdr_ok and r[G0] and r[G3]:  # a warp whose start is far outside this CTA's header window kept an
+                    # older replay's record (it did not reach CTAMAP_END this time): drop it
+                    warps = [(w, q) for w, q in warps if r[G0] - STALE_NS <= q[LANE_GT_START] <= r[G3] + STALE_NS]
                 if not hdr_ok or not warps:
                     missing.append((sl.name, c))
                     continue
@@ -288,7 +292,8 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     for k in range(nph):
                         x = q[1 + k] if 1 + k < LANE_GT_START else 0
                         if k == 1 and q[LANE_GT_WAITED]:
-                            ts.append(rel(q[LANE_GT_WAITED], j))
+                            t = rel(q[LANE_GT_WAITED], j)
+                            ts.append(t if lo <= t <= hi else None)
                             continue
                         if x and _u(x) & ACC_BIT:
                             u = _u(x)

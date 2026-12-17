@@ -37,3 +37,24 @@ def test_png_matplotlib(tmp_path):
 
     p = matplotlib_png(small_map(), str(tmp_path / "m.png"), window=(0, 500))
     assert open(p, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def test_viewer_escapes_every_field_and_draws_all_path_ctas():
+    m = small_map()
+    m["timer_resolution_ns"] = "<img src=x onerror=alert(1)>"
+    m["nodes"][0]["name"] = "__TRACKS__<!--<script>"
+    for s in m["path"]:
+        if s["node"] == "l0.gemm":
+            s["node"] = m["nodes"][0]["name"]
+    h = view.render_html(m)
+    data = h.split("const D=", 1)[1].split("\n", 1)[0]
+    assert "<" not in data and ">" not in data
+    assert "esc(D.res)" in h
+    # a slot chain on more CTAs than the viewer draws as representatives: every path CTA still gets a row
+    n = m["nodes"][4]
+    n["ctas"] = [[c, 5, 740.0 + c, 750.0 + c, None, 760.0 + c] for c in range(8)]
+    m["path"] += [{"kind": "work", "node": "l1.gemm", "cta": c, "start": 750.0 + c, "end": 760.0 + c}
+                  for c in range(1, 8)]
+    vm = view.view_model(m)
+    pcs = [c for j in vm["nodes"][4]["jobs"] for c in j["path_ctas"]]
+    assert sorted(pcs) == list(range(8))

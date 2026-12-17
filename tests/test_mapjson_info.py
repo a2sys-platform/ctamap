@@ -73,3 +73,8 @@ def test_summary_text_and_json_stable():
     for key in ("path_us:", "perturbation:", "decision:", "top_segments", "no_compute:", "opaque", "clock:"):
         assert key in t
     json.loads(summary.summary(m, fmt="json"))
+
+
+def test_not_a_map_is_refused():
+    with pytest.raises(ValueError, match="not a map"):
+        mapjson.upgrade({"map": {}, "edges": []})

@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "native", "pm_sampler.cpp")
 
 # What the strips show, as (label, candidate metric names in preference order). The first candidate the chip's
-# PM sampling accepts is used (pick_metrics); names verified on H100 (GH100) by tests/gpu/prof/pm_probe.py.
+# PM sampling accepts is used (pick_metrics); the names were checked on H100 (GH100).
 STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("dram_read_pct", ("dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
                        "dramc__read_throughput.avg.pct_of_peak_sustained_elapsed")),

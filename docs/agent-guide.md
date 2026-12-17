@@ -21,6 +21,7 @@ unstamped step time (`summary` prints it as `decision:`).
 ctamap summary MAP.json.gz                 # read this first: compact text, stable keys
 ctamap summary MAP.json.gz --json          # the same as ctamap.summary/1 JSON
 ctamap view MAP.json.gz -o map.html [--launch KERNEL]     # for a human; --launch opens on one launch
+                                                          # (--window=T0:T1 µs; use "=" when T0 is negative)
 ctamap export MAP.json.gz --png map.png [--launch KERNEL] # a picture you can look at
 ctamap export MAP.json.gz --perfetto trace.json           # ui.perfetto.dev
 ctamap diff PREV.json.gz CUR.json.gz [--json d.json]      # what moved, per segment
@@ -34,17 +35,17 @@ ctamap validate MAP.json.gz
 ## Reading `summary`
 
 ```
-path_us: 70.1 = work 69.1 + handoff 1.0 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 32.7
-perturbation: step unstamped 68.3 µs, stamped 71.6 µs, delta 4.87%; kernels over 5.0%: pc
-decision: stamped map explains; decide keeps on the unstamped step time (68.304 µs)
+path_us: 70.6 = work 69.5 + handoff 1.1 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 32.2
+perturbation: step unstamped 68.544 µs, stamped 71.648 µs, delta 4.53%; kernels over 5.0%: pc, reduce
+decision: stamped map explains; decide keeps on the unstamped step time (68.544 µs)
 top_segments (on the path; fix it calls for):
-      37.57 µs  53.6%  work scale  -> the kernel's own work: faster code (or less work) in scale
-       0.96 µs   1.4%  handoff pc -> reduce  -> producer finished, consumer not yet released: different synchronization...
+      37.73 µs  53.5%  work scale  -> the kernel's own work: faster code (or less work) in scale
+       1.06 µs   1.5%  handoff pc -> reduce  -> producer finished, consumer not yet released: different synchronization...
 overlapped_waits (consumer resident while producer worked; not on the span):
-      29.82 µs  producer-working pc -> reduce
-no_compute: 35.5 µs (50.7% of path) in 2 gaps, longest 34.6 µs
-opaque (kernels on the path without named phases; add Level 2-3 marks): ...
-clock: 2 GPUs aligned by one latency 1830 ns over 64 pairs, median |residual| 41 ns
+      29.92 µs  producer-working pc -> reduce
+no_compute: 1.0 µs (1.4% of path) in 1 gaps, longest 1.0 µs
+opaque: none above the hint threshold
+clock: 2 GPUs aligned by one latency 5340 ns over 64 pairs, median |residual| 522.5 ns      (example 2)
 ```
 
 - `path_us` is the walked path; its parts sum to it. `producer-working` is waiting that overlapped the producer.

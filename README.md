@@ -5,7 +5,8 @@ kernel on the critical path often sits idle waiting for its producer, for the pr
 ctamap records the phases of every thread block (CTA) and warp, walks the critical path backward from CTA to CTA, and
 splits every wait into **producer still working** (speed up the producer) or **handoff** (change the
 synchronization). It is the per-CTA map of the µSmith paper (*µSmith: An Agentic Factory for the Fastest Specialized
-LLM Serving Engines*, Appendix H, Figure 13) as a standalone, runtime-agnostic tool.
+LLM Serving Engines*, Y. Ding, Q. Su et al., arXiv:2612.02898, 2026; Appendix H, Figure 13) as a standalone,
+runtime-agnostic tool.
 
 ![the viewer on example 1](docs/img/example1.png)
 
@@ -13,7 +14,7 @@ What a map shows (µSmith App. H item -> ctamap):
 
 | µSmith App. H | ctamap |
 |---|---|
-| each CTA writes the global timer at the end of each phase | `ctamap.cuh` / `ctamap.cute` / `ctamap.triton` marks (Levels 1-3, compiled out by default) |
+| each CTA writes the global timer at the end of each phase | `ctamap.cuh` and `ctamap.cute` marks (Levels 1-3), `ctamap.triton` (Level 1); compiled out by default |
 | rows = CTAs doing the same job | jobs = CTAs with the same warp roles, labelled `[CTAs a-b] (n)` |
 | thick compute lane, thin loader lane | warp roles (Level 2): compute warps vs loader warps of the CTA on the path |
 | critical path walked backward, µs per segment | `walk`: red path with µs labels; `summary` top segments |
@@ -30,10 +31,11 @@ No GPU needed to look at maps:
 
 ```bash
 git clone <this repository> ctamap && cd ctamap
-pip install -e .[png]              # numpy (+ matplotlib for PNG without a browser)
-pytest -q                          # CPU tests, ~5 s
-ctamap summary tests/data/legacy_map_anon.json.gz      # a real 703-launch map (anonymized)
-ctamap view tests/data/legacy_map_anon.json.gz -o map.html && open map.html
+pip install -e .[test]             # numpy, pytest, matplotlib (PNG without a browser)
+pytest -q                          # CPU tests, a few seconds
+ctamap summary examples/data/example1_map.json.gz     # a map measured on an H100 by example 1
+ctamap view examples/data/example1_map.json.gz -o map.html     # open map.html in a browser (works offline)
+ctamap export examples/data/example1_map.json.gz --perfetto trace.json   # open in ui.perfetto.dev
 ```
 
 On a GPU machine (CUDA 12.x/13.x, H100 tested):

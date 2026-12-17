@@ -49,10 +49,11 @@ Edges matter: on a step with parallel branches a chain gives a different walk (t
 
 ### CUDA graphs
 
-Capture the stamped launches with their stamp pointers (`sess.ptr(name)` is a fixed address); every replay overwrites
-the records, so `sess.raw()` after a replay is that replay. Zero the buffer before the replay you map when some marks
-are conditional: a slot a replay did not write keeps the previous replay's value (the parser drops values outside the
-warp's own [start, end] window, but zeroing is cleaner). CUPTI records of graph kernels carry the graph node id;
+Capture the stamped launches with their stamp pointers (`sess.ptr(name)` is a fixed address). Each replay writes
+the records again, but only the words it marks: **zero the buffer (`sess.zero()`) right before the replay you map.**
+Without it, a phase a replay did not pass, an accumulated phase, or a warp that left without `CTAMAP_END` keeps an
+older replay's value; the parser drops what it can detect (phase times outside the warp's own window, warp records
+whose start is far outside the CTA's header window), but not accumulated values. CUPTI records of graph kernels carry the graph node id;
 `cupti.match` matches by kernel name in start order, which works for one stream.
 
 ### Selective stamping

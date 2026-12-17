@@ -120,3 +120,31 @@ extern "C" __global__ void k(int* x, int n CTAMAP_PARAM) {
     r = check_cuda(src)
     assert r.findings == [] and r.levels == {"k": 3}
     assert "E007" in codes(check_cuda(src.replace("    CTAMAP_ACC_END_IF(b, (t & 3) == 0);\n", "")))
+
+
+def test_review_regressions():
+    # the canonical asm wait right before WAITED: no W105; templates and examples have no findings at all
+    for p in [os.path.join(TPL, "cuda", f) for f in os.listdir(os.path.join(TPL, "cuda"))]:
+        assert check_file(p).findings == [], p
+    split = r'''
+CTAMAP_ROLES(producer);
+__global__ void k(int* x CTAMAP_PARAM) {
+  CTAMAP_START();
+  if (threadIdx.x < 128) { CTAMAP_ROLE(producer); CTAMAP_END(); return; }
+  if (lane_id() == 0) { x[0] = 1; } else if (x[1]) { CTAMAP_END(); return; }
+  CTAMAP_END();
+}'''
+    c = codes(check_cuda(split))
+    assert c == ["E008"]  # only the else-if branch of the lane condition, not the warpgroup split
+    assert "E003" not in codes(check_cuda(split.replace("CTAMAP_START();", "CTAMAP_START(); // exit;")))
+    loop = "CTAMAP_PHASES(a);\n__global__ void k(int* x CTAMAP_PARAM) {\n  CTAMAP_START();\n" \
+           "  for (int i = 0; i < 4; ++i) { CTAMAP_PHASE_AFTER(a, x[i]); }\n  CTAMAP_END();\n}"
+    assert codes(check_cuda(loop)) == ["E006"]
+
+
+def test_strip_keeps_meaning_and_skips_preprocessor():
+    src = "#if defined(CTAMAP_DIRECT)\n#endif\n// CTAMAP_END() in a comment\nvoid f(int c, int* y) {\n" \
+          "  if (c) CTAMAP_PHASE(x);\n  y[0] = 1;\n}\n"
+    s = strip_source(src)
+    assert "if (c) ;\n  y[0] = 1;" in s
+    assert "#if defined(CTAMAP_DIRECT)" in s and "// CTAMAP_END() in a comment" in s

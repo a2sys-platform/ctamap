@@ -23,6 +23,10 @@ Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
 
 CuTe DSL (``.py``): the same rules on ``@cute.kernel`` functions that call a ``ctamap.cute.Stamp``.
 
+Limits (a text-level checker, not a compiler): a ``return`` inside a lambda, a label or a ``case`` right before
+``CTAMAP_END()`` can be reported as E003; divergence through an alias (``tid = threadIdx.x``) or a ``switch`` on a lane
+expression is not seen. ``--build --sass`` on a real compiler is the backstop for the off-build guarantee.
+
 With ``--sass`` (needs NVRTC from cuda-python; no GPU): the normal build of the source must compile to the same
 machine code as the source with every mark stripped (``codegen.off_identity``). With ``--build`` (NVRTC; a GPU gives
 exact occupancy, else it is computed from the ptxas report): registers, spills, shared memory and occupancy of the
@@ -36,8 +40,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
-DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|threadIdx\.x\s*<|%\s*32\b|&\s*31\b|"
-                       r"\bthread_rank\(\)\s*==")
+DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|%\s*32\b|&\s*31\b|"
+                       r"\bthread_rank\(\)\s*==")  # threadIdx.x < N is the usual (warp-uniform) warpgroup split
 
 
 @dataclass
@@ -77,8 +81,9 @@ class Report:
 # ------------------------------------------------------------------------------------------------ CUDA C++
 
 
-def _blank(src: str) -> str:
-    """Comments and string / char literals replaced by spaces (newlines kept), so positions and lines stay valid."""
+def _blank(src: str, strings: bool = True) -> str:
+    """Comments (and, with ``strings``, string / char literals) replaced by spaces (newlines kept), so positions and
+    lines stay valid."""
     out = list(src)
     i, n = 0, len(src)
     while i < n:
@@ -100,9 +105,10 @@ def _blank(src: str) -> str:
             j = i + 1
             while j < n and src[j] != c:
                 j += 2 if src[j] == "\\" else 1
-            for k in range(i + 1, min(j, n)):
-                if out[k] != "\n":
-                    out[k] = " "
+            if strings:
+                for k in range(i + 1, min(j, n)):
+                    if out[k] != "\n":
+                        out[k] = " "
             i = j + 1
         else:
             i += 1
@@ -225,14 +231,21 @@ def _cond_spans(s: str, a: int, b: int):
         n = e + 1
         while n < b and s[n] in " \t\r\n":
             n += 1
-        if s.startswith("else", n):  # the else branch shares the condition's divergence
+        while s.startswith("else", n):  # every else / else-if branch shares the condition's divergence
             k2 = n + 4
             while k2 < b and s[k2] in " \t\r\n":
                 k2 += 1
             if s.startswith("if", k2):
-                continue
+                p2 = s.find("(", k2)
+                q2 = _match(s, p2, "(", ")")
+                k2 = q2 + 1
+                while k2 < b and s[k2] in " \t\r\n":
+                    k2 += 1
             e2 = _match(s, k2, "{", "}") if s[k2] == "{" else s.find(";", k2)
             out.append((cond, k2, e2))
+            n = e2 + 1
+            while n < b and s[n] in " \t\r\n":
+                n += 1
     return out
 
 
@@ -266,6 +279,7 @@ def _marks(s: str, a: int, b: int) -> list:
 def check_cuda(src: str, path: str = "<source>") -> Report:
     rep = Report(path)
     s = _blank(src)
+    nocomment = _blank(src, strings=False)
     phases, roles = [], []
     for m in re.finditer(r"\bCTAMAP_PHASES\s*\(", s):
         q = _match(s, m.end() - 1, "(", ")")
@@ -314,7 +328,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                 j -= 1
             if not re.fullmatch(r"\s*CTAMAP_END\s*\(\s*\)\s*;", s[j + 1:prev_end + 1]):
                 F("E003", pos, "a return not preceded by CTAMAP_END();")
-        for m in re.finditer(r"\bexit\s*;", src[a:b]):
+        for m in re.finditer(r"\bexit\s*;", nocomment[a:b]):
             F("E003", a + m.start(), "PTX exit: the warp leaves without CTAMAP_END()")
         # the dependency wait
         waits = [m.start() + a + 1 for m in wait_re.finditer(src[a + 1:b])]  # raw: asm strings are blanked in s
@@ -328,7 +342,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                 F("E004", wm.start(), "CTAMAP_WAITED() before the dependency wait")
             else:
                 prev = [st for st in stm if st[1] <= wm.start()]
-                if prev and not wait_re.search(prev[-1][2]):
+                if prev and not wait_re.search(src[prev[-1][0]:prev[-1][1]]):  # raw text: the wait is in an asm string
                     F("W105", wm.start(), "CTAMAP_WAITED() is not right after the wait (it marks when the wait "
                                           "returned)")
         # names
@@ -350,7 +364,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         # loops
         loops = _loop_spans(s, a + 1, b)
         for m in marks:
-            if m.group(1) == "CTAMAP_PHASE" and any(x <= m.start() <= y for x, y in loops):
+            if m.group(1) in ("CTAMAP_PHASE", "CTAMAP_PHASE_AFTER") and any(x <= m.start() <= y for x, y in loops):
                 F("E006", m.start(), f"CTAMAP_PHASE({m.group(2)}) inside a loop: use CTAMAP_PHASE_LAST, "
                                      "CTAMAP_PHASE_FIRST or CTAMAP_ACC_BEGIN/END")
             if m.group(1) in ("CTAMAP_START", "CTAMAP_END") and any(x <= m.start() <= y for x, y in loops):

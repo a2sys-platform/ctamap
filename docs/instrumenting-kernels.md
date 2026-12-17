@@ -70,9 +70,12 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_END()` | the warp's end; writes the warp's record (and the CTA header from warp `CTAMAP_HEADER_WARP`, default 0) |
 
 Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per CTA>` (warps beyond it record
-nothing; the host `Slot(warps=...)` must match), optionally `-DCTAMAP_LEVEL=1|2|3`, `-DCTAMAP_HEADER_WARP=<w>`,
-`-DCTAMAP_TIMER=1` (`%globaltimer` at each warp's start only; waited / end are placed from `%clock64` at a rate the
-host fits per SM). `-DCTAMAP_DIRECT=1` is a measurement knob (each mark also stored at once, the older design).
+nothing; the host `Slot(warps=...)` must match), optionally `-DCTAMAP_LEVEL=1|2|3`, `-DCTAMAP_HEADER_WARP=<w>` (the
+warp that writes the CTA header; `CTAMAP_MAIN` is read from this warp). `-DCTAMAP_DIRECT=1` is a measurement knob
+only (each mark also stored at once, the older design; see overhead.md).
+
+One `CTAMAP_PHASES` / `CTAMAP_ROLES` list per translation unit: every kernel of the file numbers its phases by that
+list, so the host `Slot` of each kernel gives the whole list, in the same order.
 
 ## Where to put the marks
 
@@ -144,8 +147,9 @@ How the stamped build is kept cheap (CUDA C++):
 3. **`%globaltimer` only where it is needed** (start, waited, end of each warp): it is the only clock comparable across
    SMs and GPUs. Everything else is `%clock64`, placed on the timer axis through the warp's own start.
 4. **Loop modes instead of per-iteration stores.** LAST / FIRST / ACC keep the information of a mark inside a loop in
-   the register. The remaining per-iteration cost is the clock read itself (it also orders the surrounding
-   instructions); the guarded forms (`CTAMAP_PHASE_IF`, `CTAMAP_ACC_*_IF`) run the mark only on the passes you sample.
+   the register. What remains is the marks' effect on how the compiler schedules the loop (measured: it does not go
+   away when the guarded forms `CTAMAP_PHASE_IF` / `CTAMAP_ACC_*_IF` run them on fewer passes), so place loop marks
+   at pipeline-stage granularity, not in the innermost loop.
 5. **Selective stamping.** Only the kernels under study run their stamped build; the rest run their normal build and
    appear from CUPTI (Level 0), so the rest of the step is not perturbed.
 6. **Level gating.** `-DCTAMAP_LEVEL=1` builds the same source with only the Level 1 marks.
@@ -158,6 +162,14 @@ in the viewer.
 
 ### Measured (H100 SXM, example 1, `tests/gpu/overhead.py`)
 
-See [docs/overhead.md](overhead.md) for the full tables and the job ids. Summary:
+Full tables and the decisions they drove: [overhead.md](overhead.md). In short, on a 30 µs warp-specialized kernel:
 
-<!-- OVERHEAD-TABLE -->
+| Level | Kernel time | Step time |
+|---|---|---|
+| 1 | +2.4-2.5 % (about 0.6 µs per stamped kernel) | +1.4-1.5 % |
+| 2 | +2.9-4.8 % | +1.7-2.6 % |
+| 3, marks around a pipeline stage | +3.4-4.7 % | +1.9-2.3 % |
+| 3, ACC marks inside a short tile loop | +6.7-15.5 % | +3.3-6.5 % |
+
+Registers changed by 0-4 (60 -> 60/64) and occupancy never changed. The same marks stored to memory at once (the older
+design) cost 2-3 points more than the register-held record.

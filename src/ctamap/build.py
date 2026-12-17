@@ -81,17 +81,18 @@ def build_maps(per_rank: Mapping[int, tuple], graph: Optional[Graph] = None, sen
              "pairwise": {k: pw.get(k) for k in ("offset_ns", "triangle_max_abs_ns", "latency_median_ns")}}
     aligned = len(offs) == len(sets)
     skew = C.arrival_skew(sets, offs, send_phase) if aligned else []
-    origins = {r: s.origin_ns for r, s in sets.items()}
     maps = {}
     for r, (lay, raw) in per_rank.items():
         mt = {**dict(meta or {}), "rank": r}
         ext = {"clock": clock}
-        if aligned:
-            ext["axis"] = {"ref": "the median GPU", "shift_us": C.axis_shift_us(origins, offs, r)}
         if skew:
             ext["skew"] = skew
         maps[r] = build_map(lay, raw, graph, meta=mt, cupti=(cupti or {}).get(r), counters=(counters or {}).get(r),
                             perturbation=(perturbation or {}).get(r), comm=comm, extra=ext)
+    if aligned:  # each map's origin after its own CUPTI placement / rebase
+        origins = {r: m["_origin_ns"] for r, m in maps.items()}
+        for r, m in maps.items():
+            m["axis"] = {"ref": "the median GPU", "shift_us": C.axis_shift_us(origins, offs, r)}
     ranks = MI.ranks_summary(maps)
     for m in maps.values():
         m["ranks"] = ranks

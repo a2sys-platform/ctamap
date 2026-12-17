@@ -18,6 +18,8 @@ First version, extracted from an internal engine's profiling tools and made runt
   latency multi-GPU clock fit, no-compute bands, jobs and lanes, opaque hints.
 - Outputs: interactive offline HTML viewer, PNG (browser or matplotlib), Chrome-trace / Perfetto JSON, `summary`
   text + JSON, per-segment `diff`, map store with proposals.
+- Guarded loop marks (`CTAMAP_PHASE_IF`, `CTAMAP_ACC_*_IF`), runtime phase index (`CTAMAP_PHASE_AT`), measured
+  overhead per level and design (docs/overhead.md, `tests/gpu/overhead.py`).
 - `ctamap check-kernel`: static rules for instrumented CUDA C++ / CuTe DSL sources, build comparison (registers,
   spills, shared memory, occupancy) and the off-build identity check.
 - Adapter for the engine the tool came from (`ctamap.adapters.legacy`, `ctamap import-legacy`).

@@ -68,6 +68,8 @@ def cmd_build(a) -> int:
         return 0
     from .build import build_map, strip_private
 
+    if not a.raw:
+        raise SystemExit("build: give --raw RAW.json (from Session.save_raw) or --rewalk MAP")
     d = _load_json(a.raw)
     lay = Layout.from_json(d["layout"])
     words = d["words"]

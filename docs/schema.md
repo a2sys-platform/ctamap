@@ -22,7 +22,7 @@ only added within a major version, never renamed or removed. Times are µs unles
 | `by_kind_us` | object | kernel kind -> the same split |
 | `note` | str | the perturbation rule |
 | `perturbation` | object | optional, below |
-| `counters` | object | optional: `labels`, `metrics`, `interval_ns`, `offset_ns`, `samples: [[t0, t1, v...], ...]` (% of peak), `pass` (`"same"` or `"separate"`), `alignment` |
+| `counters` | object | optional: `labels`, `metrics`, `interval_ns`, `offset_ns`, `samples: [[t0, t1, v...], ...]` (% of peak); from `align.strips_on_map` also `pass: "separate"`; the caller may add `alignment` (example 1 stores the two alignment errors there) |
 | `clock` | object | multi-GPU: `latency_ns`, `offset_ns: {rank: ns added to that rank's raw times}`, `residual_mad_ns`, `pairs`, `directed`, `recv_before_send`, `pairwise` (check), `max_diff_vs_pairwise_ns` |
 | `axis` | object | multi-GPU: `ref`, `shift_us` (add to this map's times to get the shared axis) |
 | `ranks` | object | multi-GPU: rank -> `span_us`, `no_compute_us`, `no_compute_pct`, `opaque_hints`, `counters`, `unstamped` |

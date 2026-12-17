@@ -71,7 +71,18 @@ class KernelTracer:
 
 
 def _is(sym: str, want: str) -> bool:
-    return want == sym or want in sym
+    """The record's symbol is the wanted kernel: equal, a C++ signature of it (``want(``), its mangled form
+    (``_Z<len><want>``), or - for a substring the caller chose - contains it after a non-identifier character."""
+    if sym == want or sym.startswith(want + "(") or sym.startswith(f"_Z{len(want)}{want}"):
+        return True
+    i = sym.find(want)
+    while i >= 0:
+        before = sym[i - 1] if i else " "
+        after = sym[i + len(want)] if i + len(want) < len(sym) else " "
+        if not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"):
+            return True
+        i = sym.find(want, i + 1)
+    return False
 
 
 def match(records: Sequence[KernelRec], launches: Sequence[tuple], device: int = None) -> list:

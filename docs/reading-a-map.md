@@ -55,7 +55,33 @@ The split says what kind of change can shorten a segment:
 
 ## Worked example (example 1, H100)
 
-<!-- WORKED-EXAMPLE -->
+`examples/data/example1_map.json.gz` (`ctamap summary` / `ctamap view` it): a step of three kernels on one stream.
+`scale` (elementwise, normal build: its bar comes from CUPTI), then `pc` (a warp-specialized kernel: one loader warp
+fills shared-memory tiles for four compute warps; Level 3) launched with PDL, then `reduce` (Level 1) launched with
+PDL; `pc` triggers its dependents right after its own wait, so `reduce` becomes resident early.
+
+```
+path_us: 70.6 = work 69.5 + handoff 1.1 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 32.2
+perturbation: step unstamped 68.544 µs, stamped 71.648 µs, delta 4.53%; kernels over 5.0%: pc, reduce
+top_segments:   37.73 µs  work scale | 30.69 µs  work pc | 1.09 µs  work reduce | 1.06 µs  handoff pc -> reduce
+overlapped_waits: 29.92 µs  producer-working pc -> reduce | 2.30 µs  producer-working scale -> pc
+no_compute: 1.0 µs (1.4% of path)
+```
+
+Reading it:
+
+1. The path is `scale` -> `pc` -> `reduce`, almost all **work** (69.5 of 70.6 µs). The step is bound by the two big
+   kernels' own code; there is little synchronization to win.
+2. `reduce` sat resident for 29.9 µs while `pc` still worked (gray hatch, **producer still working**). That is not
+   `reduce`'s problem: making `reduce` start earlier gains nothing; making `pc` faster shortens the step.
+3. After `pc` finished, `reduce` still needed 1.06 µs to be released (orange, **handoff**): the grid-completion release
+   of a PDL dependency plus the memory flush. A per-tile flag or fusing `reduce` into `pc`'s epilogue is the kind of
+   change that removes it; a proposal would name `handoff pc -> reduce` with a target near 0.
+4. `pc`'s warp lanes (below the tracks) show the loader warp's thin lane ending before the compute warps' lanes: the
+   compute warps, not the loads, bound each tile; the ACC phases in the map (`acc`) give the summed load and compute
+   time per warp.
+5. The header says `pc` and `reduce` ran 7 % / 8 % longer stamped (reduce's own time +0.5 µs): read their segment
+   lengths with that in mind, and quote 68.5 µs (unstamped) as the step time.
 
 ## Several GPUs
 

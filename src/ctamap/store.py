@@ -34,9 +34,11 @@ _SAFE = re.compile(r"[^A-Za-z0-9._+-]")
 
 
 def _safe(s: str) -> str:
-    s = _SAFE.sub("_", str(s))
-    if not s or s in (".", ".."):
-        raise ValueError(f"bad name {s!r}")
+    """Names are used as file names as they are: letters, digits, '.', '_', '+', '-' only (no silent rewriting, so
+    two names can never share a file)."""
+    s = str(s)
+    if not s or s in (".", "..") or _SAFE.search(s):
+        raise ValueError(f"bad name {s!r}: use letters, digits, '.', '_', '+', '-'")
     return s
 
 

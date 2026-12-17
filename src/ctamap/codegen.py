@@ -33,11 +33,21 @@ def _balanced(src: str, i: int) -> int:
 
 def strip_source(src: str) -> str:
     """Remove ``#include <ctamap/ctamap.cuh>``, ``CTAMAP_PARAM`` / ``CTAMAP_FWD_PARAM`` / ``CTAMAP_FWD`` and every
-    ``CTAMAP_*(...)`` statement (with its ``;``)."""
+    ``CTAMAP_*(...)`` mark. A mark statement becomes an empty statement ``;`` (so ``if (c) CTAMAP_PHASE(x);`` keeps
+    its meaning); marks in comments and preprocessor lines are left alone."""
+    from .check import _blank
+
     src = re.sub(r'^[ \t]*#[ \t]*include[ \t]*[<"]ctamap/ctamap\.cuh[>"][^\n]*\n', "", src, flags=re.M)
+    code = _blank(src)
+    pp = set()
+    pos = 0
+    for ln in src.splitlines(keepends=True):
+        if ln.lstrip().startswith("#"):
+            pp.update(range(pos, pos + len(ln)))
+        pos += len(ln)
     out, i = [], 0
-    for m in _MARK.finditer(src):
-        if m.start() < i:
+    for m in _MARK.finditer(code):
+        if m.start() < i or m.start() in pp:
             continue
         out.append(src[i:m.start()])
         j = m.end()
@@ -51,6 +61,7 @@ def strip_source(src: str) -> str:
                 k += 1
             if k < len(src) and src[k] == ";":
                 j = k + 1
+                out.append(";")
         i = j
     out.append(src[i:])
     return "".join(out)
@@ -77,11 +88,15 @@ def elf_sections(cubin: bytes) -> dict:
 
 
 def text_of(cubin: bytes, kernel: str) -> Optional[bytes]:
-    secs = elf_sections(cubin)
-    for n, b in secs.items():
-        if n.startswith(".text.") and (n[6:] == kernel or kernel in n[6:]):
-            return b
-    return None
+    """Machine code of ``kernel``: the ``.text.<kernel>`` section (extern "C"), else the one mangled section
+    ``.text._Z<len><kernel>...``; an ambiguous name is an error."""
+    secs = {n[6:]: b for n, b in elf_sections(cubin).items() if n.startswith(".text.")}
+    if kernel in secs:
+        return secs[kernel]
+    mangled = [n for n in secs if n.startswith(f"_Z{len(kernel)}{kernel}")]
+    if len(mangled) > 1:
+        raise ValueError(f"{kernel}: several mangled kernels {mangled}; name one")
+    return secs[mangled[0]] if mangled else None
 
 
 def off_identity(src: str, kernels: Sequence[str], arch: Optional[str] = None, defines: Sequence[str] = ()) -> dict:

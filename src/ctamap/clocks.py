@@ -135,6 +135,9 @@ def pairs_from_phases(sets: Mapping[int, object], send_phase: str = "sent", recv
     ref = sets[ranks[0]]
     want = set(nodes) if nodes is not None else None
     out: dict = {}
+    for r in ranks:
+        if [s.name for s in sets[r].layout.slots] != [s.name for s in ref.layout.slots]:
+            raise ValueError(f"rank {r}: its launches differ from rank {ranks[0]}'s (same step, same layout needed)")
     for j, sl in enumerate(ref.layout.slots):
         if want is not None and sl.name not in want:
             continue

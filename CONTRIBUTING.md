@@ -1,7 +1,7 @@
 # Contributing
 
-Thank you for helping. Until the license is approved (see LICENSE) the repository is not open for outside
-contributions; this note describes how changes are made.
+Thank you for helping. The license is pending approval (see LICENSE); until it is granted the repository does not
+take outside contributions. This note describes how changes are made.
 
 - **Tests first.** `pip install -e .[test]` and `pytest` must pass on a CPU-only machine. GPU checks live in
   `tests/gpu/` (`bash tests/gpu/run_gpu.sh OUT templates ex1 overhead frontends`, and `ex2` on two GPUs); run them

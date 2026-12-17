@@ -94,9 +94,10 @@ class Stamp:
         body = self._prologue()
         if pred is not None:
             body += "setp.ne.u32 q, $2, 0; and.pred p, p, q; and.pred z, z, q; "
-        if index is not None:  # runtime phase index: slot 1 + k + index
+        if index is not None:  # runtime phase index: slot 1 + k + index (dropped past slot 28, as in CUDA C++)
             body += ("mov.u64 v, %clock64; cvt.u64.u32 c64, w; mul.lo.u64 a, c64, " + str(WW * 8) + "; add.u64 a, a, o; "
-                     "add.u64 a, a, " + str((HDR + 1 + k) * 8) + "; cvt.u64.u32 c64, $2; shl.b64 c64, c64, 3; "
+                     "add.u64 a, a, " + str((HDR + 1 + k) * 8) + "; cvt.u64.u32 c64, $2; "
+                     "setp.lt.u32 q, $2, " + str(28 - k) + "; and.pred p, p, q; shl.b64 c64, c64, 3; "
                      "add.u64 a, a, c64; @p st.global.u64 [a], v; ")
             self._asm(body, self._base(gS), self._pred(index))
             return
@@ -137,9 +138,10 @@ class Stamp:
         """Phase ``name0`` + i of consecutively declared names (``arrive0``, ``arrive1``...) for a runtime index."""
         if not self.on:
             return
-        if isinstance(i, int):
-            base = name0.rstrip("0123456789")
-            self._mark(gS, f"{base}{int(name0[len(base):] or 0) + i}")
+        if isinstance(i, int):  # declaration order, as in CUDA C++
+            k = self.phases.index(name0) + i
+            if k < len(self.phases):
+                self._mark(gS, self.phases[k])
         else:
             self._mark(gS, name0, index=i)
 

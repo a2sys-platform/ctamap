@@ -1,6 +1,6 @@
 // ctamap.cuh - per-CTA / per-warp phase stamps for the ctamap profiler (CUDA C++).
 //
-// SPDX-License-Identifier: Apache-2.0 (pending approval, see LICENSE)
+// License: pending approval (Apache-2.0 proposed), see LICENSE
 //
 // Off by default: unless the translation unit is compiled with -DCTAMAP=1, every macro below expands to nothing
 // (or to ((void)0)) and kernel parameter lists are unchanged, so the normal build is the uninstrumented kernel.
@@ -10,6 +10,9 @@
 //   L1  CTAMAP_START() / CTAMAP_WAITED() / CTAMAP_END()          work vs wait per CTA
 //   L2  + CTAMAP_ROLE(name) with CTAMAP_ROLES(...)               loader (thin) vs compute (thick) lanes
 //   L3  + CTAMAP_PHASE*(name) with CTAMAP_PHASES(...)            3-5 named coarse phases, loop modes
+//
+// One CTAMAP_PHASES / CTAMAP_ROLES list per translation unit: every kernel of the file numbers its phases by that list,
+// so the host Slot of each kernel gives the whole list in the same order. CTAMAP_MAIN is read from the header warp.
 //
 // Cost model (stamped build only). Each recorded warp keeps its whole record in ONE 64-bit register per thread:
 // lane L of the warp holds word L of the warp's 32-word record. A mark reads %clock64 (or %globaltimer) in every lane
@@ -58,9 +61,6 @@
 #endif
 #ifndef CTAMAP_LEVEL  // 1: START/WAITED/MAIN/END only; 2: + ROLE; 3: + PHASE*/ACC* (the same source at any level)
 #define CTAMAP_LEVEL 3
-#endif
-#ifndef CTAMAP_TIMER  // %globaltimer reads per warp: 3 = start, waited, end (default); 1 = start only (waited and end
-#define CTAMAP_TIMER 3  // are then placed from %clock64 through the SM clock rate the host fits per SM)
 #endif
 #ifndef CTAMAP_DIRECT  // 1: also store every mark to global memory at once (lane 0; the older design). For overhead
 #define CTAMAP_DIRECT 0  // comparisons only (tests/gpu/overhead.py): FIRST / ACC keep register semantics.
@@ -217,15 +217,11 @@ __device__ __forceinline__ void write_record(long long* buf, long long r, unsign
     ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, CTAMAP_LANE_GT_START, ctamap_g_);  \
   }                                                                                  \
   ((void)0)
-#if CTAMAP_TIMER >= 3
 #define CTAMAP_GT_(lane_)                                                        \
   do {                                                                           \
     const long long ctamap_g_ = ctamap::now();                                   \
     ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, lane_, ctamap_g_);             \
   } while (0)
-#else
-#define CTAMAP_GT_(lane_) ((void)0)
-#endif
 #define CTAMAP_WAITED()                                                  \
   do {                                                                   \
     ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, 2, ctamap::clk());     \
@@ -238,7 +234,11 @@ __device__ __forceinline__ void write_record(long long* buf, long long r, unsign
 #define CTAMAP_PHASE_FIRST(name) ctamap::keep_first(ctamap_buf, ctamap_r, ctamap_ln, 1 + (ctamap_ph_##name), ctamap::clk())
 #define CTAMAP_PHASE_AFTER(name, dep) ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, 1 + (ctamap_ph_##name), ctamap::clk_after(dep))
 // phase number (ctamap_ph_<name0> + i) for a runtime i: names declared consecutively (arrive0, arrive1, ...)
-#define CTAMAP_PHASE_AT(name0, i) ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, 1 + (ctamap_ph_##name0) + (i), ctamap::clk())
+#define CTAMAP_PHASE_AT(name0, i)                                                                       \
+  do {                                                                                                  \
+    const unsigned ctamap_l_ = 1u + (unsigned)(ctamap_ph_##name0) + (unsigned)(i);                      \
+    if (ctamap_l_ < (unsigned)CTAMAP_LANE_GT_START) ctamap::keep(ctamap_buf, ctamap_r, ctamap_ln, ctamap_l_, ctamap::clk()); \
+  } while (0)
 // guarded forms for loops: the mark (and its clock read) runs only where cond is true; cond must be warp-uniform.
 // FIRST once: CTAMAP_PHASE_IF(x, i == 0); LAST once: CTAMAP_PHASE_IF(x, i == n - 1); sampled ACC every 4th pass:
 // CTAMAP_ACC_BEGIN_IF(x, (i & 3) == 0) ... CTAMAP_ACC_END_IF(x, (i & 3) == 0) (the record's count says how many).

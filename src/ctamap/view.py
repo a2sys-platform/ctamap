@@ -57,8 +57,12 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         jobs = []
         if cs:
             pcs = on_path.get(n["name"], [])
-            for j in MI.cta_jobs(n)[:max_jobs]:
+            jobs_all = MI.cta_jobs(n)
+            for jn, j in enumerate(jobs_all):
                 ids = set(j["ids"])
+                if jn >= max_jobs:  # jobs past the drawn ones: their path CTAs go to the last drawn row
+                    jobs[-1]["path_ctas"] += [c for c in dict.fromkeys(pcs) if c in ids]
+                    continue
                 rep = [c for c in dict.fromkeys(pcs) if c in ids][:max_rep]
                 if not rep:
                     rep = [max((byid[c] for c in ids), key=lambda r: r[5])[0]]
@@ -73,7 +77,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
                                  "croles": cw.get("roles", [])})
                 jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
-                             "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps})
+                             "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps,
+                             "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
         nodes.append({"name": n["name"], "kind": n.get("kind", n["name"]), "color": _color(n.get("kind", n["name"])),
                       "grid": n.get("grid"), "n": len(cs), "source": n.get("source", "stamp"),
                       "comm": MI.is_comm(n), "opaque": MI.kernel_of(n) in hinted, "flag": n["name"] in flagged,
@@ -128,9 +133,10 @@ def render_html(m: Mapping, title: str = "ctamap", whole: Optional[Mapping] = No
     vm = view_model(m, whole=whole, ranks=ranks, title=title)
     if window:
         vm["init"] = [float(window[0]), float(window[1])]
-    data = json.dumps(vm, separators=(",", ":")).replace("</", "<\\/")
-    return (_TEMPLATE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data)
-            .replace("__TRACKS__", str(int(tracks))))
+    data = json.dumps(vm, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e") \
+        .replace("&", "\\u0026")
+    page = _TEMPLATE.replace("__TITLE__", html.escape(title)).replace("__TRACKS__", str(int(tracks)))
+    return page.replace("__DATA__", data, 1)  # last, once: data can never be read as a template marker
 
 
 _TEMPLATE = r"""<!DOCTYPE html>
@@ -168,7 +174,7 @@ const PHC=["#bbbbbb","#4e79a7","#59a14f","#e15759","#f28e2b","#76b7b2","#edc948"
 const STRIPC=["#4e79a7","#f28e2b","#59a14f","#e15759","#76b7b2","#edc948","#b07aa1","#9c755f"];
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const f1=v=>v==null?"-":(+v).toFixed(1),f2=v=>v==null?"-":(+v).toFixed(2);
+const f1=v=>v==null||isNaN(+v)?"-":(+v).toFixed(1),f2=v=>v==null||isNaN(+v)?"-":(+v).toFixed(2);
 let t0=0,t1=Math.max(D.span,1e-3),hits=[],selSeg=-1,selNode=-1,chain=null,dpr=window.devicePixelRatio||1;
 const cv=$("cv"),ctx=cv.getContext("2d"),LEFT=150;
 function pat(col){const c=document.createElement("canvas");c.width=c.height=6;const g=c.getContext("2d");
@@ -184,19 +190,19 @@ function header(){
  h+="<p>"+(D.window?"Window of "+f1(D.span)+" µs; totals and tables are the whole step's. ":"")+
   "Walked path <b>"+f1(D.whole_span)+" µs</b> = "+parts.join(" + ")+" µs"+
   (t.wait_producer?"; CTAs on the path also waited "+f1(t.wait_producer)+" µs while their producer still worked "+
-  "(overlapped, not added)":"")+". No compute "+f1(D.nc_us)+" µs ("+f1(D.nc_pct)+"%). Timer step "+D.res+" ns; "+
-  D.missing+" records missing.</p>";
+  "(overlapped, not added)":"")+". No compute "+f1(D.nc_us)+" µs ("+f1(D.nc_pct)+"%). Timer step "+esc(D.res)+" ns; "+
+  esc(D.missing)+" records missing.</p>";
  const p=D.pert;
  if(p&&p.step){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
   " µs</b> (the decision number), stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
-  s.delta_pct+"%")+"). "+(p.flagged&&p.flagged.length?"<span class='warn'>Kernels perturbed over "+p.threshold_pct+
-  "%: "+esc(p.flagged.join(", "))+"</span> (outlined purple).":"No kernel perturbed over "+p.threshold_pct+"%.")+"</p>";}
+  esc(s.delta_pct)+"%")+"). "+(p.flagged&&p.flagged.length?"<span class='warn'>Kernels perturbed over "+esc(p.threshold_pct)+
+  "%: "+esc(p.flagged.join(", "))+"</span> (outlined purple).":"No kernel perturbed over "+esc(p.threshold_pct)+"%.")+"</p>";}
  else h+="<p class='warn'>Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.</p>";
  h+="<p class='muted'>"+esc(D.note)+"</p>";
  let ax=D.axis_ref?"Time axis: 0 = "+esc(D.axis_ref)+"'s first stamp; this view starts at "+f2(D.shift)+" µs":
   "Time axis: 0 = this GPU's first stamp";
  if(D.clock&&D.clock.latency_ns!=null)ax+="; clocks aligned by one latency "+f1(D.clock.latency_ns)+" ns fitted to "+
-  D.clock.pairs+" matched send/receive pairs (median |residual| "+f1(D.clock.residual_mad_ns)+" ns)";
+  esc(D.clock.pairs)+" matched send/receive pairs (median |residual| "+f1(D.clock.residual_mad_ns)+" ns)";
  h+="<p>"+ax+".</p>";
  if(D.opaque.length)h+="<p><b>Opaque</b> (no named phases; dashed): "+D.opaque.map(o=>esc(o.kernel)+" "+
   o.opaque_us.toFixed(0)+" µs ("+(100*o.frac).toFixed(1)+"%)").join("; ")+". Add Level 2-3 marks to see inside.</p>";
@@ -204,7 +210,7 @@ function header(){
  let tb="";
  if(D.ranks.length){tb+="<p>Per GPU (no compute = amber bands; communication kernels do not count):</p><table><tr>"+
   "<th>rank</th><th>walked µs</th><th>no compute µs</th><th>%</th><th>counters</th><th>opaque</th></tr>"+
-  D.ranks.map(r=>"<tr><td>rank "+r.rank+(r.me?" (this map)":"")+(r.unstamped?" <i>("+r.unstamped+
+  D.ranks.map(r=>"<tr><td>rank "+esc(r.rank)+(r.me?" (this map)":"")+(r.unstamped?" <i>("+esc(r.unstamped)+
   " launches unseen)</i>":"")+"</td><td>"+f1(r.span)+"</td><td>"+f1(r.nc)+"</td><td>"+f1(r.pct)+"%</td><td>"+
   (r.counters?"yes":"no")+"</td><td>"+esc(r.opaque.join(", "))+"</td></tr>").join("")+"</table>";}
  const bk=Object.entries(D.by_kind);
@@ -214,10 +220,11 @@ function header(){
   "</table>";
  if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<p>Perturbation per kernel (CUPTI, median):"+
   "</p><table><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>delta %</th>"+
-  "<th>regs</th><th>occupancy</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
+  "<th>own delta %</th><th>regs</th><th>occupancy</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
   " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+f2(v.unstamped_us)+"</td><td>"+
-  f2(v.stamped_us)+"</td><td>"+(v.delta_pct==null?"-":v.delta_pct)+"</td><td>"+(cg.regs?cg.regs.join(" → "):"-")+
-  "</td><td>"+(cg.occupancy?cg.occupancy.join(" → "):"-")+"</td></tr>";}).join("")+"</table>";}
+  f2(v.stamped_us)+"</td><td>"+(v.delta_pct==null?"-":esc(v.delta_pct))+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
+  "</td><td>"+(cg.regs?esc(cg.regs.join(" → ")):"-")+
+  "</td><td>"+(cg.occupancy?esc(cg.occupancy.join(" → ")):"-")+"</td></tr>";}).join("")+"</table>";}
  $("tables").innerHTML=tb;
 }
 // ---------------------------------------------------------------- legend (graphics)
@@ -272,7 +279,7 @@ function draw(){
  D.nodes.forEach((n,i)=>{
   if(!n.jobs.length)return;const y0=top+(i%TRACKS)*G.trackH;const dim=hiNodes&&!hiNodes.has(i);
   ctx.globalAlpha=dim?.25:1;
-  n.jobs.forEach((j,k)=>{const y=y0+k*G.jobH;
+  n.jobs.forEach((j,k)=>{const y=y0+k*G.jobH;for(const c of j.path_ctas||[])if(rowpos[i+":"+c]==null)rowpos[i+":"+c]=y;
    if(vis(j.s,j.e)){
     if(j.w>j.s){ctx.fillStyle="#e4e4e4";ctx.fillRect(clipL(X(j.s)),y,Math.max(X(j.w)-clipL(X(j.s)),0),G.thick);}
     ctx.fillStyle=n.color;ctx.globalAlpha=(dim?.25:1)*.35;const xa=clipL(X(j.w));
@@ -359,7 +366,7 @@ function setChainFromSeg(k){const segs=new Set(),nodes=new Set();const tot={};fo
  const s=D.path[i];nodes.add(s.n);if(s.p>=0)nodes.add(s.p);tot[s.k]=(tot[s.k]||0)+(s.e-s.s);
  if(s.wp)tot.wait_producer=(tot.wait_producer||0)+s.wp;}
  chain={segs,nodes};const s=D.path[k],n=D.nodes[s.n];
- $("sel").innerHTML="<b>Producer chain of segment "+k+"</b> ("+esc(s.k)+" "+esc(n.name)+" CTA "+s.c+", "+f2(s.e-s.s)+
+ $("sel").innerHTML="<b>Producer chain of segment "+k+"</b> ("+esc(s.k)+" "+esc(n.name)+" CTA "+esc(s.c)+", "+f2(s.e-s.s)+
   " µs): path start .. this segment = "+Object.entries(tot).map(([a,b])=>esc(a)+" "+f1(b)).join(" + ")+
   " µs. <a href='#' id='clr'>clear</a>";$("clr").onclick=e=>{e.preventDefault();chain=null;selSeg=-1;selNode=-1;
   $("sel").textContent="";draw();};}

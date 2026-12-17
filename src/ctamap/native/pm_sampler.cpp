@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0 (pending approval, see LICENSE)
+// License: pending approval (Apache-2.0 proposed), see LICENSE
 // CUPTI PM sampling (hardware performance-monitor counters sampled at a fixed GPU-time interval) behind a small C
 // API for ctypes (ctamap/counters.py). Built on the GPU machine against the CUPTI headers of the CUDA toolkit (or of
 // the nvidia-cuda-cupti wheel) and linked to the same libcupti that cupti-python loads, so kernel activity tracing
