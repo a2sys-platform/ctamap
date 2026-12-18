@@ -3,10 +3,16 @@
     ctamap build    --raw RAW.json [--edges E.json | --streams S.json] [--cupti C.json] [--perturbation P.json]
                     [--meta k=v ...] -o MAP.json.gz
     ctamap build    --rewalk MAP [--edges E.json] -o MAP2.json.gz     (walk a stored map's CTA rows again)
-    ctamap summary  MAP [--json] [--top N] [--hbm-low PCT] [--launch KERNEL[:N]]
+    ctamap summary  MAP [--json] [--top N] [--hbm-low PCT] [--launch KERNEL[:N]] [--kernel RE]
+    ctamap launches MAP [filters] [--by kind|op|layer|name] [--during NAME] [--counters] [--sort K] [--top N] [--json]
+    ctamap path     MAP [filters] [--seg work,handoff,...] [--around NAME[:K]] [--by kind|op|node|layer|pair|segment]
+    ctamap ctas     MAP (--launch NAME|KERNEL[:N] | filters) [--group-by job|sm|node|gx|gy|gz|mod:K|none] [--late N]
+    ctamap phases   MAP (--launch NAME|KERNEL[:N] | filters) [--by kind|op|node|layer] [--vs PREV] [--counters]
+                    filters: --kernel RE (kind) --name RE (node name) --layer 10|5-8|0,2 --window T0:T1 --on-path
     ctamap view     MAP [-o MAP.html] [--launch KERNEL[:N] | --window T0:T1] [--tracks N]
     ctamap export   MAP (--perfetto OUT.json | --png OUT.png [--renderer auto|browser|matplotlib]) [--launch ...]
-    ctamap diff     PREV CUR [--json OUT] [--top N]  |  --root R --key K [--version V]
+    ctamap diff     PREV CUR [--json OUT] [--top N] [--by kind|op|node|layer|pair] [--kernel RE]
+                    |  --root R --key K [--version V]
     ctamap store    --root R --version V --key K MAP
     ctamap propose  --root R --key K --segment SEG --target US --by WHO [--version V] [--note TEXT]
     ctamap check-kernel SRC... [--build] [--sass] [--warps N] [--block N] [--json]
@@ -106,8 +112,70 @@ def cmd_summary(a) -> int:
             raise SystemExit(str(e).strip("'\""))
         print(json.dumps(d, indent=1) if a.json else render_launch(d))
         return 0
-    print(summary(m, a.top, "json" if a.json else "text", hbm_low=a.hbm_low))
+    top = a.top if a.top is not None else (25 if a.kernel else 10)
+    print(summary(m, top, "json" if a.json else "text", hbm_low=a.hbm_low, kernel=a.kernel))
     return 0
+
+
+def _flt(a):
+    from .query import Filter
+
+    return Filter(kernel=a.kernel, name=a.name, layers=a.layer, window=a.window, on_path=a.on_path)
+
+
+def _emit(a, d, render) -> int:
+    print(json.dumps(d, indent=1, default=sorted) if a.json else render(d))
+    return 0
+
+
+def _query(a, fn):
+    try:
+        return fn()
+    except (KeyError, ValueError) as e:
+        raise SystemExit(f"ctamap {a.cmd}: " + str(e).strip("'\""))
+
+
+def cmd_launches(a) -> int:
+    from . import query as Q
+
+    m = mapjson.load(a.map)
+    d = _query(a, lambda: Q.launches(m, _flt(a), by=a.by, during=a.during, counters=a.counters, sort=a.sort,
+                                     top=a.top))
+    return _emit(a, d, Q.render_launches)
+
+
+def cmd_path(a) -> int:
+    from . import query as Q
+
+    m = mapjson.load(a.map)
+    seg = [x for x in a.seg.split(",") if x] if a.seg else None
+    d = _query(a, lambda: Q.path_query(m, _flt(a), by=a.by, seg=seg, around=a.around, sort=a.sort, top=a.top))
+    return _emit(a, d, Q.render_path)
+
+
+def cmd_ctas(a) -> int:
+    from . import query as Q
+
+    m = mapjson.load(a.map)
+    if not (a.launch or a.kernel or a.name or a.layer):
+        raise SystemExit("ctamap ctas: give --launch NAME|KERNEL[:N], or --kernel / --name / --layer")
+    d = _query(a, lambda: Q.ctas_query(m, _flt(a), launch=a.launch, group_by=a.group_by, late=a.late,
+                                       late_by=a.late_by, top=a.top))
+    return _emit(a, d, Q.render_ctas)
+
+
+def cmd_phases(a) -> int:
+    from . import query as Q
+
+    m = mapjson.load(a.map)
+
+    def run():
+        d = Q.phase_table(m, _flt(a), by=a.by, launch=a.launch, counters=a.counters)
+        if a.vs:
+            d = Q.compare_phases(d, Q.phase_table(mapjson.load(a.vs), _flt(a), by=a.by, launch=a.launch))
+        return d
+
+    return _emit(a, _query(a, run), Q.render_phases)
 
 
 def cmd_view(a) -> int:
@@ -160,7 +228,9 @@ def cmd_diff(a) -> int:
         if len(a.maps) != 2:
             raise SystemExit("diff: two map files, or --root/--key")
         prev, cur = mapjson.load(a.maps[0]), mapjson.load(a.maps[1])
-    d = diff.compare(prev, cur, a.top)
+    d = diff.compare(prev, cur, a.top, kernel=a.kernel)
+    if a.by:
+        d["groups"] = diff.compare_groups(prev, cur, a.by, a.kernel, a.top)
     if props:
         d["proposals"] = diff.check_proposals(props, prev, cur)
     d["schema"] = "ctamap.diff/1"
@@ -236,8 +306,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("summary", help="compact text / JSON report of a map")
     p.add_argument("map")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--top", type=int, default=None, help="rows per table (default 10; 25 with --kernel)")
     p.add_argument("--launch", help="KERNEL[:N]: one launch in detail (phases per CTA row group, with counters)")
+    p.add_argument("--kernel", help="regex: keep only the segments / kinds / overlay rows whose kernel kind or node "
+                                    "name matches")
     p.add_argument("--hbm-low", type=float, default=10.0, help="DRAM read %% below which HBM counts as idle")
     p.set_defaults(fn=cmd_summary)
     for name, fn, hlp in (("view", cmd_view, "interactive self-contained HTML"),
@@ -255,6 +327,45 @@ def main(argv=None) -> int:
             p.add_argument("--png")
             p.add_argument("--renderer", default="auto", choices=("auto", "browser", "matplotlib"))
         p.set_defaults(fn=fn)
+    def filters(p, launch=False):
+        p.add_argument("map")
+        p.add_argument("--kernel", help="regex searched in the node's kernel kind (e.g. 'w13', 'moe_w2$')")
+        p.add_argument("--name", help="regex searched in the node name (e.g. '^l10[.]', 'attn_ar')")
+        p.add_argument("--layer", help="layer indices from the node name: 10, 5-8, 0,2,20")
+        p.add_argument("--window", help="T0:T1 µs: launches / segments overlapping it (use = when T0 < 0)")
+        p.add_argument("--on-path", action="store_true", help="only launches with segments on the critical path")
+        p.add_argument("--top", type=int, default=60, help="rows shown (0: all)")
+        p.add_argument("--json", action="store_true")
+        if launch:
+            p.add_argument("--launch", help="NAME (node name) or KERNEL[:N] (as summary --launch)")
+
+    p = sub.add_parser("launches", help="one row per launch (or per kind / op / layer): times, path µs, skew")
+    filters(p)
+    p.add_argument("--by", choices=("kind", "op", "layer", "name"), help="aggregate (op = name with layer -> *)")
+    p.add_argument("--during", help="NAME: the launches that ran while this launch ran (overlap, shared SMs)")
+    p.add_argument("--counters", action="store_true", help="mean DRAM read / SM / tensor %% over each launch")
+    p.add_argument("--sort", choices=("i", "start", "us", "path", "name", "after_prev", "spread", "released", "tail",
+                                      "launches"), help="rows: issue order (default); groups: us sum (default)")
+    p.set_defaults(fn=cmd_launches)
+    p = sub.add_parser("path", help="critical-path segments: filtered list, around a node, or aggregated")
+    filters(p)
+    p.add_argument("--seg", help="segment kinds to keep: work,handoff,slot,launch")
+    p.add_argument("--around", help="NAME[:K]: K segments (default 4) before and after the node's segments")
+    p.add_argument("--by", choices=("kind", "op", "node", "layer", "pair", "segment"))
+    p.add_argument("--sort", choices=("i", "us", "n", "name", "work", "handoff", "prodw"))
+    p.set_defaults(fn=cmd_path)
+    p = sub.add_parser("ctas", help="CTA distribution of a launch (or of all matching launches); the latest CTAs")
+    filters(p, launch=True)
+    p.add_argument("--group-by", default="job", help="job (default), sm, node, gx, gy, gz, mod:K, none")
+    p.add_argument("--late", type=int, default=10, help="latest CTAs listed with why (0: none)")
+    p.add_argument("--late-by", default="end", choices=("end", "work", "start", "wait", "dur"))
+    p.set_defaults(fn=cmd_ctas)
+    p = sub.add_parser("phases", help="warp phase intervals of the matching kernels per role, over all warp records")
+    filters(p, launch=True)
+    p.add_argument("--by", default="kind", choices=("kind", "op", "node", "layer"))
+    p.add_argument("--vs", help="a second map (e.g. the previous version): its medians and the delta")
+    p.add_argument("--counters", action="store_true", help="mean counters over each phase's intervals")
+    p.set_defaults(fn=cmd_phases)
     p = sub.add_parser("diff", help="per-segment comparison of two maps")
     p.add_argument("maps", nargs="*")
     p.add_argument("--root")
@@ -262,6 +373,9 @@ def main(argv=None) -> int:
     p.add_argument("--version")
     p.add_argument("--top", type=int, default=25)
     p.add_argument("--json")
+    p.add_argument("--by", choices=("kind", "op", "node", "layer", "pair"),
+                   help="also compare the path per kernel kind / op (layer -> *) / node / layer / pair")
+    p.add_argument("--kernel", help="regex: only segments / groups whose node name or kernel kind matches")
     p.set_defaults(fn=cmd_diff)
     p = sub.add_parser("store", help="keep a map under a version in a map store")
     p.add_argument("map")

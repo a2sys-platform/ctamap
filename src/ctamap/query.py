@@ -1,0 +1,842 @@
+"""Question commands over one map (CPU only, from the map document alone): the queries agents otherwise write by hand
+against the map JSON. Each returns a dict with a ``schema`` (docs/schema.md) and has a fixed-width text form whose
+header states the units and what the map cannot tell.
+
+- ``launches``: one row per launch (node) matching the filters: grid, CTAs, first start / release / last end, its
+  path time, the gap after the previous launch, skew at collectives, optional counters; ``by`` aggregates per kernel
+  kind, op (node name with the layer index replaced by ``*``) or layer; ``during`` lists what ran while one launch ran.
+- ``path``: the critical path's segments, filtered (window, node, segment kind, around a node) or aggregated per
+  kind / op / node / layer / producer->consumer pair.
+- ``ctas``: the CTA distribution of one launch or of all matching launches (times relative to each launch's first
+  start), per job / SM / grid coordinate, and the latest CTAs with why they ended late (started late: SM slot holder;
+  released late; worked long).
+- ``phases``: warp phase intervals of the matching kernels over all CTAs with warp records, per role and phase,
+  optionally against a second map.
+
+Filters (all optional, combined with AND): ``kernel`` (regex searched in the node's kind), ``name`` (regex searched in
+the node name), ``layers`` (set of layer indices, from the node name: the first dot-separated token that is digits,
+optionally after ``l``, ``layer``, ``layers``, ``mtp``, ``blk``, ``block``: ``l10.wo_a``, ``layers.10.ffn.moe.w13``,
+``mtp.0.ffn.moe.gate``, ``mhc.mtp0.attn``), ``window`` (launches / segments overlapping [t0, t1] µs), ``on_path``.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from statistics import median
+from typing import Iterable, Mapping, Optional, Sequence
+
+import numpy as np
+
+from . import info as MI
+from . import overlay as OV
+
+LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|mtp|blk|block)?(\d+)$")
+SEG_KINDS = ("work", "handoff", "slot", "launch")
+COUNTER_TEXT = ("dram_read_pct", "sm_active_pct", "tensor_pct")
+SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
+
+
+# ------------------------------------------------------------------------------------------- names and filters
+
+
+def _layer_token(name: str):
+    toks = str(name).split(".")
+    for i, t in enumerate(toks):
+        mm = LAYER_TOKEN.match(t)
+        if mm:
+            return toks, i, mm
+    return toks, None, None
+
+
+def layer_of(name: str) -> Optional[int]:
+    _, i, mm = _layer_token(name)
+    return int(mm.group(1)) if mm else None
+
+
+def op_of(name: str) -> str:
+    """The node name with its layer index replaced by ``*`` (``l10.wo_a`` -> ``l*.wo_a``)."""
+    toks, i, mm = _layer_token(name)
+    if mm is None:
+        return name
+    toks = list(toks)
+    toks[i] = toks[i][:mm.start(1)] + "*"
+    return ".".join(toks)
+
+
+def parse_layers(spec: Optional[str]) -> Optional[set]:
+    """``"10"``, ``"5-8"``, ``"0,2,20-22"`` -> a set of ints; None -> no filter."""
+    if spec is None or spec == "":
+        return None
+    out = set()
+    for part in str(spec).split(","):
+        a, _, b = part.strip().partition("-")
+        out |= set(range(int(a), int(b) + 1)) if b else {int(a)}
+    return out
+
+
+def parse_window(spec) -> Optional[tuple]:
+    if spec is None:
+        return None
+    if isinstance(spec, (tuple, list)):
+        return float(spec[0]), float(spec[1])
+    a, b = str(spec).split(":")
+    return float(a), float(b)
+
+
+class Filter:
+    def __init__(self, kernel: Optional[str] = None, name: Optional[str] = None, layers=None, window=None,
+                 on_path: bool = False):
+        self.kernel = re.compile(kernel) if kernel else None
+        self.name = re.compile(name) if name else None
+        self.layers = parse_layers(layers) if isinstance(layers, (str, type(None))) else set(layers)
+        self.window = parse_window(window)
+        self.on_path = on_path
+
+    def node(self, n: Mapping) -> bool:
+        if self.kernel and not self.kernel.search(str(n.get("kind", n["name"]))):
+            return False
+        if self.name and not self.name.search(n["name"]):
+            return False
+        if self.layers is not None and layer_of(n["name"]) not in self.layers:
+            return False
+        return True
+
+    def to_json(self) -> dict:
+        return {"kernel": self.kernel.pattern if self.kernel else None, "name": self.name.pattern if self.name else None,
+                "layers": sorted(self.layers) if self.layers is not None else None,
+                "window": list(self.window) if self.window else None, "on_path": self.on_path}
+
+    def text(self) -> str:
+        j = self.to_json()
+        parts = [f"{k}={v}" for k, v in j.items() if v not in (None, False)]
+        return ", ".join(parts) or "none"
+
+
+# ------------------------------------------------------------------------------------------- shared helpers
+
+
+def _r(v, nd: int = 3):
+    return None if v is None else round(float(v), nd)
+
+
+def pct(vals: Sequence[float], q: float) -> Optional[float]:
+    return None if not len(vals) else round(float(np.percentile(np.asarray(vals, dtype=float), q)), 3)
+
+
+def map_head(m: Mapping) -> dict:
+    meta = m.get("meta") or {}
+    return {"key": meta.get("key"), "version": meta.get("version"), "rank": meta.get("rank", 0),
+            "span_us": m.get("span_us"), "nodes": len(m.get("nodes", [])), "path_segments": len(m.get("path", []))}
+
+
+def caveat(m: Mapping) -> str:
+    st = (m.get("perturbation") or {}).get("step") or {}
+    u = st.get("unstamped_us")
+    return ("stamped build: the map explains, the unstamped step time decides"
+            + (f" (step unstamped {u} µs, stamped {st.get('stamped_us')} µs)" if u is not None
+               else " (this map carries no unstamped measurement)"))
+
+
+def flagged(m: Mapping) -> set:
+    return set((m.get("perturbation") or {}).get("flagged") or [])
+
+
+def node_span(n: Mapping) -> Optional[tuple]:
+    cs = [c for c in n.get("ctas", []) if c[2] is not None and c[5] is not None]
+    if not cs:
+        return None
+    ws = [c[3] for c in cs if c[3] is not None]
+    return min(c[2] for c in cs), (min(ws) if ws else min(c[2] for c in cs)), \
+        (max(ws) if ws else min(c[2] for c in cs)), max(c[5] for c in cs)
+
+
+def path_by_node(m: Mapping) -> dict:
+    """node -> {work, handoff, slot, launch, producer_working, ctas}: the node's path segments (µs)."""
+    out: dict = {}
+    for s in m.get("path", []):
+        d = out.setdefault(s["node"], {k: 0.0 for k in SEG_KINDS} | {"producer_working": 0.0, "ctas": set()})
+        d[s["kind"]] = d.get(s["kind"], 0.0) + (s["end"] or 0.0) - (s["start"] or 0.0)
+        d["producer_working"] += float(s.get("wait_producer") or 0.0)
+        d["ctas"].add(s["cta"])
+    return out
+
+
+def _overlaps(a0, a1, w) -> bool:
+    return w is None or (a1 >= w[0] and a0 <= w[1])
+
+
+def _counter_cells(c: Optional[Mapping], labels: Sequence[str]) -> str:
+    c = c or {}
+    return "".join(f"{('-' if lab not in c else format(c[lab]['mean'], '.0f')):>8}" for lab in labels)
+
+
+def _counter_labels(ov) -> list:
+    return [lab for lab in COUNTER_TEXT if lab in ov.labels] if ov else []
+
+
+def _w(names: Iterable[str], lo: int, hi: int) -> int:
+    return max(lo, min(hi, max((len(x) for x in names), default=lo) + 1))
+
+
+def _cut(s: str, n: int) -> str:
+    s = str(s)
+    return s if len(s) <= n else s[:n - 2] + ".."
+
+
+def _f(v, fmt: str = "9.2f", width: int = 9) -> str:
+    return f"{'-':>{width}}" if v is None else format(v, fmt)
+
+
+def _more(n_all: int, n_shown: int) -> list:
+    return [f"... {n_all - n_shown} more rows (--top 0 for all)"] if n_all > n_shown else []
+
+
+# ------------------------------------------------------------------------------------------- launches
+
+
+def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional[str] = None,
+             counters: bool = False, sort: Optional[str] = None, top: int = 60) -> dict:
+    nodes = m.get("nodes", [])
+    pbn = path_by_node(m)
+    skew = {s["node"]: s for s in m.get("skew") or []}
+    flg = flagged(m)
+    ov = OV.Overlay(m) if counters else None
+    ov = ov if ov else None  # an Overlay without strips is falsy
+    dur = None
+    if during:
+        dn = next((n for n in nodes if n["name"] == during), None)
+        if dn is None:
+            raise KeyError(f"no node named {during}")
+        sp = node_span(dn)
+        if sp is None:
+            raise KeyError(f"{during} has no CTA records")
+        dur = {"name": during, "start": sp[0], "end": sp[3], "ctas": [c for c in dn["ctas"] if c[2] is not None]}
+    nth = Counter()
+    rows, prev_end, prev_name = [], None, None
+    for i, n in enumerate(nodes):
+        sp = node_span(n)
+        kind = n.get("kind", n["name"])
+        k_idx = nth[kind]
+        nth[kind] += 1
+        if sp is None:
+            continue
+        s0, w0, w1, e1 = sp
+        my_prev_end, my_prev = prev_end, prev_name
+        prev_end, prev_name = e1, n["name"]
+        if not flt.node(n) or not _overlaps(s0, e1, flt.window):
+            continue
+        p = pbn.get(n["name"])
+        if flt.on_path and not p:
+            continue
+        if dur is not None and (n["name"] == during or not (e1 > dur["start"] and s0 < dur["end"])):
+            continue
+        cs = [c for c in n["ctas"] if c[2] is not None and c[5] is not None]
+        ends = sorted(c[5] for c in cs)
+        works = [c[5] - (c[3] if c[3] is not None else c[2]) for c in cs]
+        row = {"i": i, "name": n["name"], "kind": kind, "layer": layer_of(n["name"]), "op": op_of(n["name"]),
+               "n": k_idx, "grid": n.get("grid"), "ctas": len(cs), "source": n.get("source", "stamp"),
+               "start": _r(s0), "waited_first": _r(w0), "waited_last": _r(w1), "end": _r(e1), "us": _r(e1 - s0),
+               "released_us": _r(e1 - w0), "cta_work_med_us": _r(median(works)), "tail_us": _r(e1 - median(ends)),
+               "after_prev_us": None if my_prev_end is None else _r(w0 - my_prev_end), "prev": my_prev,
+               "on_path_us": _r(sum(p[k] for k in SEG_KINDS)) if p else 0.0,
+               "path": ({k: _r(p[k]) for k in SEG_KINDS} | {"producer_working": _r(p["producer_working"])})
+               if p else None,
+               "perturbed": (n["name"] in flg or MI.kernel_of(n) in flg or kind in flg) or None}
+        sk = skew.get(n["name"])
+        if sk:
+            row["skew"] = {"spread_us": sk.get("spread_us"), "last_rank": sk.get("last_rank"),
+                           "first_rank": sk.get("first_rank")}
+        if ov:
+            row["counters"] = ov.over([(s0, e1)]).get("counters")
+        if dur is not None:
+            row["overlap"] = _overlap(dur, cs)
+        rows.append(row)
+    out = {"schema": "ctamap.launches/1", "map": map_head(m), "filter": flt.to_json(), "units": "us",
+           "note": caveat(m), "during": ({"name": during, "start": _r(dur["start"]), "end": _r(dur["end"])}
+                                         if dur else None),
+           "counters": ov.meta() if ov else None, "by": by, "n_rows": len(rows)}
+    span = float(m.get("span_us") or 0.0)
+    out["totals"] = {"launches": len(rows), "us_sum": _r(sum(r["us"] for r in rows)),
+                     "on_path_us": _r(sum(r["on_path_us"] for r in rows)),
+                     "on_path_pct": _r(100 * sum(r["on_path_us"] for r in rows) / span, 2) if span else None}
+    if by:
+        groups = _group_launches(rows, by, ov, nodes)
+        key = {"us": "us_sum", "path": "on_path_us", "launches": "launches", "name": "key"}.get(sort or "us", "us_sum")
+        groups.sort(key=lambda g: (g[key] if key == "key" else -(g[key] or 0)))
+        out["groups"] = groups[:top] if top else groups
+        out["n_groups"] = len(groups)
+        out["rows"] = []
+    else:
+        if sort and sort not in ("i", "launches"):
+            key = {"us": "us", "path": "on_path_us", "start": "start", "name": "name", "after_prev": "after_prev_us",
+                   "spread": "spread", "released": "released_us", "tail": "tail_us"}[sort]
+            if key == "spread":
+                rows.sort(key=lambda r: -((r.get("skew") or {}).get("spread_us") or 0))
+            elif key in ("start", "name"):
+                rows.sort(key=lambda r: r[key])
+            else:
+                rows.sort(key=lambda r: -(r[key] if r[key] is not None else -1e18))
+        out["rows"] = rows[:top] if top else rows
+    return out
+
+
+def _overlap(dur: Mapping, cs: Sequence) -> dict:
+    a, b = dur["start"], dur["end"]
+    s0, e1 = min(c[2] for c in cs), max(c[5] for c in cs)
+    mine: dict = defaultdict(list)
+    for c in dur["ctas"]:
+        mine[c[1]].append((c[2], c[5]))
+    shared = set()
+    for c in cs:
+        for x0, x1 in mine.get(c[1], ()):
+            if c[5] > x0 and c[2] < x1:
+                shared.add(c[1])
+                break
+    return {"overlap_us": _r(max(0.0, min(b, e1) - max(a, s0))),
+            "live_at_start": sum(1 for c in cs if c[2] <= a < c[5]),
+            "shared_sms": len(shared), "sms": len({c[1] for c in cs})}
+
+
+def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
+    if by not in ("kind", "op", "layer", "name"):
+        raise ValueError(f"--by {by}: kind, op, layer or name")
+    g: dict = {}
+    for r in rows:
+        g.setdefault(r[by] if by != "layer" else (r["layer"] if r["layer"] is not None else "-"), []).append(r)
+    out = []
+    for k, rs in g.items():
+        us = [r["us"] for r in rs]
+        d = {"key": k, "launches": len(rs), "ctas_med": median(r["ctas"] for r in rs), "us_sum": _r(sum(us)),
+             "us_med": pct(us, 50), "us_p90": pct(us, 90), "us_max": _r(max(us)),
+             "released_med": pct([r["released_us"] for r in rs], 50),
+             "on_path_us": _r(sum(r["on_path_us"] for r in rs)), "on_path_launches": sum(1 for r in rs if r["path"]),
+             "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch"))
+                                    for r in rs)),
+             "producer_working_us": _r(sum((r["path"] or {}).get("producer_working") or 0 for r in rs)),
+             "after_prev_med": pct([r["after_prev_us"] for r in rs if r["after_prev_us"] is not None], 50)}
+        sk = [r["skew"] for r in rs if r.get("skew")]
+        if sk:
+            sp = [s["spread_us"] for s in sk if s.get("spread_us") is not None]
+            d["skew"] = {"n": len(sk), "spread_med": pct(sp, 50), "spread_max": _r(max(sp)) if sp else None,
+                         "last_rank_counts": dict(Counter(str(s.get("last_rank")) for s in sk).most_common())}
+        if ov:
+            d["counters"] = ov.over([(r["start"], r["end"]) for r in rs]).get("counters")
+        out.append(d)
+    return out
+
+
+def render_launches(d: Mapping) -> str:
+    mp = d["map"]
+    L = [f"schema: {d['schema']}",
+         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}, span {mp['span_us']} µs; filter: "
+         f"{_ftext(d['filter'])}",
+         f"note: {d['note']}",
+         "units: µs on the map's axis. start = first CTA start, waited = CTA released (first / last), end = last CTA "
+         "end; us = end - start; rel = end - first release; cta = median CTA work (end - waited); tail = end - "
+         "median CTA end; after_prev = first release - last end of the previous launch in issue order (negative: "
+         "released before it ended); path = µs of the step's critical path on this launch (work + handoff + slot + "
+         "launch); wait = handoff + slot + launch of it"]
+    if d.get("during"):
+        du = d["during"]
+        L.append(f"during: {du['name']} [{du['start']}, {du['end']}]: launches with CTAs in that interval; ovl = "
+                 "overlap of the launch spans µs, live = CTAs resident at its first start, shr = SMs where a CTA of "
+                 "both ran at the same time / SMs used")
+    t = d["totals"]
+    L.append(f"matched: {t['launches']} launches, us sum {t['us_sum']} (launches overlap: not additive), on the path "
+             f"{t['on_path_us']} µs ({t['on_path_pct']}% of the span)")
+    labs = (d.get("counters") or {}).get("labels")
+    clabs = [x for x in COUNTER_TEXT if labs and x in labs]
+    ch = "".join(f"{OV.short(x):>8}" for x in clabs)
+    if clabs:
+        L.append("counters: mean % of peak over [start, end] (device-wide, one sample per "
+                 f"{(d['counters'].get('interval_ns') or 0) / 1000:.1f} µs)")
+    if d.get("groups") is not None:
+        gs = d["groups"]
+        W = _w([str(g["key"]) for g in gs], 8, 44)
+        sk = any(g.get("skew") for g in gs)
+        L.append(f"by {d['by']} ({d['n_groups']} groups):")
+        L.append(f"  {d['by']:<{W}} {'n':>4} {'ctas':>6} {'us_sum':>10} {'us_med':>8} {'us_p90':>8} {'us_max':>8} "
+                 f"{'rel_med':>8} {'path_us':>9} {'on_p':>4} {'wait_us':>8} {'prodw':>8} {'aft_med':>8}"
+                 + (f" {'spr_med':>8} {'spr_max':>8} last_rank" if sk else "") + ch)
+        for g in gs:
+            s = g.get("skew") or {}
+            lr = " ".join(f"r{k}x{v}" for k, v in list((s.get("last_rank_counts") or {}).items())[:3])
+            L.append(f"  {_cut(g['key'], W):<{W}} {g['launches']:>4} {g['ctas_med']:>6.0f} {g['us_sum']:>10.1f} "
+                     f"{_f(g['us_med'], '8.2f', 8)} {_f(g['us_p90'], '8.2f', 8)} {_f(g['us_max'], '8.2f', 8)} "
+                     f"{_f(g['released_med'], '8.2f', 8)} {g['on_path_us']:>9.1f} {g['on_path_launches']:>4} "
+                     f"{g['path_wait_us']:>8.1f} {g['producer_working_us']:>8.1f} {_f(g['after_prev_med'], '8.2f', 8)}"
+                     + (f" {_f(s.get('spread_med'), '8.2f', 8)} {_f(s.get('spread_max'), '8.2f', 8)} {lr:<9}"
+                        if sk else "") + (_counter_cells(g.get("counters"), clabs) if clabs else ""))
+        L += _more(d["n_groups"], len(gs))
+        return "\n".join(L)
+    rows = d["rows"]
+    W = _w([r["name"] for r in rows], 8, 40)
+    K = _w([r["kind"] for r in rows], 6, 26)
+    sk = any(r.get("skew") for r in rows)
+    ov = d.get("during") is not None
+    L.append(f"  {'i':>4} {'name':<{W}} {'kind':<{K}} {'L':>3} {'#':>3} {'grid':<12} {'ctas':>6} {'start':>9} "
+             f"{'waited':>9} {'end':>9} {'us':>8} {'rel':>8} {'cta':>7} {'tail':>7} {'aft_prev':>8} {'path':>8} "
+             f"{'wait':>7}" + (f" {'spread':>8} {'last':>4}" if sk else "")
+             + (f" {'ovl':>7} {'live':>5} {'shr':>9}" if ov else "") + ch)
+    for r in rows:
+        g = "x".join(str(x) for x in (r["grid"] or []))
+        p = r["path"] or {}
+        wait = sum(p.get(x) or 0 for x in ("handoff", "slot", "launch"))
+        s = r.get("skew") or {}
+        o = r.get("overlap") or {}
+        mark = "*" if r.get("perturbed") else ("c" if r["source"] == "cupti" else " ")
+        L.append(f" {mark}{r['i']:>4} {_cut(r['name'], W):<{W}} {_cut(r['kind'], K):<{K}} "
+                 f"{'-' if r['layer'] is None else r['layer']:>3} {r['n']:>3} {_cut(g, 12):<12} {r['ctas']:>6} "
+                 f"{r['start']:>9.1f} {r['waited_first']:>9.1f} {r['end']:>9.1f} {r['us']:>8.2f} "
+                 f"{r['released_us']:>8.2f} {r['cta_work_med_us']:>7.2f} {r['tail_us']:>7.2f} "
+                 f"{_f(r['after_prev_us'], '8.2f', 8)} {r['on_path_us']:>8.2f} {wait:>7.2f}"
+                 + (f" {_f(s.get('spread_us'), '8.2f', 8)} {'-' if s.get('last_rank') is None else s['last_rank']:>4}"
+                    if sk else "")
+                 + (f" {o['overlap_us']:>7.2f} {o['live_at_start']:>5} {o['shared_sms']:>4}/{o['sms']:<4}" if ov else "")
+                 + (_counter_cells(r.get("counters"), clabs) if clabs else ""))
+    L += _more(d["n_rows"], len(rows))
+    if any(r.get("perturbed") for r in rows):
+        L.append("* = kernel flagged by the perturbation check (its stamped times moved > threshold)")
+    if any(r["source"] == "cupti" for r in rows):
+        L.append("c = launch known from its CUPTI interval only (no per-CTA records)")
+    if sk:
+        L.append("spread = last minus first rank's arrival at this collective (map skew); last = the rank that "
+                 "arrived last")
+    return "\n".join(L)
+
+
+def _ftext(f: Mapping) -> str:
+    return ", ".join(f"{k}={v}" for k, v in f.items() if v not in (None, False)) or "none"
+
+
+# ------------------------------------------------------------------------------------------- path
+
+
+def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, around: Optional[str] = None) -> list:
+    nodes = {n["name"]: n for n in m.get("nodes", [])}
+    P = m.get("path", [])
+    lo, hi = 0, len(P)
+    if around:
+        nm, _, k = around.partition(":")
+        k = int(k) if k else 4
+        idx = [i for i, s in enumerate(P) if s["node"] == nm]
+        if not idx:
+            raise KeyError(f"{nm} has no segment on the path")
+        lo, hi = max(0, idx[0] - k), min(len(P), idx[-1] + k + 1)
+    out = []
+    for i in range(lo, hi):
+        s = P[i]
+        n = nodes.get(s["node"], {"name": s["node"]})
+        if not around and not flt.node(n):
+            continue
+        if seg and s["kind"] not in seg:
+            continue
+        if not _overlaps(min(s["start"], s["end"]), max(s["start"], s["end"]), flt.window):
+            continue
+        prod = (s.get("producer") or [None, None])
+        out.append({"i": i, "kind": s["kind"], "node": s["node"], "node_kind": n.get("kind", s["node"]),
+                    "cta": s["cta"], "start": _r(s["start"]), "end": _r(s["end"]), "us": _r(s["end"] - s["start"]),
+                    "producer": prod[0], "producer_cta": prod[1] if len(prod) > 1 else None,
+                    "producer_kind": (nodes.get(prod[0]) or {}).get("kind") if prod[0] else None,
+                    "producer_working_us": _r(s.get("wait_producer") or 0.0)})
+    return out
+
+
+def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, around=None, sort: Optional[str] = None,
+               top: int = 60) -> dict:
+    rows = path_rows(m, flt, seg, around)
+    span = float(m.get("span_us") or 0.0)
+    tot = {k: _r(sum(r["us"] for r in rows if r["kind"] == k)) for k in SEG_KINDS}
+    out = {"schema": "ctamap.path/1", "map": map_head(m), "filter": flt.to_json(), "segment_kinds": list(seg or []),
+           "around": around, "units": "us", "note": caveat(m), "by": by,
+           "totals": {**tot, "on_span_us": _r(sum(r["us"] for r in rows)),
+                      "pct_of_span": _r(100 * sum(r["us"] for r in rows) / span, 2) if span else None,
+                      "producer_working_us": _r(sum(r["producer_working_us"] for r in rows)), "segments": len(rows)}}
+    if by:
+        gs = group_path(rows, by)
+        key = {"us": "on_span_us", "n": "segments", "name": "key", "work": "work", "handoff": "handoff",
+               "prodw": "producer_working"}.get(sort or "us", "on_span_us")
+        gs.sort(key=lambda g: g["key"] if key == "key" else -(g[key] or 0))
+        for g in gs:
+            g["pct_of_span"] = _r(100 * g["on_span_us"] / span, 2) if span else None
+        out["n_groups"] = len(gs)
+        out["groups"] = gs[:top] if top else gs
+        out["rows"] = []
+    else:
+        if sort and sort != "i":
+            rows = sorted(rows, key=lambda r: -r["us"] if sort == "us" else -r["producer_working_us"])
+        out["n_rows"] = len(rows)
+        out["rows"] = rows[:top] if top else rows
+    return out
+
+
+def _pair_key(r: Mapping) -> str:
+    if r["kind"] == "work":
+        return f"work {op_of(r['node'])}"
+    return f"{r['kind']} {op_of(r['producer']) if r['producer'] else '-'} -> {op_of(r['node'])}"
+
+
+def group_path(rows: Sequence[Mapping], by: str) -> list:
+    keyf = {"kind": lambda r: r["node_kind"], "op": lambda r: op_of(r["node"]), "node": lambda r: r["node"],
+            "layer": lambda r: "-" if layer_of(r["node"]) is None else layer_of(r["node"]), "pair": _pair_key,
+            "segment": lambda r: r["kind"]}.get(by)
+    if keyf is None:
+        raise ValueError(f"--by {by}: kind, op, node, layer, pair or segment")
+    g: dict = {}
+    for r in rows:
+        d = g.setdefault(keyf(r), {"key": keyf(r), "segments": 0, "launches": set(), **{k: 0.0 for k in SEG_KINDS},
+                                   "producer_working": 0.0})
+        d["segments"] += 1
+        d["launches"].add(r["node"])
+        d[r["kind"]] += r["us"]
+        d["producer_working"] += r["producer_working_us"]
+    out = []
+    for d in g.values():
+        on = sum(d[k] for k in SEG_KINDS)
+        n = len(d["launches"])
+        out.append({"key": d["key"], "segments": d["segments"], "launches": n,
+                    **{k: _r(d[k]) for k in SEG_KINDS}, "producer_working": _r(d["producer_working"]),
+                    "on_span_us": _r(on), "per_launch_us": _r(on / n) if n else None})
+    return out
+
+
+def render_path(d: Mapping) -> str:
+    mp, t = d["map"], d["totals"]
+    L = [f"schema: {d['schema']}",
+         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}, span {mp['span_us']} µs, {mp['path_segments']} "
+         f"path segments; filter: {_ftext(d['filter'])}"
+         + (f"; segment kinds: {','.join(d['segment_kinds'])}" if d["segment_kinds"] else "")
+         + (f"; around {d['around']}" if d["around"] else ""),
+         f"note: {d['note']}",
+         "units: µs on the map's axis; path segments are contiguous and sum to the span; work = the launch's own "
+         "CTA work, handoff = producer done, consumer not yet released, slot = waited for an SM, launch = before "
+         "the first kernel; prodw = consumer resident while its producer still worked (overlapped, not on the span)",
+         f"matched: {t['segments']} segments, {t['on_span_us']} µs ({t['pct_of_span']}% of the span) = work "
+         f"{t['work']} + handoff {t['handoff']} + slot {t['slot']} + launch {t['launch']}; prodw "
+         f"{t['producer_working_us']}"]
+    if d.get("groups") is not None:
+        gs = d["groups"]
+        W = _w([str(g["key"]) for g in gs], 8, 60)
+        L.append(f"by {d['by']} ({d['n_groups']} groups):")
+        L.append(f"  {d['by']:<{W}} {'segs':>5} {'launch':>6} {'on_span':>9} {'%span':>6} {'work':>9} {'handoff':>8} "
+                 f"{'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
+        for g in gs:
+            L.append(f"  {_cut(g['key'], W):<{W}} {g['segments']:>5} {g['launches']:>6} {g['on_span_us']:>9.1f} "
+                     f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['slot']:>7.1f} "
+                     f"{g['launch']:>7.1f} {g['producer_working']:>8.1f} {_f(g['per_launch_us'], '8.2f', 8)}")
+        L += _more(d["n_groups"], len(gs))
+        return "\n".join(L)
+    rows = d["rows"]
+    W = _w([r["node"] for r in rows], 8, 40)
+    P = _w([str(r["producer"] or "-") for r in rows], 8, 40)
+    L.append(f"  {'i':>5} {'kind':<8} {'node':<{W}} {'cta':>5} {'start':>10} {'end':>10} {'us':>8} "
+             f"{'producer':<{P}} {'pcta':>5} {'prodw':>8}")
+    for r in rows:
+        L.append(f"  {r['i']:>5} {r['kind']:<8} {_cut(r['node'], W):<{W}} {r['cta']:>5} {r['start']:>10.2f} "
+                 f"{r['end']:>10.2f} {r['us']:>8.2f} {_cut(r['producer'] or '-', P):<{P}} "
+                 f"{'-' if r['producer_cta'] is None else r['producer_cta']:>5} {r['producer_working_us']:>8.2f}")
+    L += _more(d["n_rows"], len(rows))
+    return "\n".join(L)
+
+
+# ------------------------------------------------------------------------------------------- ctas
+
+
+def _coords(cta: int, grid) -> tuple:
+    g = list(grid or [1, 1, 1]) + [1, 1, 1]
+    gx, gy = max(1, int(g[0])), max(1, int(g[1]))
+    return cta % gx, (cta // gx) % gy, cta // (gx * gy)
+
+
+def _sm_index(m: Mapping) -> dict:
+    by: dict = defaultdict(list)
+    for n in m.get("nodes", []):
+        for c in n.get("ctas", []):
+            if c[1] is not None and c[1] >= 0 and c[5] is not None:
+                by[c[1]].append((c[5], n["name"], c[0], c[2]))
+    for v in by.values():
+        v.sort()
+    return {k: (np.array([x[0] for x in v]), v) for k, v in by.items()}
+
+
+def resolve_launch(m: Mapping, spec: str) -> list:
+    """``NAME`` (a node name) or ``KERNEL[:N]`` (as ``summary --launch``: the longest launch of the kernel on the
+    path, or the N-th in path order) -> [node]."""
+    nodes = m.get("nodes", [])
+    n = next((x for x in nodes if x["name"] == spec), None)
+    if n is not None:
+        return [n]
+    k, _, i = spec.partition(":")
+    w = MI.find_launch(m, k, int(i) if i else None)
+    if w is None:
+        raise KeyError(f"no node named {spec} and no launch of kernel {k} on the path")
+    return [next(x for x in nodes if x["name"] == w[2])]
+
+
+def ctas_query(m: Mapping, flt: Filter, launch: Optional[str] = None, group_by: str = "job", late: int = 10,
+               late_by: str = "end", top: int = 60) -> dict:
+    nodes = resolve_launch(m, launch) if launch else [n for n in m.get("nodes", []) if flt.node(n)]
+    pbn = path_by_node(m)
+    if flt.on_path:
+        nodes = [n for n in nodes if n["name"] in pbn]
+    if flt.window:
+        nodes = [n for n in nodes if (sp := node_span(n)) and _overlaps(sp[0], sp[3], flt.window)]
+    cupti = [n["name"] for n in nodes if n.get("source") == "cupti" or n.get("cupti")]
+    nodes = [n for n in nodes if n["name"] not in cupti and node_span(n)]
+    if not nodes:
+        raise KeyError("no launch with CTA records matches")
+    recs = []
+    for n in nodes:
+        t0 = node_span(n)[0]
+        job_of = {}
+        if group_by == "job":
+            for j in MI.cta_jobs(n):
+                for c in j["ids"]:
+                    job_of[c] = j["job"]
+        onp = (pbn.get(n["name"]) or {}).get("ctas", set())
+        for c in n["ctas"]:
+            if c[2] is None or c[5] is None:
+                continue
+            w = c[3] if c[3] is not None else c[2]
+            x, y, z = _coords(c[0], n.get("grid"))
+            recs.append({"node": n["name"], "cta": c[0], "sm": c[1], "x": x, "y": y, "z": z, "job": job_of.get(c[0]),
+                         "start": c[2] - t0, "waited": w - t0, "main": None if c[4] is None else c[4] - t0,
+                         "end": c[5] - t0, "wait": w - c[2], "work": c[5] - w, "dur": c[5] - c[2],
+                         "abs_start": c[2], "on_path": c[0] in onp})
+    gk = _group_key(group_by)
+    groups: dict = {}
+    for r in recs:
+        groups.setdefault(gk(r), []).append(r)
+    metrics = ("start", "wait", "work", "end")
+    grows = []
+    for k, rs in sorted(groups.items(), key=lambda kv: (str(type(kv[0])), kv[0])):
+        d = {"group": k, "ctas": len(rs), "sms": len({r["sm"] for r in rs})}
+        for mt in metrics:
+            v = [r[mt] for r in rs]
+            d[mt] = {"p10": pct(v, 10), "p50": pct(v, 50), "p90": pct(v, 90), "max": _r(max(v))}
+        grows.append(d)
+    per_sm = Counter(Counter((r["node"], r["sm"]) for r in recs).values())
+    med = {mt: median(r[mt] for r in recs) for mt in ("start", "wait", "work", "end")}
+    key = {"end": "end", "work": "work", "start": "start", "wait": "wait", "dur": "dur"}[late_by]
+    lates = sorted(recs, key=lambda r: -r[key])[:late] if late else []
+    smi = _sm_index(m) if lates else {}
+    lrows = []
+    for r in lates:
+        why = {"start_excess_us": _r(r["start"] - med["start"]), "wait_excess_us": _r(r["wait"] - med["wait"]),
+               "work_excess_us": _r(r["work"] - med["work"])}
+        holder = None
+        if r["sm"] in smi:
+            ends, v = smi[r["sm"]]
+            j = int(np.searchsorted(ends, r["abs_start"], "right")) - 1
+            while j >= 0 and v[j][1] == r["node"] and v[j][2] == r["cta"]:
+                j -= 1
+            if j >= 0 and r["abs_start"] - v[j][0] <= SLOT_GAP_US:
+                holder = {"node": v[j][1], "cta": v[j][2], "ended_before_us": _r(r["abs_start"] - v[j][0])}
+        dom = max(why, key=lambda k2: why[k2] or 0)
+        reason = {"start_excess_us": "started late" + (f" (SM {r['sm']} slot: {holder['node']} cta {holder['cta']} "
+                                                         f"ended {holder['ended_before_us']} µs before)" if holder
+                                                        else " (no CTA ended on its SM just before: launch order)"),
+                  "wait_excess_us": "released late (dependency wait)",
+                  "work_excess_us": "worked long"}[dom] if (why[dom] or 0) > 0 else "not late"
+        lrows.append({k2: (_r(v2) if isinstance(v2, float) else v2) for k2, v2 in r.items() if k2 != "abs_start"}
+                     | why | {"slot_holder": holder, "reason": reason})
+    return {"schema": "ctamap.ctas/1", "map": map_head(m), "filter": flt.to_json(), "launch": launch,
+            "units": "us", "note": caveat(m), "launches": [n["name"] for n in nodes][:50], "n_launches": len(nodes),
+            "cupti_only": cupti, "ctas": len(recs), "group_by": group_by, "n_groups": len(grows),
+            "ctas_per_sm": dict(sorted(per_sm.items())), "median": {k2: _r(v2) for k2, v2 in med.items()},
+            "groups": grows[:top] if top else grows, "late_by": late_by, "late": lrows}
+
+
+def _group_key(g: str):
+    if g in ("job", "sm", "x", "y", "z", "node"):
+        return lambda r: r[g] if r[g] is not None else "-"
+    if g in ("gx", "gy", "gz"):
+        return lambda r: r[g[1]]
+    if g.startswith("mod:"):
+        k = int(g[4:])
+        return lambda r: r["cta"] % k
+    if g == "none":
+        return lambda r: "all"
+    raise ValueError(f"--group-by {g}: job, sm, node, gx, gy, gz, mod:K or none")
+
+
+def render_ctas(d: Mapping) -> str:
+    mp = d["map"]
+    L = [f"schema: {d['schema']}",
+         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}; "
+         + (f"launch {d['launches'][0]}" if d["n_launches"] == 1 else
+            f"{d['n_launches']} launches (filter: {_ftext(d['filter'])})") + f", {d['ctas']} CTAs",
+         f"note: {d['note']}",
+         "units: µs relative to each launch's first CTA start; wait = start..released (waited), work = released.."
+         "end, end = CTA end; p10/p50/p90/max over the CTAs of the group",
+         "CTAs per SM (per launch; most frequent first): " + ", ".join(
+             f"{k} on {v} SMs" for k, v in sorted(d["ctas_per_sm"].items(), key=lambda kv: -kv[1])[:8])
+         + (" ..." if len(d["ctas_per_sm"]) > 8 else "")]
+    if d["cupti_only"]:
+        L.append(f"skipped (CUPTI interval only, no CTA records): {', '.join(d['cupti_only'][:10])}")
+    W = _w([str(g["group"]) if g["group"] != "unrecorded" else "unrecorded (no warp rows)" for g in d["groups"]], 6,
+           30)
+    L.append(f"by {d['group_by']}:")
+    L.append(f"  {d['group_by']:<{W}} {'ctas':>6} {'sms':>4} | {'start p50/p90/max':>20} | {'wait p50/p90/max':>20} | "
+             f"{'work p10/p50/p90/max':>27} | {'end p10/p50/p90/max':>27}")
+    for g in d["groups"]:
+        c = lambda mt, ks: "/".join(_f(g[mt][k], ".2f", 1) for k in ks)  # noqa: E731
+        gname = "unrecorded (no warp rows)" if g["group"] == "unrecorded" else g["group"]
+        L.append(f"  {_cut(gname, W):<{W}} {g['ctas']:>6} {g['sms']:>4} | {c('start', ('p50', 'p90', 'max')):>20} | "
+                 f"{c('wait', ('p50', 'p90', 'max')):>20} | {c('work', ('p10', 'p50', 'p90', 'max')):>27} | "
+                 f"{c('end', ('p10', 'p50', 'p90', 'max')):>27}")
+    L += _more(d["n_groups"], len(d["groups"]))
+    if d["late"]:
+        md = d["median"]
+        L.append(f"latest {len(d['late'])} CTAs by {d['late_by']} (excess = vs the median CTA: start {md['start']}, "
+                 f"wait {md['wait']}, work {md['work']}, end {md['end']}; P = on the critical path):")
+        N = _w([r["node"] for r in d["late"]], 6, 36)
+        L.append(f"  {'node':<{N}} {'cta':>6} {'x,y,z':>11} {'sm':>4} {'start':>7} {'wait':>7} {'work':>7} {'end':>7} "
+                 f"{'+start':>7} {'+wait':>7} {'+work':>7}  why")
+        for r in d["late"]:
+            L.append(f"  {_cut(r['node'], N):<{N}} {r['cta']:>5}{'P' if r['on_path'] else ' '} "
+                     f"{str(r['x']) + ',' + str(r['y']) + ',' + str(r['z']):>11} {r['sm']:>4} {r['start']:>7.2f} "
+                     f"{r['wait']:>7.2f} {r['work']:>7.2f} {r['end']:>7.2f} {r['start_excess_us']:>+7.2f} "
+                     f"{r['wait_excess_us']:>+7.2f} {r['work_excess_us']:>+7.2f}  {r['reason']}")
+    return "\n".join(L)
+
+
+# ------------------------------------------------------------------------------------------- phases
+
+
+def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str] = None,
+                counters: bool = False) -> dict:
+    nodes = resolve_launch(m, launch) if launch else [n for n in m.get("nodes", []) if flt.node(n)]
+    pbn = path_by_node(m)
+    if flt.window:
+        nodes = [n for n in nodes if (sp := node_span(n)) and _overlaps(sp[0], sp[3], flt.window)]
+    keyf = {"kind": lambda n: n.get("kind", n["name"]), "op": lambda n: op_of(n["name"]), "node": lambda n: n["name"],
+            "layer": lambda n: str(layer_of(n["name"]))}.get(by)
+    if keyf is None:
+        raise ValueError(f"--by {by}: kind, op, node or layer")
+    acc: dict = {}
+    n_ctas = n_launch = n_all = 0
+    src = Counter()
+    for n in nodes:
+        n_all += len(n.get("ctas", []))
+        warps = n.get("warps") or {}
+        onp = (pbn.get(n["name"]) or {}).get("ctas", set())
+        ph = n.get("phases", [])
+        used = False
+        for cta, rows in warps.items():
+            if flt.on_path and int(cta) not in onp:
+                continue
+            used = True
+            n_ctas += 1
+            role_of_warp = {}
+            for r in rows:
+                role_of_warp[r[0]] = str(r[1])
+                st = r[2] if len(r) > 2 else None
+                for name, a, b in OV.warp_spans(ph, r):
+                    d = acc.setdefault((keyf(n), str(r[1]), name), {"us": [], "at": [], "ctas": set(), "nodes": set(),
+                                                                    "ivs": []})
+                    d["us"].append(b - a)
+                    if st is not None:
+                        d["at"].append(b - st)
+                    d["ctas"].add((n["name"], cta))
+                    d["nodes"].add(n["name"])
+                    d["ivs"].append((a, b))
+            for w, name, tot, cnt in (n.get("acc") or {}).get(cta, []):
+                d = acc.setdefault((keyf(n), role_of_warp.get(w, "?"), f"{name} (acc)"),
+                                   {"us": [], "at": [], "ctas": set(), "nodes": set(), "ivs": [], "count": []})
+                d["us"].append(tot)
+                d.setdefault("count", []).append(cnt)
+                d["ctas"].add((n["name"], cta))
+                d["nodes"].add(n["name"])
+            src["warps"] += 1
+        if not used and n.get("warp_summary") and not warps:
+            used = True
+            src["warp_summary"] += 1
+            for role, ws in n["warp_summary"].items():
+                pts = sorted((v, p) for p, v in ws.items() if p != "warps" and "." not in p and v is not None)
+                for (ta, _), (tb, pb) in zip(pts, pts[1:]):
+                    d = acc.setdefault((keyf(n), role, pb), {"us": [], "at": [], "ctas": set(), "nodes": set(),
+                                                            "ivs": []})
+                    d["us"].append(tb - ta)
+                    d["at"].append(tb)
+                    d["nodes"].add(n["name"])
+        n_launch += used
+    ov = OV.Overlay(m) if counters else None
+    clabs = _counter_labels(ov)
+    rows = []
+    for (g, role, phase), d in acc.items():
+        r = {"group": g, "role": role, "lane": "loader" if MI.is_loader(role) else "compute", "phase": phase,
+             "samples": len(d["us"]), "ctas": len(d["ctas"]), "launches": len(d["nodes"]),
+             "us_med": pct(d["us"], 50), "us_p90": pct(d["us"], 90), "us_max": _r(max(d["us"])),
+             "at_med": pct(d["at"], 50) if d["at"] else None}
+        if d.get("count"):
+            r["count_med"] = pct(d["count"], 50)
+        if clabs and d["ivs"]:
+            r["counters"] = ov.over(d["ivs"]).get("counters")
+        rows.append(r)
+    order = defaultdict(float)
+    for r in rows:
+        order[r["group"]] += (r["us_med"] or 0) * (0 if "(acc)" in r["phase"] or r["phase"] == "waited" else 1)
+    rows.sort(key=lambda r: (-order[r["group"]], r["group"], r["lane"] != "compute", r["role"],
+                             "(acc)" in r["phase"], r["at_med"] if r["at_med"] is not None else 1e18))
+    return {"schema": "ctamap.phases/1", "map": map_head(m), "filter": flt.to_json(), "launch": launch, "by": by,
+            "units": "us", "note": caveat(m), "launches": n_launch, "ctas_with_warps": n_ctas, "ctas_all": n_all,
+            "source": dict(src), "counters": OV.Overlay(m).meta() if clabs else None, "rows": rows}
+
+
+def compare_phases(cur: Mapping, prev: Mapping) -> dict:
+    """``cur`` and ``prev`` phase tables -> rows joined on (group, role, phase) with both medians and the delta."""
+    pk = {(r["group"], r["role"], r["phase"]): r for r in prev["rows"]}
+    rows = []
+    seen = set()
+    for r in cur["rows"]:
+        k = (r["group"], r["role"], r["phase"])
+        seen.add(k)
+        p = pk.get(k)
+        rows.append({**r, "prev_us_med": p["us_med"] if p else None, "prev_samples": p["samples"] if p else 0,
+                     "delta_us_med": _r(r["us_med"] - p["us_med"]) if p and r["us_med"] is not None
+                     and p["us_med"] is not None else None})
+    for k, p in pk.items():
+        if k not in seen:
+            rows.append({**{x: p[x] for x in ("group", "role", "lane", "phase", "at_med")}, "samples": 0, "ctas": 0,
+                         "launches": 0, "us_med": None, "us_p90": None, "us_max": None, "prev_us_med": p["us_med"],
+                         "prev_samples": p["samples"], "delta_us_med": None})
+    return {**cur, "vs": {"map": prev["map"], "launches": prev["launches"], "ctas_with_warps": prev["ctas_with_warps"]},
+            "rows": rows}
+
+
+def render_phases(d: Mapping) -> str:
+    mp = d["map"]
+    vs = d.get("vs")
+    L = [f"schema: {d['schema']}",
+         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}; "
+         + (f"launch {d['launch']}" if d["launch"] else f"filter: {_ftext(d['filter'])}") + f"; by {d['by']}",
+         f"note: {d['note']}",
+         "units: µs; a phase runs from the previous mark the warp passed to its own mark (waited = resident before "
+         "release); med/p90/max over the warps of the group; at = median time of the mark after the warp's start; "
+         "(acc) = accumulated loop phase: summed µs per warp, count = iterations",
+         f"records: warp rows for {d['ctas_with_warps']} of {d['ctas_all']} CTAs in {d['launches']} launches (maps keep "
+         "warp rows for the CTAs on the path and the last-ending CTA of each launch; other CTAs record no warp phases)"
+         + (f"; {d['source'].get('warp_summary')} launches from warp_summary medians only" if d["source"].get(
+             "warp_summary") else "")]
+    if vs:
+        L.append(f"vs: {vs['map']['key']} {vs['map']['version'] or ''} ({vs['ctas_with_warps']} CTAs with warp rows "
+                 f"in {vs['launches']} launches); delta = this map - vs")
+    labs = (d.get("counters") or {}).get("labels") or []
+    clabs = [x for x in COUNTER_TEXT if x in labs]
+    ch = "".join(f"{OV.short(x):>8}" for x in clabs)
+    rows = d["rows"]
+    G = _w([str(r["group"]) for r in rows], 6, 36)
+    R = _w([r["role"] for r in rows], 4, 14)
+    P = _w([r["phase"] for r in rows], 5, 22)
+    L.append(f"  {d['by']:<{G}} {'role':<{R}} {'lane':<7} {'phase':<{P}} {'warps':>6} {'ctas':>5} {'launch':>6} "
+             f"{'at':>8} {'med':>8} {'p90':>8} {'max':>8}" + (f" {'vs_med':>8} {'delta':>8}" if vs else "") + ch)
+    for r in rows:
+        L.append(f"  {_cut(r['group'], G):<{G}} {_cut(r['role'], R):<{R}} {r['lane']:<7} {_cut(r['phase'], P):<{P}} "
+                 f"{r['samples']:>6} {r['ctas']:>5} {r['launches']:>6} {_f(r['at_med'], '8.2f', 8)} "
+                 f"{_f(r['us_med'], '8.2f', 8)} {_f(r['us_p90'], '8.2f', 8)} {_f(r['us_max'], '8.2f', 8)}"
+                 + (f" {_f(r.get('prev_us_med'), '8.2f', 8)} {_f(r.get('delta_us_med'), '+8.2f', 8)}" if vs else "")
+                 + (_counter_cells(r.get("counters"), clabs) if clabs else ""))
+    if not rows:
+        L.append("  (no warp records for the matching launches: Level 1 kernels record no phases)")
+    return "\n".join(L)

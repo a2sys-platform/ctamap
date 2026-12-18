@@ -31,7 +31,50 @@ ctamap propose --root maps --key decode_B1 --segment "work l3.attn" --target 40 
 ctamap diff --root maps --key decode_B1                   # latest version vs the one before, with proposals
 ctamap check-kernel kernel.cu [--build --sass]            # after instrumenting
 ctamap validate MAP.json.gz
+ctamap launches MAP.json.gz --kernel w13               # one row per launch: times, path µs, skew (below)
+ctamap path MAP.json.gz --by op                        # the critical path aggregated / filtered
+ctamap ctas MAP.json.gz --launch layers.10.ffn.moe.w13 # CTA distribution, the latest CTAs and why
+ctamap phases MAP.json.gz --kernel mhc --by op         # warp phases over all warp records
 ```
+
+## Question -> command
+
+Answer profiling questions with these commands, not with Python against the map JSON: their output states the units
+and what the map cannot tell, and `--json` gives the same as a versioned schema (docs/schema.md). Filters, on
+`launches`, `path`, `ctas`, `phases`: `--kernel RE` (searched in the kernel kind), `--name RE` (node name),
+`--layer 10|5-8|0,2` (layer index from the node name: `l10.`, `layers.10.`, `mtp.0.`, `mhc.mtp0.`), `--window T0:T1`
+(µs, overlapping), `--on-path`; `--top N` rows (0: all). "op" = the node name with its layer index replaced by `*`
+(`l*.wo_a`, `layers.*.ffn.moe.w13`), to sum one operation over all layers.
+
+| Question | Command |
+|---|---|
+| Where does the step's time go, what kind of fix does each piece need | `summary MAP` |
+| Path time / top segments / counters of kernel X only | `summary MAP --kernel RE` |
+| One launch in detail (row groups, phases per lane, counters) | `summary MAP --launch KERNEL[:N]` |
+| Per-launch (per-layer) times of X: start, release, end, duration, CTAs, grid, on the path? | `launches MAP --kernel RE` (or `--name`, `--layer`) |
+| The same summed / median / p90 per kernel kind, op or layer | `launches MAP --by kind\|op\|layer` |
+| Gap between the end of A and the release of the next launch | `launches MAP --name 'attn_ar\|mhc'` (column `aft_prev`) |
+| Counters (DRAM / SM / tensor %) during the launches of X | `launches MAP --kernel RE --counters [--by op]` |
+| Per-rank skew at the collectives: spread, which rank arrived last | `launches MAP --kernel ar --by op` (or rows: `spread`, `last`) |
+| What else ran while X ran; which launches shared its SMs | `launches MAP --during NAME` |
+| Path time per kernel kind x segment kind (work / handoff / slot / producer-working) | `path MAP --by kind [--kernel RE]` |
+| Path time of one op over all layers; per layer; per node | `path MAP --by op\|layer\|node` |
+| Which producer -> consumer handoffs cost most | `path MAP --by pair --seg handoff` |
+| The path segments in a time window / around node X / of layer L | `path MAP --window T0:T1`, `--around NAME[:K]`, `--layer L` |
+| CTA spread inside a launch (start / wait / work / end percentiles), per job, SM, grid coordinate | `ctas MAP --launch NAME [--group-by job\|sm\|gx\|gy\|mod:K]` |
+| Which CTAs were late and why (started late: SM slot holder; released late; worked long) | `ctas MAP --launch NAME --late 10` |
+| CTA spread over all launches of X (times relative to each launch) | `ctas MAP --kernel RE [--group-by node]` |
+| Warp phase durations of X over its launches, per role (loader / compute lane) | `phases MAP --kernel RE [--by op\|node]` |
+| Did a phase move between two versions | `phases CUR --kernel RE --vs PREV` |
+| What moved between two maps, per segment / kind / op | `diff PREV CUR [--by kind\|op\|pair] [--kernel RE]` |
+
+What they cannot tell: every time is from the stamped build (`note:` line; decide on the unstamped step time); warp
+phases exist only for CTAs with warp records (the CTAs on the path and the last-ending CTA of each launch: `phases`
+prints how many); a launch known only from CUPTI (`c` in `launches`) has no per-CTA rows; counters are device-wide,
+one sample per 2 µs; a map is one rank (`launches` shows the skew the build measured across ranks).
+
+Humans look at maps in the viewer (`ctamap view`) or in Perfetto (`ctamap export --perfetto`, ui.perfetto.dev);
+agents use the text commands above (and their `--json`), not screenshots.
 
 ## Reading `summary`
 

@@ -79,7 +79,7 @@ Then build it twice (normal, and with `-DCTAMAP=1 -DCTAMAP_WARPS=<n>`), give the
   and its pitfalls, separate passes, perturbation.
 - [docs/reading-a-map.md](docs/reading-a-map.md): every visual element, slow producer vs slow handoff, a worked example.
 - [docs/schema.md](docs/schema.md): the versioned JSON schemas.
-- [docs/agent-guide.md](docs/agent-guide.md): for coding agents (skill format): commands, reading `summary`, proposing.
+- [docs/agent-guide.md](docs/agent-guide.md): for coding agents (skill format): commands, a question -> command table, reading `summary`, proposing.
 - [docs/overhead.md](docs/overhead.md): measured overhead per level and design choice.
 
 ## Layout

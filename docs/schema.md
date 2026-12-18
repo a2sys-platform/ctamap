@@ -98,11 +98,58 @@ Segment names (`top_segments.segment`, `ctamap diff`, `ctamap propose --segment`
 <node>`, `producer-working <producer> -> <node>`, `slot <node>`, `launch <node>`; proposals also accept
 `kind <kind> <work|handoff|slot|launch|wait_producer>`, `total <category>` and `span`.
 
+`summary --kernel RE` keeps only the matching rows in `top_segments`, `overlapped_waits`, `by_kind`, `opaque` and the
+overlay tables, and adds `filter` (`kernel`, `segments`, `kinds`, `work_us`, `on_path_us` of the matching kinds) after
+`overlay`; without `--kernel` the document is unchanged.
+
+## Question commands (`launches`, `path`, `ctas`, `phases` with `--json`)
+
+Common fields: `schema`, `map` (`key`, `version`, `rank`, `span_us`, `nodes`, `path_segments`), `filter` (`kernel`,
+`name`, `layers`, `window`, `on_path`), `units` (`"us"`), `note` (stamped vs unstamped). Times are µs on the map's
+axis unless said otherwise. `op` = node name with the layer index replaced by `*`; `layer` = that index (null when the
+name has none).
+
+`ctamap.launches/1`: `during` (`name`, `start`, `end` or null), `counters` (overlay meta or null), `by`, `n_rows`,
+`totals` (`launches`, `us_sum`, `on_path_us`, `on_path_pct`), `rows` (without `--by`; issue order unless `--sort`):
+`i` (node index), `name`, `kind`, `layer`, `op`, `n` (launch index of its kind, issue order), `grid`, `ctas`,
+`source`, `start` (first CTA start), `waited_first`, `waited_last`, `end` (last CTA end), `us` (end - start),
+`released_us` (end - waited_first), `cta_work_med_us`, `tail_us` (end - median CTA end), `after_prev_us` (waited_first
+- the previous launch's end in issue order), `prev`, `on_path_us`, `path` (`work`, `handoff`, `slot`, `launch`,
+`producer_working`, or null), `perturbed`, optional `skew` (`spread_us`, `last_rank`, `first_rank`), optional
+`counters` (label -> `mean`, `min` over [start, end]), optional `overlap` (`--during`: `overlap_us`, `live_at_start`,
+`shared_sms`, `sms`). With `--by`: `n_groups`, `groups`: `key`, `launches`, `ctas_med`, `us_sum`, `us_med`, `us_p90`,
+`us_max`, `released_med`, `on_path_us`, `on_path_launches`, `path_wait_us`, `producer_working_us`, `after_prev_med`,
+optional `skew` (`n`, `spread_med`, `spread_max`, `last_rank_counts`), optional `counters`.
+
+`ctamap.path/1`: `segment_kinds`, `around`, `by`, `totals` (`work`, `handoff`, `slot`, `launch`, `on_span_us`,
+`pct_of_span`, `producer_working_us`, `segments`), `rows` (`i` = index in the map's path, `kind`, `node`,
+`node_kind`, `cta`, `start`, `end`, `us`, `producer`, `producer_cta`, `producer_kind`, `producer_working_us`), `n_rows`;
+with `--by` (`kind`, `op`, `node`, `layer`, `pair` = `"<segment kind> <producer op> -> <op>"` or `"work <op>"`,
+`segment`): `n_groups`, `groups` (`key`, `segments`, `launches`, `work`, `handoff`, `slot`, `launch`,
+`producer_working`, `on_span_us`, `pct_of_span`, `per_launch_us`).
+
+`ctamap.ctas/1`: `launch`, `launches` (names, first 50), `n_launches`, `cupti_only`, `ctas`, `group_by`, `n_groups`,
+`ctas_per_sm` (CTAs of one launch on one SM -> number of (launch, SM) pairs), `median` (`start`, `wait`, `work`,
+`end`), `groups` (`group`, `ctas`, `sms`, and `start`, `wait`, `work`, `end` each `p10`, `p50`, `p90`, `max`), `late_by`,
+`late` (`node`, `cta`, `sm`, `x`, `y`, `z` grid coordinates, `job`, `start`, `waited`, `main`, `end`, `wait`, `work`,
+`dur`, `on_path`, `start_excess_us`, `wait_excess_us`, `work_excess_us` (vs the median CTA), `slot_holder` (`node`,
+`cta`, `ended_before_us`: the CTA that left the SM within 2 µs before this one started, or null), `reason`). Times are
+relative to each launch's first CTA start.
+
+`ctamap.phases/1`: `launch`, `by`, `launches`, `ctas_with_warps`, `ctas_all`, `source` (`warps` / `warp_summary`
+launch counts), `counters`, `rows` (`group`, `role`, `lane` (`compute` / `loader`), `phase` (`<name> (acc)` for
+accumulated loop phases), `samples` (warps), `ctas`, `launches`, `us_med`, `us_p90`, `us_max`, `at_med` (mark time after
+the warp's start), optional `count_med`, optional `counters`); with `--vs`: `vs` (`map`, `launches`,
+`ctas_with_warps`) and per row `prev_us_med`, `prev_samples`, `delta_us_med`.
+
 ## `ctamap.diff/1` - `ctamap diff --json`
 
 `span_us` (`prev`, `cur`, `delta`), `totals_delta_us`, `by_kind_delta_us`, `segments` (`segment`, `prev_us`, `cur_us`,
 `delta_us`, `status`: `both` | `new` | `gone`), `n_segments`, `meta`, `opaque` (current map), `perturbation`
-(`prev`, `cur` step blocks), `proposals` (with `--root`: each with `prev_us`, `cur_us`, `target_us`, `reached`).
+(`prev`, `cur` step blocks), `proposals` (with `--root`: each with `prev_us`, `cur_us`, `target_us`, `reached`),
+`groups` (with `--by`: `by`, `kernel`, `n`, `rows`: `key`, `prev_us`, `cur_us`, `delta_us` (on-span µs), `prev_work`,
+`cur_work`, `prev_producer_working`, `cur_producer_working`, `prev_launches`, `cur_launches`). `--kernel RE` keeps
+only the segments and `by_kind_delta_us` entries whose node name or kind matches.
 
 ## `ctamap.check/1` - `ctamap check-kernel --json`
 

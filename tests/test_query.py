@@ -1,0 +1,200 @@
+"""The question commands (`launches`, `path`, `ctas`, `phases`, `summary --kernel`, `diff --by`): the synthetic map of
+common.py with hand-computed answers, and a slice of a measured 8-GPU decode step (tests/data/dsv_spec_layer10.json.gz:
+layer 10 of the i0-cd09ed1 spec_B1 rank-0 map: its 15 launches, their path segments, the skew of its two all-reduces,
+the counter strips over it; the expected numbers were read off the full map)."""
+import copy
+import json
+import os
+
+import pytest
+from common import small_map
+
+from ctamap import diff, mapjson, query as Q, summary
+from ctamap.cli import main
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+L10 = os.path.join(HERE, "data", "dsv_spec_layer10.json.gz")
+
+
+def test_layer_and_op_from_names():
+    for name, layer, op in (("l10.wo_a", 10, "l*.wo_a"), ("layers.10.ffn.moe.w13", 10, "layers.*.ffn.moe.w13"),
+                            ("mtp.0.ffn.moe.gate", 0, "mtp.*.ffn.moe.gate"), ("mhc.mtp2.attn", 2, "mhc.mtp*.attn"),
+                            ("mhc.l7.ffn", 7, "mhc.l*.ffn"), ("dspark.rows", None, "dspark.rows"),
+                            ("x0.l", None, "x0.l")):
+        assert Q.layer_of(name) == layer and Q.op_of(name) == op
+    assert Q.parse_layers("0,2,5-7") == {0, 2, 5, 6, 7} and Q.parse_layers(None) is None
+
+
+def test_launches_synthetic():
+    m = small_map()
+    d = Q.launches(m, Q.Filter())
+    r = {x["name"]: x for x in d["rows"]}
+    g = r["l0.gemm"]
+    assert (g["start"], g["waited_first"], g["end"], g["us"], g["released_us"]) == (0.0, 10.0, 310.0, 310.0, 300.0)
+    assert g["on_path_us"] == 300.0 and g["after_prev_us"] is None and g["layer"] == 0 and g["n"] == 0
+    a = r["l0.attn"]
+    assert a["after_prev_us"] == 10.0 and a["prev"] == "l0.gemm"  # released at 320, gemm ended at 310
+    assert a["path"]["handoff"] == 10.0 and a["path"]["producer_working"] == 10.0 and a["on_path_us"] == 210.0
+    assert r["l1.gemm"]["n"] == 1 and r["l1.gemm"]["layer"] == 1
+    k = Q.launches(m, Q.Filter(), by="kind")["groups"]
+    bg = next(x for x in k if x["key"] == "big_gemm")
+    assert bg["launches"] == 2 and bg["us_sum"] == 570.0 and bg["on_path_us"] == 550.0
+    assert [x["name"] for x in Q.launches(m, Q.Filter(kernel="gemm", layers="1"))["rows"]] == ["l1.gemm"]
+    assert [x["name"] for x in Q.launches(m, Q.Filter(window=(600, 720)))["rows"]] == ["l0.ar", "l0.small"]
+    txt = Q.render_launches(d)
+    assert "units: µs" in txt and "stamped build" in txt and "l0.attn" in txt
+
+
+def test_launches_real_slice():
+    m = mapjson.load(L10)
+    d = Q.launches(m, Q.Filter(name="w13"), counters=True)
+    (w13,) = d["rows"]
+    assert (w13["start"], w13["end"], w13["ctas"], w13["grid"]) == (2577.984, 2606.272, 1404, [1404, 1, 1])
+    assert w13["prev"] == "layers.10.ffn.moe.topk" and w13["on_path_us"] == pytest.approx(24.48, abs=0.01)
+    assert set(w13["counters"]) >= {"dram_read_pct", "sm_active_pct"}
+    ar = Q.launches(m, Q.Filter(name="_ar$"))["rows"]
+    assert [x["name"] for x in ar] == ["l10.attn_ar", "layers.10.moe_ar"]
+    assert all(x["skew"]["spread_us"] > 0 and x["skew"]["last_rank"] is not None for x in ar)
+    g = Q.launches(m, Q.Filter(name="_ar$"), by="kind")["groups"][0]
+    assert g["key"] == "cu_ar_lam" and g["skew"]["n"] == 2 and sum(g["skew"]["last_rank_counts"].values()) == 2
+    du = Q.launches(m, Q.Filter(), during="layers.10.ffn.moe.w13")
+    assert [x["name"] for x in du["rows"]] == ["layers.10.ffn.moe.topk"]
+    assert du["rows"][0]["overlap"]["overlap_us"] == pytest.approx(3.81, abs=0.01)
+    t = Q.render_launches(Q.launches(m, Q.Filter(), by="op", counters=True))
+    assert "layers.*.ffn.moe.w13" in t and "dram_rd" in t
+
+
+def test_path_synthetic():
+    m = small_map()
+    k = {g["key"]: g for g in Q.path_query(m, Q.Filter(), by="kind")["groups"]}
+    for kind, d in m["by_kind_us"].items():  # the aggregation agrees with the map's own by_kind_us
+        for cat, v in d.items():
+            assert k[kind]["producer_working" if cat == "wait_producer" else cat] == v
+    a = Q.path_query(m, Q.Filter(), around="l0.ar:1")["rows"]
+    assert [r["i"] for r in a] == [2, 3, 4]
+    h = Q.path_query(m, Q.Filter(), seg=["handoff"])
+    assert [r["node"] for r in h["rows"]] == ["l0.attn", "l0.small"] and h["totals"]["handoff"] == 80.0
+    w = Q.path_query(m, Q.Filter(window=(500, 640)))["rows"]
+    assert [r["node"] for r in w] == ["l0.attn", "l0.ar", "l0.small"]
+    p = {g["key"]: g for g in Q.path_query(m, Q.Filter(), by="pair")["groups"]}
+    assert p["handoff l*.ar -> l*.small"]["handoff"] == 70.0 and p["work l*.gemm"]["launches"] == 2
+    with pytest.raises(KeyError):
+        Q.path_query(m, Q.Filter(), around="nope")
+
+
+def test_path_real_slice_sums():
+    m = mapjson.load(L10)
+    d = Q.path_query(m, Q.Filter(), by="op", top=0)
+    assert sum(g["on_span_us"] for g in d["groups"]) == pytest.approx(d["totals"]["on_span_us"], abs=0.01)
+    pr = {g["key"]: g for g in Q.path_query(m, Q.Filter(), by="pair", top=0)["groups"]}
+    assert "handoff layers.*.ffn.moe.w13 -> layers.*.ffn.moe.w2" in pr
+    assert "work l*.wo_a" in Q.render_path(Q.path_query(m, Q.Filter(), by="pair"))
+
+
+def _late_map():
+    m = small_map()
+    m["nodes"].append({"name": "l1.late", "kind": "late", "grid": [2, 1, 1], "phases": ["start", "waited", "main", "end"],
+                       "ctas": [[0, 9, 300.0, 301.0, None, 330.0], [1, 0, 312.0, 313.0, None, 340.0]]})
+    return m
+
+
+def test_ctas_late_and_slot_holder():
+    d = Q.ctas_query(_late_map(), Q.Filter(), launch="l1.late", group_by="none", late=2)
+    assert d["ctas"] == 2 and d["groups"][0]["ctas"] == 2
+    first = d["late"][0]
+    assert first["cta"] == 1 and first["end"] == 40.0 and first["start"] == 12.0
+    assert first["slot_holder"] == {"node": "l0.gemm", "cta": 0, "ended_before_us": 2.0}
+    assert first["reason"].startswith("started late (SM 0 slot: l0.gemm cta 0")
+    g = Q.ctas_query(small_map(), Q.Filter(kernel="big_gemm"), group_by="node", late=0)
+    assert [x["group"] for x in g["groups"]] == ["l0.gemm", "l1.gemm"] and g["n_launches"] == 2
+    with pytest.raises(ValueError):
+        Q.ctas_query(small_map(), Q.Filter(kernel="gemm"), group_by="bogus")
+
+
+def test_ctas_real_slice():
+    m = mapjson.load(L10)
+    d = Q.ctas_query(m, Q.Filter(), launch="layers.10.ffn.moe.w13", late=3)
+    assert d["ctas"] == 1404 and d["median"]["end"] == pytest.approx(20.096, abs=0.01)
+    top = d["late"][0]
+    assert top["cta"] == 714 and top["on_path"] and top["end"] == pytest.approx(28.29, abs=0.01)
+    assert top["reason"] == "worked long"
+    q = Q.ctas_query(m, Q.Filter(), launch="layers.10.ffn.moe.w13", group_by="mod:4", late=0)
+    assert [g["ctas"] for g in q["groups"]] == [351, 351, 351, 351]
+    assert "x,y,z" in Q.render_ctas(d)
+
+
+def test_phases_synthetic_and_vs():
+    m = small_map()
+    d = Q.phase_table(m, Q.Filter())
+    r = {(x["group"], x["role"], x["phase"]): x for x in d["rows"]}
+    assert r[("big_gemm", "wg0", "main")]["us_med"] == 40.0 and r[("big_gemm", "wg0", "end")]["us_med"] == 260.0
+    assert r[("big_gemm", "tma_load", "end")]["us_med"] == 180.0 and r[("big_gemm", "tma_load", "end")]["lane"] == \
+        "loader"
+    assert r[("attn", "wg0", "pages")]["us_med"] == 80.0 and r[("attn", "wg0", "combine")]["us_med"] == 100.0
+    assert r[("attn", "wg0", "combine")]["at_med"] == 200.0
+    assert d["ctas_with_warps"] == 2 and d["ctas_all"] == 6
+    m2 = copy.deepcopy(m)
+    m2["nodes"][1]["warps"]["0"][0][7] = 480.0  # combine mark 20 µs earlier
+    c = Q.compare_phases(Q.phase_table(m2, Q.Filter()), d)
+    cr = {(x["group"], x["role"], x["phase"]): x for x in c["rows"]}
+    assert cr[("attn", "wg0", "combine")]["delta_us_med"] == -20.0 and cr[("big_gemm", "wg0", "main")][
+        "delta_us_med"] == 0.0
+    assert "vs_med" in Q.render_phases(c)
+
+
+def test_phases_real_slice_by_op():
+    m = mapjson.load(L10)
+    d = Q.phase_table(m, Q.Filter(name="mhc"), by="op")
+    ph = {(x["group"], x["phase"]) for x in d["rows"]}
+    assert {("mhc.l*.attn", "mix"), ("mhc.l*.ffn", "nrm")} <= ph
+    assert all(x["us_med"] is not None and x["us_med"] >= 0 for x in d["rows"])
+
+
+def test_summary_kernel_filter_keeps_schema():
+    m = small_map()
+    s = summary.summarize(m, 10)
+    assert "filter" not in s  # unchanged without --kernel
+    f = summary.summarize(m, 10, kernel="gemm")
+    assert [r["kind"] for r in f["by_kind"]] == ["big_gemm"]
+    assert all("gemm" in r["segment"] for r in f["top_segments"]) and f["filter"]["kinds"] == 1
+    assert list(f)[:len(s)] == list(s)  # same keys, same order; filter added last
+    assert "filter: --kernel gemm" in summary.render_text(f)
+
+
+def test_diff_by_kind_and_kernel():
+    a, b = small_map(), small_map()
+    b["path"][0]["end"] = 250.0  # l0.gemm work 300 -> 240
+    g = {r["key"]: r for r in diff.compare_groups(a, b, "kind")["rows"]}
+    assert g["big_gemm"]["delta_us"] == -60.0 and g["attn"]["delta_us"] == 0.0
+    o = diff.compare_groups(a, b, "op", kernel="gemm")
+    assert [r["key"] for r in o["rows"]] == ["l*.gemm"] and o["rows"][0]["prev_launches"] == 2
+    d = diff.compare(a, b, kernel="attn")
+    assert {r["segment"] for r in d["segments"]} == {"work l0.attn", "handoff l0.gemm -> l0.attn",
+                                                     "producer-working l0.gemm -> l0.attn"}
+
+
+def test_cli_query_commands(tmp_path, capsys):
+    p = str(tmp_path / "m.json.gz")
+    mapjson.save(_late_map(), p)
+    q = str(tmp_path / "q.json.gz")
+    mapjson.save(small_map(), q)
+    for argv, schema in ((["launches", p, "--by", "op"], "ctamap.launches/1"),
+                         (["launches", p, "--during", "l0.gemm"], "ctamap.launches/1"),
+                         (["path", p, "--around", "l0.ar:2"], "ctamap.path/1"),
+                         (["path", p, "--by", "pair", "--seg", "handoff"], "ctamap.path/1"),
+                         (["ctas", p, "--launch", "l1.late"], "ctamap.ctas/1"),
+                         (["phases", p, "--kernel", "gemm|attn", "--vs", q], "ctamap.phases/1")):
+        assert main(argv) == 0
+        txt = capsys.readouterr().out
+        assert txt.startswith(f"schema: {schema}") and "µs" in txt
+        assert main(argv + ["--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["schema"] == schema
+    assert main(["summary", p, "--kernel", "gemm", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["filter"]["kernel"] == "gemm"
+    assert main(["diff", q, p, "--by", "kind", "--json", str(tmp_path / "d.json")]) == 0
+    assert "by kind" in capsys.readouterr().out
+    assert json.load(open(tmp_path / "d.json"))["groups"]["by"] == "kind"
+    with pytest.raises(SystemExit, match="ctas: give --launch"):
+        main(["ctas", p])
+    with pytest.raises(SystemExit, match="no node named nope"):
+        main(["launches", p, "--during", "nope"])

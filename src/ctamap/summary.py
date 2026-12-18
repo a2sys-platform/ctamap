@@ -8,7 +8,8 @@ a schema version.
 """
 from __future__ import annotations
 
-from typing import Mapping
+import re
+from typing import Mapping, Optional
 
 from . import info, overlay
 from .diff import segments
@@ -34,13 +35,32 @@ def _seg_kind(name: str) -> tuple:
     return kind, None, rest
 
 
-def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT) -> dict:
+def segment_matcher(m: Mapping, kernel: Optional[str]):
+    """A predicate on segment names (``diff.segments``): True when the regex ``kernel`` is found in the name or kernel
+    kind of the segment's node or producer; None without a regex."""
+    if not kernel:
+        return None
+    rx = re.compile(kernel)
+    kinds = {n["name"]: str(n.get("kind", n["name"])) for n in m.get("nodes", [])}
+
+    def ok(name: str) -> bool:
+        _, prod, node = _seg_kind(name)
+        return any(x is not None and (rx.search(x) or rx.search(kinds.get(x, ""))) for x in (node, prod))
+
+    return ok
+
+
+def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, kernel: Optional[str] = None) -> dict:
     span = float(m.get("span_us") or 0.0)
     tot = dict(m.get("totals_us", {}))
     nodes = m.get("nodes", [])
     segs = segments(m)
+    keep = segment_matcher(m, kernel)
+    krx = re.compile(kernel) if kernel else None
     rows = []
     for name, us in sorted(segs.items(), key=lambda kv: -kv[1]):
+        if keep and not keep(name):
+            continue
         kind, prod, node = _seg_kind(name)
         rows.append({"segment": name, "kind": kind, "us": round(us, 3),
                      "pct_of_path": round(100.0 * us / span, 2) if span else None,
@@ -49,6 +69,8 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT) -
     overlapped = [r for r in rows if r["kind"] == "producer-working"][:max(3, top // 3)]
     by_kind = []
     for k, d in (m.get("by_kind_us") or {}).items():
+        if krx and not krx.search(k):
+            continue
         t = sum(v for kk, v in d.items() if kk != "wait_producer")
         by_kind.append({"kind": k, "on_path_us": round(t, 3), **{kk: round(v, 3) for kk, v in d.items()}})
     by_kind.sort(key=lambda r: -r["on_path_us"])
@@ -87,8 +109,10 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT) -
         "by_kind": by_kind[:top],
         "no_compute": {"us": gaps["no_compute_us"], "pct": gaps["pct"], "gaps": gaps["n_gaps"],
                        "longest_us": round(longest, 3)},
-        "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["hints"]],
-        "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["below"]],
+        "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["hints"]
+                   if not krx or krx.search(h["kernel"])],
+        "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["below"]
+                         if not krx or krx.search(h["kernel"])],
         "clock": ({"latency_ns": clk.get("latency_ns"), "residual_mad_ns": clk.get("residual_mad_ns"),
                    "pairs": clk.get("pairs"),
                    "ranks": len(clk.get("offset_ns", {}) or {}) or len(m.get("ranks") or m.get("rank_counters") or {})
@@ -104,6 +128,10 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT) -
                              "unstamped_us") is not None else ""),
     }
     out["overlay"] = overlay.summary_block(m, on_span, by_kind[:top], top, hbm_low) if cnt else None  # added last
+    if kernel:  # only with --kernel: the rows above are the matching ones (path totals stay the whole map's)
+        out["filter"] = {"kernel": kernel, "segments": sum(1 for r in rows if r["kind"] != "producer-working"),
+                         "kinds": len(by_kind), "work_us": round(sum(r["work"] for r in by_kind if "work" in r), 3),
+                         "on_path_us": round(sum(r["on_path_us"] for r in by_kind), 3)}
     return out
 
 
@@ -130,6 +158,11 @@ def render_text(s: Mapping) -> str:
     else:
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
     L.append(f"decision: {s['decision_rule']}")
+    if s.get("filter"):
+        f = s["filter"]
+        L.append(f"filter: --kernel {f['kernel']}: tables below keep only matching rows ({f['segments']} segments, "
+                 f"{f['kinds']} kinds; matching kinds on the path {f['on_path_us']:.1f} µs, work {f['work_us']:.1f} "
+                 f"µs); path_us, no_compute, clock, hbm_idle are the whole map's")
     L.append("top_segments (on the path; fix it calls for):")
     for r in s["top_segments"]:
         L.append(f"  {r['us']:9.2f} µs {r['pct_of_path'] or 0:5.1f}%  {r['segment']}  -> {r['fix']}")
@@ -164,8 +197,9 @@ def render_text(s: Mapping) -> str:
     return "\n".join(L)
 
 
-def summary(m: Mapping, top: int = 10, fmt: str = "text", hbm_low: float = overlay.HBM_LOW_PCT) -> str:
+def summary(m: Mapping, top: int = 10, fmt: str = "text", hbm_low: float = overlay.HBM_LOW_PCT,
+            kernel: Optional[str] = None) -> str:
     import json
 
-    s = summarize(m, top, hbm_low)
+    s = summarize(m, top, hbm_low, kernel)
     return json.dumps(s, indent=1, sort_keys=False) if fmt == "json" else render_text(s)

@@ -66,10 +66,16 @@ def check_proposals(props: list, prev: Mapping, cur: Mapping) -> list[dict]:
     return out
 
 
-def compare(prev: Mapping, cur: Mapping, top: int = 25) -> dict:
+def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = None) -> dict:
     a, b = segments(prev), segments(cur)
     rows = []
-    for k in set(a) | set(b):
+    keys = set(a) | set(b)
+    if kernel:
+        from .summary import segment_matcher
+
+        ka, kb = segment_matcher(prev, kernel), segment_matcher(cur, kernel)
+        keys = {k for k in keys if ka(k) or kb(k)}
+    for k in keys:
         pa, pb = a.get(k), b.get(k)
         rows.append({"segment": k, "prev_us": pa, "cur_us": pb, "delta_us": round((pb or 0.0) - (pa or 0.0), 3),
                      "status": "gone" if pb is None else "new" if pa is None else "both"})
@@ -80,6 +86,10 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25) -> dict:
     for k in set(prev.get("by_kind_us", {})) | set(cur.get("by_kind_us", {})):
         x, y = prev.get("by_kind_us", {}).get(k, {}), cur.get("by_kind_us", {}).get(k, {})
         bk[k] = {c: round(y.get(c, 0.0) - x.get(c, 0.0), 3) for c in set(x) | set(y)}
+    if kernel:
+        import re
+
+        bk = {k: v for k, v in bk.items() if re.search(kernel, k)}
     return {
         "span_us": {"prev": prev.get("span_us"), "cur": cur.get("span_us"),
                     "delta": round((cur.get("span_us") or 0.0) - (prev.get("span_us") or 0.0), 3)},
@@ -94,6 +104,31 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25) -> dict:
     }
 
 
+def compare_groups(prev: Mapping, cur: Mapping, by: str, kernel: Optional[str] = None, top: int = 25) -> dict:
+    """The path of both maps aggregated per ``by`` (``query.group_path``: kind, op = node name with the layer index
+    -> ``*``, node, layer, pair) and joined: per group prev / cur on-span µs (work + handoff + slot + launch), the
+    work and the producer-working µs, launches on the path, delta."""
+    from .query import Filter, group_path, path_rows
+
+    flt = Filter(kernel=kernel) if kernel and by == "kind" else Filter()
+    rx = __import__("re").compile(kernel) if kernel else None
+    ga = {g["key"]: g for g in group_path(path_rows(prev, flt), by)}
+    gb = {g["key"]: g for g in group_path(path_rows(cur, flt), by)}
+    rows = []
+    for k in set(ga) | set(gb):
+        if rx and by != "kind" and not rx.search(str(k)):
+            continue
+        x, y = ga.get(k) or {}, gb.get(k) or {}
+        rows.append({"key": k, "prev_us": x.get("on_span_us"), "cur_us": y.get("on_span_us"),
+                     "delta_us": round((y.get("on_span_us") or 0.0) - (x.get("on_span_us") or 0.0), 3),
+                     "prev_work": x.get("work"), "cur_work": y.get("work"),
+                     "prev_producer_working": x.get("producer_working"),
+                     "cur_producer_working": y.get("producer_working"),
+                     "prev_launches": x.get("launches", 0), "cur_launches": y.get("launches", 0)})
+    rows.sort(key=lambda r: -abs(r["delta_us"]))
+    return {"by": by, "kernel": kernel, "n": len(rows), "rows": rows[:top] if top else rows}
+
+
 def render_text(d: Mapping) -> str:
     sp = d["span_us"]
     lines = [f"walked path {sp['prev']} -> {sp['cur']} µs ({sp['delta']:+.2f})",
@@ -102,6 +137,18 @@ def render_text(d: Mapping) -> str:
     for r in d["segments"]:
         f = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
         lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}")
+    if d.get("groups"):
+        g = d["groups"]
+        f = lambda v: "-" if v is None else f"{v:.1f}"  # noqa: E731
+        lines.append(f"by {g['by']}{' (kernel ' + g['kernel'] + ')' if g['kernel'] else ''}: µs on the path (work + "
+                     f"handoff + slot + launch), prev -> cur; work; producer-working (overlapped); launches on the "
+                     f"path ({len(g['rows'])} of {g['n']} groups, largest |delta| first):")
+        lines.append(f"  {g['by']:<48} {'prev':>9} {'cur':>9} {'delta':>9} {'work p':>8} {'work c':>8} {'prodw p':>8} "
+                     f"{'prodw c':>8} {'n p':>4} {'n c':>4}")
+        for r in g["rows"]:
+            lines.append(f"  {str(r['key'])[:48]:<48} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f} "
+                         f"{f(r['prev_work']):>8} {f(r['cur_work']):>8} {f(r['prev_producer_working']):>8} "
+                         f"{f(r['cur_producer_working']):>8} {r['prev_launches']:>4} {r['cur_launches']:>4}")
     if d.get("proposals"):
         lines.append("proposals against the previous version (segment: before -> after, target):")
         for e in d["proposals"]:
