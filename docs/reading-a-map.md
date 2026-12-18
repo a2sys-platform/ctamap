@@ -16,21 +16,23 @@ much). Decide whether a change is kept on the unstamped step time.
 | Element | Meaning |
 |---|---|
 | time axis | µs; 0 = this GPU's first CTA start, or on several GPUs the median GPU's first stamp after the clock fit |
-| track / lane | one lane per launch, packed into tracks (launch i in track i mod N; the selector changes N) |
-| row inside a lane | one **job**: CTAs whose warps have the same roles, labelled `[CTAs a-b] (n)` |
+| critical path ribbon | the top strip: every path segment in time, red work, orange handoff, purple slot, dark launch (readable when zoomed out) |
+| row / lane | one lane per launch; launches that overlap in time go to different rows (packed by time; "rows ≤" caps the count). The launch name and CTA count sit above the lane, truncated or dropped where there is no room (hover for all of it) |
+| row inside a lane | one **job**: CTAs whose warps have the same roles (hover: `[CTAs a-b] (n)`). Without a stored `jobs` field, CTAs without warp records are drawn with the one role set the recorded CTAs carry |
 | light band | the job's CTAs from the first release to the last end |
 | gray box | a CTA resident but not yet released (start to `waited`) |
 | colored box | the CTA's work (kind color); darker until `main`, lighter after |
-| thick / thin lane | compute warps / loader warps of the CTA on the path (Level 2 roles) |
-| red outline | the critical path, labelled with each segment's µs where it is wide enough; dashed = opaque (no named phases) |
+| thick / thin lane | compute warps / loader warps of the CTA on the path (Level 2 roles); on CTAs with warp records colored by phase (median over the lane's warps, a phase from the previous mark to its own), names inside where they fit |
+| red outline | the critical path; each segment's µs in red above the lane where it fits (labels never overlap: µs first, then names); dashed = opaque (no named phases) |
 | gray hatch | **producer still working**: the CTA was resident and waiting while its producer worked (overlapped: not part of the span) |
 | orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight) |
 | purple hatch | **SM slot**: the CTA waited for a CTA of another launch to leave its SM |
 | dark hatch | **launch**: before the first kernel started |
 | amber band | no compute warp on the GPU works (communication kernels do not count) |
 | purple outline | a perturbed kernel: its stamped duration moved more than the threshold |
-| warp lanes | one row per warp of the CTAs on the path; color = the interval after each phase; names where they fit |
-| counter strips | DRAM read / write, SM active, tensor pipe, warps active, L2, NVLink, % of peak, same axis |
+| counter strips | right under the lanes on the same axis, DRAM read first (taller), then DRAM write, SM active, tensor pipe, warps active, L2, NVLink; y scale 0-100 % of peak; hover a sample for every counter at that time |
+| every GPU | collapsed: one DRAM-read heat row per GPU (darker = higher); expanded (checkbox or click the heading): DRAM read, SM active, tensor per GPU |
+| warp rows | one row per warp of the CTAs on the path; color = phase (from the previous mark to its own); names where they fit; checkbox hides them |
 | per-GPU table | walked µs, no-compute µs and %, opaque kernels, per GPU |
 
 Hover anything for its numbers. Click a path segment: its **producer chain** (the path from the start to it) stays,

@@ -9,6 +9,12 @@ All notable changes are listed here. Versions follow semantic versioning; schema
   each top segment, each kernel kind's work on the path and each phase of the CTAs on the path; HBM-idle time (DRAM read
   below `--hbm-low` while nothing computes or the path waits) with its largest intervals.
 - `summary --launch KERNEL[:N]`: one launch in detail, schema `ctamap.launch/1`.
+- Viewer (µSmith Figures 5 and 13): launches packed into rows by time (no overlapping lanes), CTAs without warp
+  records drawn with the one role set the recorded CTAs carry (no more "unrecorded" rows), labels that never overlap
+  (path µs first, then launch names in the room left, truncated or dropped; hover has all), phases colored inside the
+  thick / thin lanes of path CTAs, a critical-path ribbon, counter strips right under the lanes (DRAM read first, y
+  scale 0-100 %, hover = every counter), every GPU's strips collapsible (collapsed: one DRAM-read heat row per GPU),
+  warp rows below them and optional.
 - `summary` clock line: GPU count from `ranks` / `rank_counters` when the clock block has no offsets.
 
 ## 0.1.0 - unreleased

@@ -1,11 +1,13 @@
 """Interactive, self-contained HTML viewer of a map (no network access: data, script and styles are inline).
 
-What it shows (docs/reading-a-map.md): time left to right; one lane per launch, packed into tracks; per lane one row
-per *job* (CTAs whose warps have the same roles: Figure 13's rows) with the CTA range and count; the job's light band
-spans its CTAs, the thick lane is the compute warps and the thin lane the loader warps of the CTA on the critical
-path; the critical path in red with µs per segment; waits hatched (gray: producer still working, orange: handoff,
-purple: SM slot, dark: launch); amber bands where no compute CTA on the GPU works; warp lanes of the CTAs on the path;
-counter strips; per-rank table; perturbation flags.
+What it shows (docs/reading-a-map.md, µSmith Figures 5 and 13): time left to right; a critical-path ribbon; one lane per
+launch, launches that overlap in time in different rows (packed by time); per lane one row per *job* (CTAs whose warps
+have the same roles: Figure 13's rows); the job's light band spans its CTAs, the thick lane is the compute warps and the
+thin lane the loader warps of the CTA on the critical path, colored by phase where warp records exist; the critical path
+in red with µs per segment; waits hatched (gray: producer still working, orange: handoff, purple: SM slot, dark:
+launch); amber bands where no compute CTA on the GPU works; counter strips right under the lanes (DRAM read first, y
+scale 0-100 %); every GPU's strips (collapsible); warp rows of the CTAs on the path; per-rank table; perturbation flags.
+Labels never overlap: path µs first, then launch names in the room left, truncated or dropped (hover shows all).
 
 Interaction: wheel = zoom around the cursor, drag = pan, double-click = whole step, hover = details, click a path
 segment = highlight its producer chain (the path up to it, with its µs split), click a lane = highlight the launches
@@ -18,6 +20,7 @@ import json
 from typing import Mapping, Optional
 
 from . import info as MI
+from .overlay import phase_spans
 from .perturb import flagged_kinds
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
@@ -33,6 +36,34 @@ def _color(kind: str) -> str:
 
 def _r(v, d=3):
     return None if v is None else round(float(v), d)
+
+
+def _merge_unrecorded(node: Mapping, jobs: list) -> list:
+    """Without a builder ``jobs`` field the CTAs without warp records form an "unrecorded" job. When the recorded CTAs
+    all carry one role set, the rest are taken to do the same job: one row, as Figure 13 draws it."""
+    if node.get("jobs") or len(jobs) != 2 or "unrecorded" not in {j["job"] for j in jobs}:
+        return jobs
+    rec = next(j for j in jobs if j["job"] != "unrecorded")
+    ids = sorted(jobs[0]["ids"] + jobs[1]["ids"])
+    return [{"job": rec["job"], "ctas": MI._ranges(ids), "n": len(ids),
+             "first_start": min(j["first_start"] for j in jobs), "first_waited": min(j["first_waited"] for j in jobs),
+             "last_end": max(j["last_end"] for j in jobs), "ids": ids,
+             "note": f"roles from the {rec['n']} CTAs with warp records"}]
+
+
+def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
+    """Counter strips with DRAM read first (Figure 5: the HBM strip right under the kernels)."""
+    if not c or not c.get("labels"):
+        return c or None
+    labs = list(c["labels"])
+    first = [x for x in ("dram_read_pct", "dram_write_pct", "sm_active_pct", "tensor_pct") if x in labs]
+    order = [labs.index(x) for x in first] + [i for i, x in enumerate(labs) if x not in first]
+    out = dict(c)
+    out["labels"] = [labs[i] for i in order]
+    if c.get("metrics") and len(c["metrics"]) == len(labs):
+        out["metrics"] = [c["metrics"][i] for i in order]
+    out["samples"] = [[r[0], r[1], *[r[2 + i] if 2 + i < len(r) else None for i in order]] for r in c.get("samples", [])]
+    return out
 
 
 def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, max_rep: int = 3,
@@ -57,7 +88,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         jobs = []
         if cs:
             pcs = on_path.get(n["name"], [])
-            jobs_all = MI.cta_jobs(n)
+            jobs_all = _merge_unrecorded(n, MI.cta_jobs(n))
             for jn, j in enumerate(jobs_all):
                 ids = set(j["ids"])
                 if jn >= max_jobs:  # jobs past the drawn ones: their path CTAs go to the last drawn row
@@ -72,11 +103,14 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                     ln = MI.lanes(n, c)
                     cw = ln.get("compute") or {}
                     ld = ln.get("loader") or {}
+                    ph = {lane: [[p, _r(a), _r(b)] for p, a, b in d["spans"]]
+                          for lane, d in phase_spans(n, c).items()}
                     reps.append({"cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
-                                 "croles": cw.get("roles", [])})
+                                 "croles": cw.get("roles", []), "ph": ph})
                 jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
+                             "note": j.get("note", ""),
                              "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps,
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
         nodes.append({"name": n["name"], "kind": n.get("kind", n["name"]), "color": _color(n.get("kind", n["name"])),
@@ -119,7 +153,9 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         "shift": float(ax.get("shift_us") or 0.0), "axis_ref": ax.get("ref"), "totals": whole.get("totals_us", {}),
         "by_kind": whole.get("by_kind_us", {}), "nodes": nodes, "path": path, "warps": warps,
         "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
-        "counters": m.get("counters") or None, "rank_counters": m.get("rank_counters") or None,
+        "counters": _strip_order(m.get("counters")),
+        "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
+        "rank": str((whole.get("meta") or {}).get("rank", 0)),
         "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert,
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
@@ -157,8 +193,9 @@ td:first-child,th:first-child{text-align:left}.warn{color:#b00020;font-weight:60
 <h3 id="title"></h3><div class="hdr" id="hdr"></div>
 <div id="bar"><button id="b-fit" title="whole step (double-click)">fit</button><button id="b-in">+</button>
 <button id="b-out">&minus;</button><input id="q" placeholder="jump to launch (name or kind)" size="28">
-tracks <select id="tracks"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option>
-<option>32</option></select><button id="b-png">PNG</button><span id="win" class="muted"></span></div>
+rows &le; <select id="tracks" title="launch rows (launches overlapping in time go to different rows)"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option>
+<option>32</option></select><label><input type="checkbox" id="c-gpus">every GPU's strips</label>
+<label><input type="checkbox" id="c-warps" checked>warp rows</label> <button id="b-png">PNG</button><span id="win" class="muted"></span></div>
 <canvas id="legend" height="26"></canvas>
 <div id="sel"></div>
 <div id="wrap"><canvas id="cv"></canvas></div><div id="tip"></div>
@@ -229,134 +266,214 @@ function header(){
 }
 // ---------------------------------------------------------------- legend (graphics)
 function legend(){
- const L=$("legend"),W=Math.min(window.innerWidth-24,1400);L.width=W*dpr;L.height=26*dpr;L.style.width=W+"px";
+ const L=$("legend"),W=Math.min(window.innerWidth-24,1500);L.width=W*dpr;L.height=26*dpr;L.style.width=W+"px";
  L.style.height="26px";const g=L.getContext("2d");g.scale(dpr,dpr);g.font="11px sans-serif";g.textBaseline="middle";
  let x=2;const item=(draw,label)=>{draw(g,x,6);g.fillStyle="#222";g.fillText(label,x+26,13);
   x+=30+g.measureText(label).width+12;};
  item((g,x,y)=>{g.fillStyle="#cfcfcf";g.fillRect(x,y,8,14);g.fillStyle=PALETTE0;g.fillRect(x+8,y,8,14);
   g.globalAlpha=.6;g.fillRect(x+16,y,6,14);g.globalAlpha=1},"wait / work / after main");
  item((g,x,y)=>{g.fillStyle=PALETTE0;g.fillRect(x,y,22,9);g.fillStyle="#333";g.fillRect(x,y+11,22,3)},
-  "compute lane / loader lane");
- item((g,x,y)=>{g.strokeStyle=RED;g.lineWidth=1.5;g.strokeRect(x+.5,y+.5,21,13)},"critical path");
+  "compute lane / loader lane (phases on path CTAs)");
+ item((g,x,y)=>{g.strokeStyle=RED;g.lineWidth=1.5;g.strokeRect(x+.5,y+.5,21,13);},"critical path (µs per segment)");
  for(const k of ["producer","handoff","slot","launch"])item((g,x,y)=>{g.fillStyle=P[k];g.fillRect(x,y,22,14);
   g.strokeStyle=RED;g.lineWidth=.6;g.strokeRect(x,y,22,14)},{producer:"producer still working",handoff:
-  "handoff",slot:"SM slot",launch:"launch"}[k]);
+  "handoff (producer done)",slot:"SM slot",launch:"launch"}[k]);
  item((g,x,y)=>{g.fillStyle=AMBER;g.globalAlpha=.4;g.fillRect(x,y,22,14);g.globalAlpha=1},"no compute");
  item((g,x,y)=>{g.setLineDash([3,2]);g.strokeStyle=RED;g.strokeRect(x+.5,y+.5,21,13);g.setLineDash([])},"opaque");
  item((g,x,y)=>{g.strokeStyle="#8e44ad";g.lineWidth=2;g.strokeRect(x+1,y+1,20,12)},"perturbed");
 }
 const PALETTE0="#4e79a7";
-// ---------------------------------------------------------------- drawing
-function layout(){
- const thick=9,thin=3,jobH=thick+thin+3;let maxJobs=1;for(const n of D.nodes)maxJobs=Math.max(maxJobs,n.jobs.length);
- const laneH=maxJobs*jobH,trackH=laneH+14;return {thick,thin,jobH,laneH,trackH};
-}
+// ---------------------------------------------------------------- drawing helpers
+const NAMEH=13,THICK=13,THIN=4,JGAP=3,JOBH=THICK+THIN+JGAP,ROWGAP=5,STRIPH=22,STRIPGAP=5,WROW=6;
+const SLAB={dram_read_pct:"DRAM read",dram_write_pct:"DRAM write",sm_active_pct:"SM active",tensor_pct:"tensor pipe",
+ warps_active_pct:"warps active",l2_pct:"L2",nvlink_rx_pct:"NVLink rx",nvlink_tx_pct:"NVLink tx"};
+const SCOL={dram_read_pct:"#2f6db5",dram_write_pct:"#7aa6dc",sm_active_pct:"#59a14f",tensor_pct:"#b07aa1",
+ warps_active_pct:"#76b7b2",l2_pct:"#9c755f",nvlink_rx_pct:"#8c6d31",nvlink_tx_pct:"#bd9e39"};
+const slab=l=>SLAB[l]||String(l).replace(/_pct$/,""),scol=(l,i)=>SCOL[l]||STRIPC[i%STRIPC.length];
+const PHPAL=["#4e79a7","#59a14f","#b07aa1","#76b7b2","#9c755f","#edc948","#86bcb6","#8cd17d","#a0cbe8","#d4a6c8",
+ "#499894","#b6992d"];
+function phCol(p){if(p==="waited")return "#d4d4d4";if(p==="main"||p==="end")return "#bdbdbd";let h=0;
+ for(const ch of String(p))h=(h*131+ch.charCodeAt(0))>>>0;return PHPAL[h%PHPAL.length];}
+function dark(hex){const v=parseInt(String(hex).slice(1),16);return .299*(v>>16)+.587*((v>>8)&255)+.114*(v&255)<140;}
+function fitText(t,w){t=String(t);if(w<10)return "";if(ctx.measureText(t).width<=w)return t;let lo=0,hi=t.length;
+ while(lo<hi){const m=(lo+hi+1)>>1;if(ctx.measureText(t.slice(0,m)+"…").width<=w)lo=m;else hi=m-1;}
+ return lo>=3?t.slice(0,lo)+"…":"";}
+// free width in a label strip from x0 (up to xmax) given the occupied [a,b] intervals
+function room(occ,x0,xmax){let m=xmax;for(const [a,b] of occ){if(a<=x0&&b>x0)return 0;if(a>x0&&a<m)m=a;}return m-x0;}
+// the first place at or after x0 (before xmax) with room for minw px; else the widest place; [x, width]
+function spot(occ,x0,xmax,minw){const cs=[x0,...occ.map(o=>o[1]).filter(b=>b>x0&&b<xmax)].sort((a,b)=>a-b);let best=[x0,0];
+ for(const c of cs){const w=room(occ,c,xmax);if(w>=minw)return [c,w];if(w>best[1])best=[c,w];}return best;}
+function pack(ids){const order=ids.slice().sort((a,b)=>D.nodes[a].s-D.nodes[b].s||a-b),ends=[],rowOf={},maxJ=[];
+ for(const i of order){const n=D.nodes[i];let r=ends.findIndex(e=>e<=n.s);
+  if(r<0){if(ends.length<Math.max(1,TRACKS)){r=ends.length;ends.push(-Infinity);maxJ.push(1);}
+   else{r=0;for(let k=1;k<ends.length;k++)if(ends[k]<ends[r])r=k;}}
+  ends[r]=Math.max(ends[r],n.e);rowOf[i]=r;maxJ[r]=Math.max(maxJ[r],n.jobs.length);}
+ return {rowOf,n:ends.length,maxJ};}
+let showGpus=false,showWarps=true;
 function draw(){
- const W=Math.max(600,$("wrap").clientWidth||window.innerWidth-24),G=layout(),top=22;
- const tracksBottom=top+TRACKS*G.trackH;let wrows=0;for(const w of D.warps)wrows=Math.max(wrows,w.rows.length);
- const wy0=tracksBottom+18,wrow=6,cn=D.counters,rc=D.rank_counters;
- const nStrip=(cn?cn.labels.length:0),stripH=22;let sy=wy0+(wrows?wrows*wrow+16:0);
- const rStrips=rc?Object.keys(rc).length*3:0;const H=sy+nStrip*(stripH+4)+(rStrips?rStrips*11+Object.keys(rc).length*3+16:0)+20;
- cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+"px";cv.style.height=H+"px";ctx.setTransform(dpr,0,0,dpr,0,0);
- ctx.clearRect(0,0,W,H);ctx.font="10px sans-serif";hits=[];
+ const W=Math.max(600,$("wrap").clientWidth||window.innerWidth-24),top=24;
  const pxu=(W-LEFT-10)/(t1-t0),X=t=>LEFT+(t-t0)*pxu,vis=(a,b)=>b>=t0&&a<=t1;
- const clipL=x=>Math.max(x,LEFT);
- // axis
+ const clipL=x=>Math.max(x,LEFT),clipR=x=>Math.min(x,W-10);
+ const visN=[];D.nodes.forEach((n,i)=>{if(n.jobs.length&&vis(n.s,n.e))visN.push(i);});
+ const PK=pack(visN),rowY=[],RIB=D.path.length?14:0;let y=top+RIB;
+ for(let r=0;r<PK.n;r++){rowY.push(y);y+=NAMEH+PK.maxJ[r]*JOBH+ROWGAP;}
+ const lanesBottom=Math.max(y,top+20),cn=D.counters,rc=D.rank_counters;
+ const sh=l=>l==="dram_read_pct"?36:STRIPH,sy0=lanesBottom+6;
+ const stripsBottom=sy0+(cn?cn.labels.reduce((a,l)=>a+sh(l)+STRIPGAP,0):0);
+ const ranks=rc?Object.keys(rc).sort((a,b)=>a-b):[],GL=["dram_read_pct","sm_active_pct","tensor_pct"];
+ const gy0=stripsBottom+(ranks.length?16:0);
+ const gpuH=ranks.length?(showGpus?ranks.length*(GL.length*17+8):ranks.length*11+4):0;
+ let wrows=0;if(showWarps)for(const w of D.warps)wrows=Math.max(wrows,w.rows.length);
+ const wy0=gy0+gpuH+(wrows?24:0),H=wy0+(wrows?wrows*WROW+6:0)+12;
+ cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+"px";cv.style.height=H+"px";ctx.setTransform(dpr,0,0,dpr,0,0);
+ ctx.clearRect(0,0,W,H);ctx.font="10px sans-serif";ctx.textBaseline="alphabetic";ctx.textAlign="left";hits=[];
+ // axis + grid
  const span=t1-t0;let tick=1e-3;for(const t of [.001,.002,.005,.01,.02,.05,.1,.2,.5,1,2,5,10,20,50,100,200,500,1e3,2e3,5e3,1e4,2e4,5e4])
-  {if(span/t<=Math.max(4,(W-LEFT)/90)){tick=t;break}tick=t;}
- ctx.strokeStyle="#eee";ctx.fillStyle="#666";ctx.textBaseline="alphabetic";
- for(let t=Math.ceil((t0+D.shift)/tick)*tick-D.shift;t<=t1;t+=tick){const x=X(t);ctx.beginPath();ctx.moveTo(x,top-4);
-  ctx.lineTo(x,H-12);ctx.stroke();const v=t+D.shift;ctx.fillText((Math.abs(v)<1e-9?0:+v.toPrecision(6))+" µs",x+2,top-8);}
- // amber bands
+  {if(span/t<=Math.max(4,(W-LEFT)/95)){tick=t;break}tick=t;}
+ ctx.strokeStyle="#ececec";ctx.fillStyle="#555";ctx.lineWidth=1;
+ for(let t=Math.ceil((t0+D.shift)/tick)*tick-D.shift;t<=t1;t+=tick){const x=Math.round(X(t))+.5;ctx.beginPath();
+  ctx.moveTo(x,top-4);ctx.lineTo(x,H-10);ctx.stroke();const v=t+D.shift;
+  ctx.fillText((Math.abs(v)<1e-9?0:+v.toPrecision(6))+" µs",x+2,top-10);}
+ // amber bands: lanes and this GPU's strips
  ctx.fillStyle=AMBER;ctx.globalAlpha=.28;
- for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a));const w=Math.max(X(b)-x,.6);ctx.fillRect(x,top-4,w,
-  tracksBottom-top+4);hits.push({x,y:top-4,w,h:tracksBottom-top+4,z:0,tip:"no compute CTA working "+f2(b-a)+
-  " µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}
+ for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);
+  ctx.fillRect(x,top-4,w,stripsBottom-top+4);hits.push({x,y:top-4,w,h:lanesBottom-top+4,z:0,
+  tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}
  ctx.globalAlpha=1;
- // track labels
- ctx.fillStyle="#888";for(let k=0;k<TRACKS;k++)ctx.fillText("track "+k,4,top+k*G.trackH+10);
- const rowpos={},hiNodes=chain?chain.nodes:null;
- D.nodes.forEach((n,i)=>{
-  if(!n.jobs.length)return;const y0=top+(i%TRACKS)*G.trackH;const dim=hiNodes&&!hiNodes.has(i);
+ // gutter labels of the lane rows
+ ctx.fillStyle="#555";ctx.font="bold 10px sans-serif";ctx.fillText("launches",4,top+RIB+10);ctx.font="9px sans-serif";
+ ctx.fillStyle="#888";ctx.fillText("one row per CTA job;",4,top+RIB+22);ctx.fillText("rows packed by time",4,top+RIB+33);
+ for(let r=0;r<PK.n;r++){ctx.strokeStyle="#f0f0f0";ctx.beginPath();ctx.moveTo(LEFT,rowY[r]-2.5);ctx.lineTo(W-10,rowY[r]-2.5);ctx.stroke();}
+ if(RIB){const RC={work:RED,handoff:WAITC.handoff,slot:WAITC.slot,launch:WAITC.launch};ctx.fillStyle="#555";
+  ctx.font="bold 10px sans-serif";ctx.fillText("critical path",4,top+8);ctx.fillStyle="#f2f2f2";ctx.fillRect(LEFT,top,W-LEFT-10,8);
+  D.path.forEach((s,k)=>{if(!vis(s.s,s.e)||s.e<=s.s)return;const a=clipL(X(s.s)),b=clipR(X(s.e));ctx.fillStyle=RC[s.k]||"#999";
+   ctx.globalAlpha=chain&&!chain.segs.has(k)?.25:1;ctx.fillRect(a,top,Math.max(b-a,.5),8);ctx.globalAlpha=1;
+   const n=D.nodes[s.n]||{name:"?"};hits.push({x:a,y:top,w:Math.max(b-a,1),h:8,z:4,seg:k,tip:"path segment "+k+": "+s.k+" "+
+    n.name+" "+f2(s.e-s.s)+" µs ["+f2(s.s)+", "+f2(s.e)+"]\nribbon: red work, orange handoff, purple slot, dark launch"});});}
+ ctx.font="10px sans-serif";
+ const rowpos={},rowof={},occ=rowY.map(()=>[]),hiNodes=chain?chain.nodes:null;
+ for(const i of visN){const n=D.nodes[i],r=PK.rowOf[i],y0=rowY[r]+NAMEH;const dim=hiNodes&&!hiNodes.has(i);
   ctx.globalAlpha=dim?.25:1;
-  n.jobs.forEach((j,k)=>{const y=y0+k*G.jobH;for(const c of j.path_ctas||[])if(rowpos[i+":"+c]==null)rowpos[i+":"+c]=y;
+  n.jobs.forEach((j,k)=>{const y=y0+k*JOBH;for(const c of j.path_ctas||[])if(rowpos[i+":"+c]==null){rowpos[i+":"+c]=y;rowof[i+":"+c]=r;}
    if(vis(j.s,j.e)){
-    if(j.w>j.s){ctx.fillStyle="#e4e4e4";ctx.fillRect(clipL(X(j.s)),y,Math.max(X(j.w)-clipL(X(j.s)),0),G.thick);}
-    ctx.fillStyle=n.color;ctx.globalAlpha=(dim?.25:1)*.35;const xa=clipL(X(j.w));
-    ctx.fillRect(xa,y,Math.max(X(j.e)-xa,.5),G.thick);ctx.globalAlpha=dim?.25:1;
-    hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:G.thick+G.thin,z:1,node:i,tip:n.name+" ("+n.kind+")\n"+
-     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")\nfirst start "+f2(j.s)+", first released "+f2(j.w)+", last end "+
-     f2(j.e)+" µs\ngrid "+JSON.stringify(n.grid)+", "+n.n+" CTAs, source "+n.source+(n.opaque?"\nOPAQUE: no named phases":
-     "")+(n.flag?"\nPERTURBED: stamped duration moved over the threshold":"")});}
-   for(const r of j.reps){rowpos[i+":"+r.cta]=y;if(!vis(r.s,r.e))continue;
-    if(r.w!=null&&r.w>r.s){ctx.fillStyle="#cfcfcf";ctx.fillRect(clipL(X(r.s)),y,Math.max(X(r.w)-clipL(X(r.s)),0),G.thick);}
-    const cs=r.cs!=null?r.cs:(r.w!=null?r.w:r.s),ce=r.ce!=null?r.ce:r.e;
-    const sp=(r.m!=null&&r.m>=cs&&r.m<=ce)?r.m:ce;ctx.fillStyle=n.color;
-    if(sp>cs)ctx.fillRect(clipL(X(cs)),y,Math.max(X(sp)-clipL(X(cs)),.5),G.thick);
-    if(ce>sp){ctx.globalAlpha=(dim?.25:1)*.6;ctx.fillRect(clipL(X(sp)),y,Math.max(X(ce)-clipL(X(sp)),.5),G.thick);
-     ctx.globalAlpha=dim?.25:1;}
-    if(r.ls!=null){ctx.fillStyle="#333";ctx.fillRect(clipL(X(r.ls)),y+G.thick+.5,Math.max(X(r.le)-clipL(X(r.ls)),.5),G.thin);
-     hits.push({x:X(r.ls),y:y+G.thick,w:Math.max(X(r.le)-X(r.ls),2),h:G.thin+1,z:2,tip:"loader warps ("+
-      r.lroles.join(", ")+") of "+n.name+" CTA "+r.cta+": "+f2(r.ls)+" .. "+f2(r.le)+" µs"});}
-    if(n.flag){ctx.strokeStyle="#8e44ad";ctx.lineWidth=1.5;ctx.strokeRect(X(r.s),y-.5,Math.max(X(r.e)-X(r.s),1),G.thick+1);}
-    hits.push({x:X(r.s),y,w:Math.max(X(r.e)-X(r.s),2),h:G.thick,z:2,node:i,tip:n.name+" CTA "+r.cta+" (SM "+r.sm+")\n"+
-     "start "+f2(r.s)+", released "+f2(r.w)+", main "+f2(r.m)+", end "+f2(r.e)+" µs\nwait "+f2((r.w||r.s)-r.s)+
-     " µs, work "+f2(r.e-(r.w||r.s))+" µs"+(r.ce!=null?"\ncompute lane "+f2(r.cs)+" .. "+f2(r.ce)+" ("+
-     r.croles.join(", ")+")":"")});}
-   if(n.jobs.length>1&&(X(j.e)-X(j.s))>60){ctx.fillStyle="#222";ctx.font="8px sans-serif";
-    ctx.fillText(j.job+" [CTAs "+j.ctas+"] ("+j.n+")",clipL(X(j.s))+1,y+G.thick-1);ctx.font="10px sans-serif";}
+    if(j.w>j.s){ctx.fillStyle="#e6e6e6";ctx.fillRect(clipL(X(j.s)),y,Math.max(clipR(X(j.w))-clipL(X(j.s)),0),THICK);}
+    ctx.fillStyle=n.color;ctx.globalAlpha=(dim?.25:1)*.3;const xa=clipL(X(j.w));
+    ctx.fillRect(xa,y,Math.max(clipR(X(j.e))-xa,.5),THICK+THIN+1);ctx.globalAlpha=dim?.25:1;
+    hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:THICK+THIN,z:1,node:i,tip:n.name+" ("+n.kind+")\n"+
+     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+(j.note?" - "+j.note:"")+"\nfirst start "+f2(j.s)+", first released "+
+     f2(j.w)+", last end "+f2(j.e)+" µs\ngrid "+JSON.stringify(n.grid)+", "+n.n+" CTAs, source "+n.source+
+     (n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED: stamped duration moved over the threshold":"")});}
+   for(const rp of j.reps){rowpos[i+":"+rp.cta]=y;rowof[i+":"+rp.cta]=r;if(!vis(rp.s,rp.e))continue;
+    if(rp.w!=null&&rp.w>rp.s){ctx.fillStyle="#cdcdcd";ctx.fillRect(clipL(X(rp.s)),y,Math.max(clipR(X(rp.w))-clipL(X(rp.s)),0),THICK);}
+    const named=a=>a&&a.some(q=>!["waited","main","end"].includes(q[0]))?a:null;  // opaque lanes keep the kind color
+    const cph=named(rp.ph&&rp.ph.compute),lph=named(rp.ph&&rp.ph.loader);
+    if(cph&&cph.length){for(const [p,a,b] of cph){if(!vis(a,b)||p==="waited")continue;const xa=clipL(X(a)),xb=clipR(X(b));
+      if(xb<=xa)continue;const col=phCol(p);ctx.fillStyle=col;ctx.fillRect(xa,y,Math.max(xb-xa,.5),THICK);
+      ctx.font="8px sans-serif";const tx=fitText(p,xb-xa-3);if(tx){ctx.fillStyle=dark(col)?"#fff":"#111";
+       ctx.fillText(tx,xa+1.5,y+THICK-2);}ctx.font="10px sans-serif";
+      hits.push({x:xa,y,w:Math.max(xb-xa,1),h:THICK,z:2.5,node:i,tip:n.name+" CTA "+rp.cta+" compute warps ("+
+       rp.croles.join(", ")+")\nphase "+p+": "+f2(b-a)+" µs ["+f2(a)+", "+f2(b)+"] (median over the lane's warps; "+
+       "from the previous mark to its own)"});}}
+    else{const cs=rp.cs!=null?rp.cs:(rp.w!=null?rp.w:rp.s),ce=rp.ce!=null?rp.ce:rp.e;
+     const sp=(rp.m!=null&&rp.m>=cs&&rp.m<=ce)?rp.m:ce;ctx.fillStyle=n.color;
+     if(sp>cs)ctx.fillRect(clipL(X(cs)),y,Math.max(clipR(X(sp))-clipL(X(cs)),.5),THICK);
+     if(ce>sp){ctx.globalAlpha=(dim?.25:1)*.6;ctx.fillRect(clipL(X(sp)),y,Math.max(clipR(X(ce))-clipL(X(sp)),.5),THICK);
+      ctx.globalAlpha=dim?.25:1;}}
+    if(lph&&lph.length){for(const [p,a,b] of lph){if(!vis(a,b)||p==="waited")continue;const xa=clipL(X(a)),xb=clipR(X(b));
+      if(xb<=xa)continue;ctx.fillStyle=phCol(p);ctx.fillRect(xa,y+THICK+.5,Math.max(xb-xa,.5),THIN);}
+     hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+rp.lroles.join(", ")+
+      ") of "+n.name+" CTA "+rp.cta+"\n"+lph.map(([p,a,b])=>p+" "+f2(b-a)+" µs").join(", ")});}
+    else if(rp.ls!=null){ctx.fillStyle="#333";ctx.fillRect(clipL(X(rp.ls)),y+THICK+.5,Math.max(clipR(X(rp.le))-clipL(X(rp.ls)),.5),THIN);
+     hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+
+      rp.lroles.join(", ")+") of "+n.name+" CTA "+rp.cta+": "+f2(rp.ls)+" .. "+f2(rp.le)+" µs"});}
+    if(n.flag){ctx.strokeStyle="#8e44ad";ctx.lineWidth=1.5;ctx.strokeRect(X(rp.s),y-.5,Math.max(X(rp.e)-X(rp.s),1),THICK+1);}
+    hits.push({x:X(rp.s),y,w:Math.max(X(rp.e)-X(rp.s),2),h:THICK,z:2,node:i,tip:n.name+" CTA "+rp.cta+" (SM "+rp.sm+")\n"+
+     "start "+f2(rp.s)+", released "+f2(rp.w)+", main "+f2(rp.m)+", end "+f2(rp.e)+" µs\nwait "+f2((rp.w||rp.s)-rp.s)+
+     " µs, work "+f2(rp.e-(rp.w||rp.s))+" µs"+(rp.ce!=null?"\ncompute lane "+f2(rp.cs)+" .. "+f2(rp.ce)+" ("+
+     rp.croles.join(", ")+")":"")+(cph?"\nphases: "+cph.map(([p,a,b])=>p+" "+f2(b-a)).join(", ")+" µs":"")});}
   });
-  if(vis(n.s,n.e)&&(X(n.e)-X(n.s))>36){ctx.fillStyle=n.flag?"#8e44ad":"#333";let lab=n.name;
-   if(n.jobs.length==1)lab+=" [CTAs "+n.jobs[0].ctas+"] ("+n.jobs[0].n+")";ctx.fillText(lab,clipL(X(n.s)),y0+G.laneH+9);}
-  if(selNode===i){ctx.strokeStyle="#000";ctx.lineWidth=1;ctx.strokeRect(X(n.s),y0-1,Math.max(X(n.e)-X(n.s),2),G.laneH);}
-  ctx.globalAlpha=1;});
+  if(selNode===i){ctx.strokeStyle="#000";ctx.lineWidth=1;ctx.strokeRect(X(n.s),y0-1,Math.max(X(n.e)-X(n.s),2),n.jobs.length*JOBH);}
+  ctx.globalAlpha=1;}
  // critical path
- let prev=null;const rh=G.thick;
- D.path.forEach((s,k)=>{const y=rowpos[s.n+":"+s.c];if(y==null)return;const x0=X(s.s),x1=X(s.e),d=s.e-s.s;
+ let prev=null;const rh=THICK,plabels=[];
+ D.path.forEach((s,k)=>{const y=rowpos[s.n+":"+s.c];if(y==null){prev=null;return;}const x0=X(s.s),x1=X(s.e),d=s.e-s.s;
   const n=D.nodes[s.n]||{name:"?"};const inChain=chain?chain.segs.has(k):true;ctx.globalAlpha=inChain?1:.2;
   const yc=y+rh/2;
   if(vis(s.s-(s.wp||0),s.e)){
-   if(s.wp>0){ctx.fillStyle=P.producer;ctx.fillRect(X(s.s-s.wp),y-1,s.wp*pxu,rh+1.5);
-    hits.push({x:X(s.s-s.wp),y:y-1,w:s.wp*pxu,h:rh+2,z:3,seg:k,tip:"producer still working: "+n.name+" CTA "+s.c+
+   if(s.wp>0){const xa=clipL(X(s.s-s.wp)),xb=clipR(X(s.s));if(xb>xa){ctx.fillStyle=P.producer;ctx.fillRect(xa,y-1,xb-xa,rh+1.5);}
+    hits.push({x:xa,y:y-1,w:Math.max(xb-xa,1),h:rh+2,z:3,seg:k,tip:"producer still working: "+n.name+" CTA "+s.c+
      " resident, waited "+f2(s.wp)+" µs while "+(s.p>=0?D.nodes[s.p].name:"its producer")+" worked (overlapped)"});}
-   if(s.k==="work"){ctx.strokeStyle=RED;ctx.lineWidth=k===selSeg?2.5:1.3;if(n.opaque)ctx.setLineDash([3,1.5]);
-    ctx.strokeRect(x0,y-1,Math.max(x1-x0,.6),rh+1.5);ctx.setLineDash([]);}
-   else if(x1>x0){ctx.fillStyle=P[s.k]||"#ccc";ctx.fillRect(x0,y-1,x1-x0,rh+1.5);ctx.strokeStyle=RED;
-    ctx.lineWidth=k===selSeg?2:.6;ctx.strokeRect(x0,y-1,x1-x0,rh+1.5);}
-   if(x1-x0>=24){ctx.fillStyle=RED;ctx.font="9px sans-serif";ctx.textAlign="center";
-    ctx.fillText(d.toFixed(d<10?2:1),(x0+x1)/2,y-2.5);ctx.textAlign="left";ctx.font="10px sans-serif";}
+   const xa=clipL(x0),xb=clipR(x1);
+   if(s.k==="work"&&xb-xa<3){ctx.fillStyle=RED;ctx.fillRect(xa,y-1.5,Math.max(xb-xa,.6),2);}
+   else if(s.k==="work"){ctx.strokeStyle=RED;ctx.lineWidth=k===selSeg?2.5:1.4;if(n.opaque)ctx.setLineDash([3,1.5]);
+    ctx.strokeRect(xa,y-1,Math.max(xb-xa,.6),rh+1.5);ctx.setLineDash([]);}
+   else if(xb>xa){ctx.fillStyle=P[s.k]||"#ccc";ctx.fillRect(xa,y-1,xb-xa,rh+1.5);ctx.strokeStyle=RED;
+    ctx.lineWidth=k===selSeg?2:.7;ctx.strokeRect(xa,y-1,xb-xa,rh+1.5);}
+   if(xb-xa>=14)plabels.push({r:rowof[s.n+":"+s.c],xa,xb,d,k});
    const what={work:"work",handoff:"handoff (producer finished, consumer not yet released)",slot:"SM slot wait",
     launch:"launch"}[s.k];
-   hits.push({x:x0,y:y-1,w:Math.max(x1-x0,3),h:rh+2,z:4,seg:k,tip:"path segment "+k+": "+what+"\n"+n.name+" CTA "+
+   hits.push({x:xa,y:y-1,w:Math.max(xb-xa,3),h:rh+2,z:4,seg:k,tip:"path segment "+k+": "+what+"\n"+n.name+" CTA "+
     s.c+": "+f2(d)+" µs ["+f2(s.s)+", "+f2(s.e)+"]"+(s.p>=0?"\nproducer "+D.nodes[s.p].name+" CTA "+s.pc:"")+
     (s.wp?"\nalso waited "+f2(s.wp)+" µs while the producer worked":"")+(n.flag?"\nPERTURBED kernel: read with care":
     "")+"\nclick: highlight its producer chain"});}
-  if(prev){ctx.strokeStyle=RED;ctx.lineWidth=.8;ctx.beginPath();ctx.moveTo(prev[0],prev[1]);ctx.lineTo(x0,yc);ctx.stroke();}
+  if(prev&&pxu>=.8){ctx.strokeStyle=RED;ctx.lineWidth=.8;ctx.beginPath();ctx.moveTo(prev[0],prev[1]);ctx.lineTo(x0,yc);ctx.stroke();}
   prev=[x1,yc];ctx.globalAlpha=1;});
- // warp lanes of the path CTAs
- if(wrows){ctx.fillStyle="#333";ctx.fillText("warp lanes of the CTAs on the critical path (color = interval after each "+
-  "phase; names where they fit)",4,wy0-4);
-  for(const w of D.warps){const n=D.nodes[w.node];w.rows.forEach((r,i)=>{const y=wy0+i*wrow;const ts=r.slice(2);
+ // labels: path µs first (red, centered over the segment), then launch names in the space left; never overlapping
+ ctx.font="bold 9px sans-serif";ctx.textAlign="left";
+ plabels.sort((a,b)=>(b.xb-b.xa)-(a.xb-a.xa));
+ for(const L of plabels){if(L.r==null)continue;const t=L.d.toFixed(L.d<10?2:1),tw=ctx.measureText(t).width;
+  if(tw+2>L.xb-L.xa)continue;const x=(L.xa+L.xb)/2-tw/2;const o=occ[L.r];if(room(o,x-1,x+tw+1)<tw+2)continue;
+  ctx.globalAlpha=chain&&!chain.segs.has(L.k)?.25:1;ctx.fillStyle=RED;ctx.fillText(t,x,rowY[L.r]+NAMEH-3);o.push([x-2,x+tw+2]);}
+ ctx.globalAlpha=1;ctx.font="10px sans-serif";
+ for(const i of visN.slice().sort((a,b)=>(D.nodes[b].e-D.nodes[b].s)-(D.nodes[a].e-D.nodes[a].s))){const n=D.nodes[i],r=PK.rowOf[i];
+  const jd=n.jobs.length>1?", "+n.jobs.length+" jobs":"";const full=n.name+"  ["+n.n+" CTAs"+jd+"]";
+  const [xa,w0]=spot(occ[r],clipL(X(n.s))+1,clipR(X(n.e)),ctx.measureText(full).width+3);const w=w0-3;if(w<14)continue;
+  ctx.fillStyle=n.flag?"#8e44ad":(hiNodes&&!hiNodes.has(i)?"#bbb":"#222");
+  const t=ctx.measureText(full).width<=w?full:fitText(n.name,w);if(!t)continue;
+  ctx.fillText(t,xa,rowY[r]+NAMEH-3);occ[r].push([xa,xa+ctx.measureText(t).width+3]);
+  hits.push({x:xa,y:rowY[r],w:ctx.measureText(t).width,h:NAMEH-1,z:1,node:i,tip:n.name+" ("+n.kind+"), "+n.n+" CTAs\n"+
+   n.jobs.map(j=>"job "+j.job+": CTAs "+j.ctas+" ("+j.n+")").join("\n")});}
+ // counter strips of this GPU, right under the lanes
+ function strip(c,li,y,h,col,name,small){ctx.fillStyle="#f6f6f6";ctx.fillRect(LEFT,y,W-LEFT-10,h);
+  ctx.strokeStyle="#e0e0e0";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(LEFT,Math.round(y+h/2)+.5);ctx.lineTo(W-10,Math.round(y+h/2)+.5);ctx.stroke();
+  ctx.fillStyle=col;
+  for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;const a=clipL(X(s[0])),b=clipR(X(s[1]));
+   if(b<=a)continue;const hh=Math.max(0,Math.min(100,v))/100*h;ctx.fillRect(a,y+h-hh,Math.max(b-a,.5),hh);
+   hits.push({x:a,y,w:Math.max(b-a,1),h,z:1,tip:()=>name+" "+(+v).toFixed(1)+"% ["+f2(s[0]+D.shift)+", "+f2(s[1]+D.shift)+
+    "] µs\n"+c.labels.map((l,q)=>slab(l)+" "+(s[2+q]==null?"-":(+s[2+q]).toFixed(1))+"%").join(", ")});}
+  ctx.strokeStyle="#bbb";ctx.strokeRect(LEFT+.5,y+.5,W-LEFT-11,h-1);
+  ctx.fillStyle="#222";ctx.font=small?"9px sans-serif":"10px sans-serif";ctx.textBaseline="middle";
+  ctx.fillText(fitText(name,LEFT-26),4,y+h/2);ctx.fillStyle="#777";ctx.font="8px sans-serif";ctx.textAlign="right";
+  if(h>=20){ctx.fillText("100",LEFT-3,y+4);ctx.fillText("50",LEFT-3,y+h/2);}ctx.fillText("0",LEFT-3,y+h-3);
+  ctx.textAlign="left";ctx.textBaseline="alphabetic";ctx.font="10px sans-serif";}
+ if(cn){let yy=sy0;cn.labels.forEach((l,i)=>{const h=sh(l);strip(cn,i,yy,h,scol(l,i),slab(l)+" %");yy+=h+STRIPGAP;});}
+ // every GPU's strips: collapsed = one DRAM-read heat row per GPU; expanded = DRAM read, SM, tensor per GPU
+ if(ranks.length){ctx.fillStyle="#333";ctx.font="bold 10px sans-serif";
+  ctx.fillText((showGpus?"▾":"▸")+" every GPU on this axis ("+ranks.length+")"+(showGpus?"":": DRAM read, darker = higher"),4,gy0-4);
+  hits.push({x:0,y:gy0-14,w:LEFT+260,h:14,z:5,toggle:"gpus",tip:"click: "+(showGpus?"collapse":"expand")+" the per-GPU strips"});
+  ctx.font="10px sans-serif";let gy=gy0;
+  for(const r of ranks){const c=rc[r],me=r===D.rank;
+   if(!showGpus){const li=c.labels.indexOf("dram_read_pct");ctx.fillStyle="#f6f6f6";ctx.fillRect(LEFT,gy,W-LEFT-10,10);
+    if(li>=0)for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;
+     const a=clipL(X(s[0])),b=clipR(X(s[1]));if(b<=a)continue;ctx.fillStyle="rgba(47,109,181,"+(.05+.95*Math.max(0,Math.min(100,v))/100)+")";
+     ctx.fillRect(a,gy,Math.max(b-a,.5),10);hits.push({x:a,y:gy,w:Math.max(b-a,1),h:10,z:1,tip:"GPU "+r+" DRAM read "+(+v).toFixed(1)+
+      "% ["+f2(s[0]+D.shift)+", "+f2(s[1]+D.shift)+"] µs"});}
+    ctx.fillStyle=me?"#000":"#444";ctx.font=(me?"bold ":"")+"9px sans-serif";ctx.textBaseline="middle";
+    ctx.fillText("GPU "+r+(me?" (this map)":""),4,gy+5);ctx.textBaseline="alphabetic";ctx.font="10px sans-serif";gy+=11;}
+   else{GL.forEach((l,k)=>{const li=c.labels.indexOf(l);if(li>=0)strip(c,li,gy,14,scol(l,k),"GPU "+r+" "+slab(l),true);gy+=17;});gy+=8;}}}
+ // warp rows of the path CTAs
+ if(wrows){ctx.fillStyle="#333";ctx.font="bold 10px sans-serif";ctx.fillText("warp rows of the CTAs on the critical path "+
+  "(one row per warp; color = phase, from the previous mark to its own; names where they fit)",4,wy0-6);ctx.font="10px sans-serif";
+  for(const w of D.warps){const n=D.nodes[w.node];w.rows.forEach((r,i)=>{const y=wy0+i*WROW;const ts=r.slice(2);
    const pass=ts.map((t,k)=>[k,t]).filter(a=>a[1]!=null).sort((a,b)=>a[1]-b[1]);
    for(let q=0;q+1<pass.length;q++){const [k,t]=pass[q],[k2,t2]=pass[q+1];if(t2<=t||!vis(t,t2))continue;
-    ctx.fillStyle=PHC[k%PHC.length];ctx.fillRect(clipL(X(t)),y,Math.max(X(t2)-clipL(X(t)),.4),wrow-.8);
-    const nm=w.phases[k2]||String(k2);if(i===0&&X(t2)-X(t)>nm.length*5+4){ctx.fillStyle="#111";ctx.font="7px sans-serif";
-     ctx.textAlign="right";ctx.fillText(nm,X(t2)-1,y+wrow-1);ctx.textAlign="left";ctx.font="10px sans-serif";}}
+    const nm=w.phases[k2]||String(k2),xa=clipL(X(t)),xb=clipR(X(t2));ctx.fillStyle=phCol(nm);
+    ctx.fillRect(xa,y,Math.max(xb-xa,.4),WROW-.8);
+    if(i===0){ctx.font="7px sans-serif";const tx=fitText(nm,xb-xa-2);if(tx){ctx.fillStyle=dark(phCol(nm))?"#fff":"#111";
+     ctx.fillText(tx,xa+1,y+WROW-1);}ctx.font="10px sans-serif";}}
    if(pass.length&&vis(pass[0][1],pass[pass.length-1][1]))hits.push({x:X(pass[0][1]),y,w:Math.max(X(pass[pass.length-1][1])-
-    X(pass[0][1]),2),h:wrow,z:2,tip:n.name+" CTA "+w.cta+" warp "+r[0]+" ("+r[1]+")\n"+pass.map(([k,t])=>
+    X(pass[0][1]),2),h:WROW,z:2,tip:n.name+" CTA "+w.cta+" warp "+r[0]+" ("+r[1]+")\n"+pass.map(([k,t])=>
     (w.phases[k]||k)+" "+f2(t)).join(", ")});});}}
- // counter strips
- function strip(c,li,y,h,col,name){ctx.fillStyle="#fafafa";ctx.fillRect(LEFT,y,W-LEFT-10,h);
-  for(const s of c.samples){const a=Math.max(s[0],t0),b=Math.min(s[1],t1),v=s[2+li];if(b<=a||v==null)continue;
-   const hh=Math.max(0,Math.min(100,v))/100*h;ctx.fillStyle=col;ctx.globalAlpha=.75;
-   ctx.fillRect(X(a),y+h-hh,Math.max(X(b)-X(a),.5),hh);ctx.globalAlpha=1;
-   hits.push({x:X(a),y,w:Math.max(X(b)-X(a),1),h,z:1,tip:name+" "+(+v).toFixed(1)+"% ["+f2(s[0]+D.shift)+", "+
-    f2(s[1]+D.shift)+"] µs"});}
-  ctx.fillStyle="#222";ctx.font="9px sans-serif";ctx.fillText(name,4,y+Math.min(10,h-1));ctx.font="10px sans-serif";}
- if(cn){cn.labels.forEach((l,i)=>{strip(cn,i,sy,stripH,STRIPC[i%STRIPC.length],l+" %");sy+=stripH+4;});}
- if(rc){sy+=12;ctx.fillStyle="#333";ctx.fillText("counter strips of every GPU on this axis",4,sy-3);
-  for(const r of Object.keys(rc).sort((a,b)=>a-b)){const c=rc[r];["dram_read_pct","tensor_pct","sm_active_pct"].
-   forEach((l,k)=>{const li=c.labels.indexOf(l);if(li<0)return;strip(c,li,sy,10,STRIPC[k],"rank "+r+" "+l);sy+=11;});sy+=3;}}
  $("win").textContent=" view "+f2(t0+D.shift)+" .. "+f2(t1+D.shift)+" µs ("+f2(t1-t0)+" µs)";
 }
 // ---------------------------------------------------------------- interaction
@@ -378,13 +495,14 @@ function setChainFromNode(i){const nodes=new Set([i]);const st=[i];while(st.leng
  $("clr").onclick=e=>{e.preventDefault();chain=null;selSeg=-1;selNode=-1;$("sel").textContent="";draw();};}
 cv.addEventListener("mousemove",e=>{const r=cv.getBoundingClientRect(),h=hitAt(e.clientX-r.left,e.clientY-r.top);
  const tp=$("tip");if(drag){tp.style.display="none";return;}
- if(h){tp.textContent=h.tip;tp.style.display="block";tp.style.left=Math.min(e.clientX+12,window.innerWidth-530)+"px";
+ if(h){tp.textContent=typeof h.tip==="function"?h.tip():h.tip;tp.style.display="block";tp.style.left=Math.min(e.clientX+12,window.innerWidth-530)+"px";
   tp.style.top=(e.clientY+12)+"px";}else tp.style.display="none";});
 cv.addEventListener("mouseleave",()=>{$("tip").style.display="none";});
 let drag=null,moved=false;
 cv.addEventListener("mousedown",e=>{drag={x:e.clientX,a:t0,b:t1};moved=false;});
 window.addEventListener("mouseup",e=>{if(drag&&!moved){const r=cv.getBoundingClientRect();const h=hitAt(e.clientX-r.left,
- e.clientY-r.top);if(h&&h.seg!=null){selSeg=h.seg;selNode=-1;setChainFromSeg(h.seg);draw();}
+ e.clientY-r.top);if(h&&h.toggle==="gpus"){showGpus=!showGpus;$("c-gpus").checked=showGpus;draw();}
+ else if(h&&h.seg!=null){selSeg=h.seg;selNode=-1;setChainFromSeg(h.seg);draw();}
  else if(h&&h.node!=null){selNode=h.node;selSeg=-1;setChainFromNode(h.node);draw();}}drag=null;});
 window.addEventListener("mousemove",e=>{if(!drag)return;const W=cv.clientWidth,pxu=(W-LEFT-10)/(drag.b-drag.a);
  const dt=(e.clientX-drag.x)/pxu;if(Math.abs(e.clientX-drag.x)>2)moved=true;if(moved){t0=drag.a-dt;t1=drag.b-dt;draw();}});
@@ -397,6 +515,7 @@ $("b-in").onclick=()=>zoomAt((t0+t1)/2,.5);$("b-out").onclick=()=>zoomAt((t0+t1)
 $("q").addEventListener("change",e=>{const q=e.target.value.trim();if(!q)return;const i=D.nodes.findIndex(n=>
  n.name===q||n.kind===q||n.name.includes(q));if(i<0){$("sel").textContent="no launch matches "+q;return;}
  const n=D.nodes[i],pad=Math.max((n.e-n.s)*.15,.5);t0=n.s-pad;t1=n.e+pad;selNode=i;setChainFromNode(i);draw();});
+$("c-gpus").onchange=e=>{showGpus=e.target.checked;draw();};$("c-warps").onchange=e=>{showWarps=e.target.checked;draw();};
 $("tracks").value=String(TRACKS);$("tracks").onchange=e=>{TRACKS=+e.target.value;draw();};
 $("b-png").onclick=()=>{const a=document.createElement("a");a.download=(D.title||"ctamap").replace(/[^A-Za-z0-9._-]+/g,
  "_")+".png";a.href=cv.toDataURL("image/png");a.click();};

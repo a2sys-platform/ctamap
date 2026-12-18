@@ -58,3 +58,33 @@ def test_viewer_escapes_every_field_and_draws_all_path_ctas():
     vm = view.view_model(m)
     pcs = [c for j in vm["nodes"][4]["jobs"] for c in j["path_ctas"]]
     assert sorted(pcs) == list(range(8))
+
+
+def test_viewer_rows_strips_and_phases():
+    import os
+
+    from ctamap import mapjson
+
+    m = mapjson.load(os.path.join(os.path.dirname(__file__), "data", "dsv_slice_w13.json.gz"))
+    vm = view.view_model(m)
+    w13 = next(n for n in vm["nodes"] if n["name"] == "layers.12.ffn.moe.w13")
+    # 3 CTAs with warp records (one role set) + 1401 without: one row, as Figure 13 draws it
+    assert len(w13["jobs"]) == 1 and w13["jobs"][0]["n"] == 1404 and "warp records" in w13["jobs"][0]["note"]
+    assert sorted(w13["jobs"][0]["path_ctas"]) == [449, 616, 1093]
+    rep = w13["jobs"][0]["reps"][0]
+    assert [p[0] for p in rep["ph"]["compute"]][:3] == ["waited", "plan", "mma"]
+    assert vm["counters"]["labels"][0] == "dram_read_pct" and len(vm["rank_counters"]) == 8
+    c0, c1 = m["counters"], vm["counters"]
+    k = c0["labels"].index("sm_active_pct")
+    assert [r[2 + k] for r in c0["samples"]] == [r[2 + c1["labels"].index("sm_active_pct")] for r in c1["samples"]]
+    h = view.render_html(m)
+    assert 'id="c-gpus"' in h and "function spot(" in h and "critical path" in h
+    for bad in ("http://", "https://", "<script src", "<link"):
+        assert bad not in h
+    # a node with two recorded role sets keeps both rows
+    n = {"name": "x", "kind": "k", "phases": ["start", "waited", "main", "end"], "roles": ["a", "b"],
+         "ctas": [[0, 0, 0.0, 1.0, None, 2.0], [1, 1, 0.0, 1.0, None, 2.0], [2, 2, 0.0, 1.0, None, 2.0]],
+         "warps": {"0": [[0, "a", 0.0, 1.0, None, 2.0]], "1": [[0, "b", 0.0, 1.0, None, 2.0]]}}
+    from ctamap import info
+
+    assert len(view._merge_unrecorded(n, info.cta_jobs(n))) == 3
