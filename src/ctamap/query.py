@@ -30,7 +30,8 @@ import numpy as np
 from . import info as MI
 from . import overlay as OV
 
-LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|mtp|blk|block)?(\d+)$")
+LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|blk|block)?(\d+)$")  # main model layers: l10, layers.10, 10
+MTP_TOKEN = re.compile(r"^mtp(\d+)$")  # draft (MTP) stages: mtp0, mtp.0 -> "mtp0", never a main layer index
 SEG_KINDS = ("work", "handoff", "slot", "launch")
 COUNTER_TEXT = ("dram_read_pct", "sm_active_pct", "tensor_pct")
 SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
@@ -40,22 +41,44 @@ SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
 
 
 def _layer_token(name: str):
+    """(tokens, index of the token holding the number, its regex match, value): value = int for a main layer,
+    ``"mtp<k>"`` for a draft (MTP) stage (``mtp0`` or ``mtp.0``); (toks, None, None, None) without one."""
     toks = str(name).split(".")
     for i, t in enumerate(toks):
+        mm = MTP_TOKEN.match(t)
+        if mm:
+            return toks, i, mm, f"mtp{int(mm.group(1))}"
+        if t == "mtp" and i + 1 < len(toks):
+            mm = re.match(r"^(\d+)$", toks[i + 1])
+            if mm:
+                return toks, i + 1, mm, f"mtp{int(mm.group(1))}"
         mm = LAYER_TOKEN.match(t)
         if mm:
-            return toks, i, mm
-    return toks, None, None
+            return toks, i, mm, int(mm.group(1))
+    return toks, None, None, None
 
 
-def layer_of(name: str) -> Optional[int]:
-    _, i, mm = _layer_token(name)
-    return int(mm.group(1)) if mm else None
+def layer_of(name: str):
+    """The node's layer: an int for a main model layer (``l10.wo_a``, ``layers.10.ffn.moe.w13``), ``"mtp<k>"`` for a
+    draft stage (``mtp0.wo_a``, ``mtp.0.ffn.moe.gate``, ``mhc.mtp0.attn``), None without one."""
+    return _layer_token(name)[3]
+
+
+def layer_key(name: str):
+    """``layer_of`` with ``"-"`` for None (a grouping key)."""
+    v = layer_of(name)
+    return "-" if v is None else v
+
+
+def sort_key(k):
+    """A total order over mixed group keys: ints first (numeric), then strings."""
+    return (0, k, "") if isinstance(k, int) else (1, 0, str(k))
 
 
 def op_of(name: str) -> str:
-    """The node name with its layer index replaced by ``*`` (``l10.wo_a`` -> ``l*.wo_a``)."""
-    toks, i, mm = _layer_token(name)
+    """The node name with its layer index replaced by ``*`` (``l10.wo_a`` -> ``l*.wo_a``, ``mtp.0.x`` ->
+    ``mtp.*.x``)."""
+    toks, i, mm, _ = _layer_token(name)
     if mm is None:
         return name
     toks = list(toks)
@@ -64,14 +87,26 @@ def op_of(name: str) -> str:
 
 
 def parse_layers(spec: Optional[str]) -> Optional[set]:
-    """``"10"``, ``"5-8"``, ``"0,2,20-22"`` -> a set of ints; None -> no filter."""
+    """``"10"``, ``"5-8"``, ``"0,2,20-22"`` (main layers), ``"mtp0"``, ``"mtp0-2"``, ``"mtp"`` (every draft stage)
+    -> a set of ints / ``"mtp<k>"`` / ``"mtp"``; None -> no filter."""
     if spec is None or spec == "":
         return None
-    out = set()
+    out: set = set()
     for part in str(spec).split(","):
-        a, _, b = part.strip().partition("-")
-        out |= set(range(int(a), int(b) + 1)) if b else {int(a)}
+        part = part.strip()
+        if part == "mtp":
+            out.add("mtp")
+            continue
+        pre = "mtp" if part.startswith("mtp") else ""
+        a, _, b = part[len(pre):].partition("-")
+        rng = range(int(a), int(b) + 1) if b else [int(a)]
+        out |= {f"mtp{x}" for x in rng} if pre else set(rng)
     return out
+
+
+def layer_matches(layers: set, name: str) -> bool:
+    v = layer_of(name)
+    return v in layers or (isinstance(v, str) and "mtp" in layers)
 
 
 def parse_window(spec) -> Optional[tuple]:
@@ -97,14 +132,17 @@ class Filter:
             return False
         if self.name and not self.name.search(n["name"]):
             return False
-        if self.layers is not None and layer_of(n["name"]) not in self.layers:
+        if self.layers is not None and not layer_matches(self.layers, n["name"]):
             return False
         return True
 
     def to_json(self) -> dict:
         return {"kernel": self.kernel.pattern if self.kernel else None, "name": self.name.pattern if self.name else None,
-                "layers": sorted(self.layers) if self.layers is not None else None,
+                "layers": sorted(self.layers, key=sort_key) if self.layers is not None else None,
                 "window": list(self.window) if self.window else None, "on_path": self.on_path}
+
+    def node_filters(self) -> bool:
+        return bool(self.kernel or self.name or self.layers is not None)
 
     def text(self) -> str:
         j = self.to_json()
@@ -260,14 +298,19 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
                      "on_path_us": _r(sum(r["on_path_us"] for r in rows)),
                      "on_path_pct": _r(100 * sum(r["on_path_us"] for r in rows) / span, 2) if span else None}
     if by:
+        gkeys = {"us": "us_sum", "path": "on_path_us", "launches": "launches", "name": "key"}
+        if sort and sort not in gkeys:
+            raise ValueError(f"--sort {sort} with --by: one of {', '.join(gkeys)}")
         groups = _group_launches(rows, by, ov, nodes)
-        key = {"us": "us_sum", "path": "on_path_us", "launches": "launches", "name": "key"}.get(sort or "us", "us_sum")
-        groups.sort(key=lambda g: (g[key] if key == "key" else -(g[key] or 0)))
+        key = gkeys[sort or "us"]
+        groups.sort(key=lambda g: sort_key(g["key"]) if key == "key" else (-(g[key] or 0), sort_key(g["key"])))
         out["groups"] = groups[:top] if top else groups
         out["n_groups"] = len(groups)
         out["rows"] = []
     else:
-        if sort and sort not in ("i", "launches"):
+        if sort == "launches":
+            raise ValueError("--sort launches needs --by (rows are single launches)")
+        if sort and sort != "i":
             key = {"us": "us", "path": "on_path_us", "start": "start", "name": "name", "after_prev": "after_prev_us",
                    "spread": "spread", "released": "released_us", "tail": "tail_us"}[sort]
             if key == "spread":
@@ -302,7 +345,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
         raise ValueError(f"--by {by}: kind, op, layer or name")
     g: dict = {}
     for r in rows:
-        g.setdefault(r[by] if by != "layer" else (r["layer"] if r["layer"] is not None else "-"), []).append(r)
+        g.setdefault(r[by] if by != "layer" else layer_key(r["name"]), []).append(r)
     out = []
     for k, rs in g.items():
         us = [r["us"] for r in rs]
@@ -416,6 +459,9 @@ def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, arou
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     P = m.get("path", [])
     lo, hi = 0, len(P)
+    if around and flt.node_filters():
+        raise ValueError("--around lists the path around one node: drop --kernel / --name / --layer (--seg and "
+                         "--window still apply)")
     if around:
         nm, _, k = around.partition(":")
         k = int(k) if k else 4
@@ -453,17 +499,22 @@ def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, arou
                       "pct_of_span": _r(100 * sum(r["us"] for r in rows) / span, 2) if span else None,
                       "producer_working_us": _r(sum(r["producer_working_us"] for r in rows)), "segments": len(rows)}}
     if by:
+        gkeys = {"us": "on_span_us", "n": "segments", "name": "key", "work": "work", "handoff": "handoff",
+                 "prodw": "producer_working"}
+        if sort and sort not in gkeys:
+            raise ValueError(f"--sort {sort} with --by: one of {', '.join(gkeys)}")
         gs = group_path(rows, by)
-        key = {"us": "on_span_us", "n": "segments", "name": "key", "work": "work", "handoff": "handoff",
-               "prodw": "producer_working"}.get(sort or "us", "on_span_us")
-        gs.sort(key=lambda g: g["key"] if key == "key" else -(g[key] or 0))
+        key = gkeys[sort or "us"]
+        gs.sort(key=lambda g: sort_key(g["key"]) if key == "key" else (-(g[key] or 0), sort_key(g["key"])))
         for g in gs:
             g["pct_of_span"] = _r(100 * g["on_span_us"] / span, 2) if span else None
         out["n_groups"] = len(gs)
         out["groups"] = gs[:top] if top else gs
         out["rows"] = []
     else:
-        if sort and sort != "i":
+        if sort and sort not in ("i", "us", "prodw"):
+            raise ValueError(f"--sort {sort} without --by: i (path order), us or prodw")
+        if sort in ("us", "prodw"):
             rows = sorted(rows, key=lambda r: -r["us"] if sort == "us" else -r["producer_working_us"])
         out["n_rows"] = len(rows)
         out["rows"] = rows[:top] if top else rows
@@ -478,7 +529,7 @@ def _pair_key(r: Mapping) -> str:
 
 def group_path(rows: Sequence[Mapping], by: str) -> list:
     keyf = {"kind": lambda r: r["node_kind"], "op": lambda r: op_of(r["node"]), "node": lambda r: r["node"],
-            "layer": lambda r: "-" if layer_of(r["node"]) is None else layer_of(r["node"]), "pair": _pair_key,
+            "layer": lambda r: layer_key(r["node"]), "pair": _pair_key,
             "segment": lambda r: r["kind"]}.get(by)
     if keyf is None:
         raise ValueError(f"--by {by}: kind, op, node, layer, pair or segment")
@@ -543,7 +594,9 @@ def render_path(d: Mapping) -> str:
 
 
 def _coords(cta: int, grid) -> tuple:
-    g = list(grid or [1, 1, 1]) + [1, 1, 1]
+    if not grid:
+        return None, None, None
+    g = list(grid) + [1, 1, 1]
     gx, gy = max(1, int(g[0])), max(1, int(g[1]))
     return cta % gx, (cta // gx) % gy, cta // (gx * gy)
 
@@ -575,6 +628,9 @@ def resolve_launch(m: Mapping, spec: str) -> list:
 
 def ctas_query(m: Mapping, flt: Filter, launch: Optional[str] = None, group_by: str = "job", late: int = 10,
                late_by: str = "end", top: int = 60) -> dict:
+    if launch and flt.node_filters():
+        raise ValueError("--launch selects one launch: drop --kernel / --name / --layer, or drop --launch to pool "
+                         "every matching launch")
     nodes = resolve_launch(m, launch) if launch else [n for n in m.get("nodes", []) if flt.node(n)]
     pbn = path_by_node(m)
     if flt.on_path:
@@ -609,7 +665,7 @@ def ctas_query(m: Mapping, flt: Filter, launch: Optional[str] = None, group_by: 
         groups.setdefault(gk(r), []).append(r)
     metrics = ("start", "wait", "work", "end")
     grows = []
-    for k, rs in sorted(groups.items(), key=lambda kv: (str(type(kv[0])), kv[0])):
+    for k, rs in sorted(groups.items(), key=lambda kv: sort_key(kv[0])):
         d = {"group": k, "ctas": len(rs), "sms": len({r["sm"] for r in rs})}
         for mt in metrics:
             v = [r[mt] for r in rs]
@@ -651,7 +707,7 @@ def _group_key(g: str):
     if g in ("job", "sm", "x", "y", "z", "node"):
         return lambda r: r[g] if r[g] is not None else "-"
     if g in ("gx", "gy", "gz"):
-        return lambda r: r[g[1]]
+        return lambda r: "-" if r[g[1]] is None else r[g[1]]
     if g.startswith("mod:"):
         k = int(g[4:])
         return lambda r: r["cta"] % k
@@ -695,7 +751,8 @@ def render_ctas(d: Mapping) -> str:
                  f"{'+start':>7} {'+wait':>7} {'+work':>7}  why")
         for r in d["late"]:
             L.append(f"  {_cut(r['node'], N):<{N}} {r['cta']:>5}{'P' if r['on_path'] else ' '} "
-                     f"{str(r['x']) + ',' + str(r['y']) + ',' + str(r['z']):>11} {r['sm']:>4} {r['start']:>7.2f} "
+                     f"{(f'{r[chr(120)]},{r[chr(121)]},{r[chr(122)]}' if r['x'] is not None else '-'):>11} "
+                     f"{r['sm']:>4} {r['start']:>7.2f} "
                      f"{r['wait']:>7.2f} {r['work']:>7.2f} {r['end']:>7.2f} {r['start_excess_us']:>+7.2f} "
                      f"{r['wait_excess_us']:>+7.2f} {r['work_excess_us']:>+7.2f}  {r['reason']}")
     return "\n".join(L)
@@ -706,12 +763,15 @@ def render_ctas(d: Mapping) -> str:
 
 def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str] = None,
                 counters: bool = False) -> dict:
+    if launch and flt.node_filters():
+        raise ValueError("--launch selects one launch: drop --kernel / --name / --layer, or drop --launch to pool "
+                         "every matching launch")
     nodes = resolve_launch(m, launch) if launch else [n for n in m.get("nodes", []) if flt.node(n)]
     pbn = path_by_node(m)
     if flt.window:
         nodes = [n for n in nodes if (sp := node_span(n)) and _overlaps(sp[0], sp[3], flt.window)]
     keyf = {"kind": lambda n: n.get("kind", n["name"]), "op": lambda n: op_of(n["name"]), "node": lambda n: n["name"],
-            "layer": lambda n: str(layer_of(n["name"]))}.get(by)
+            "layer": lambda n: layer_key(n["name"])}.get(by)
     if keyf is None:
         raise ValueError(f"--by {by}: kind, op, node or layer")
     acc: dict = {}
@@ -748,7 +808,6 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                 d.setdefault("count", []).append(cnt)
                 d["ctas"].add((n["name"], cta))
                 d["nodes"].add(n["name"])
-            src["warps"] += 1
         if not used and n.get("warp_summary") and not warps:
             used = True
             src["warp_summary"] += 1
@@ -760,6 +819,8 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                     d["us"].append(tb - ta)
                     d["at"].append(tb)
                     d["nodes"].add(n["name"])
+        if used and warps:
+            src["warps"] += 1
         n_launch += used
     ov = OV.Overlay(m) if counters else None
     clabs = _counter_labels(ov)
@@ -777,7 +838,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
     order = defaultdict(float)
     for r in rows:
         order[r["group"]] += (r["us_med"] or 0) * (0 if "(acc)" in r["phase"] or r["phase"] == "waited" else 1)
-    rows.sort(key=lambda r: (-order[r["group"]], r["group"], r["lane"] != "compute", r["role"],
+    rows.sort(key=lambda r: (-order[r["group"]], sort_key(r["group"]), r["lane"] != "compute", r["role"],
                              "(acc)" in r["phase"], r["at_med"] if r["at_med"] is not None else 1e18))
     return {"schema": "ctamap.phases/1", "map": map_head(m), "filter": flt.to_json(), "launch": launch, "by": by,
             "units": "us", "note": caveat(m), "launches": n_launch, "ctas_with_warps": n_ctas, "ctas_all": n_all,

@@ -1,10 +1,23 @@
 # Changelog
 
 All notable changes are listed here. Versions follow semantic versioning; schemas are versioned separately
-(`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`).
+(`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
+`ctamap.phases/1`).
 
 ## Unreleased
 
+- Question commands for agents (docs/agent-guide.md "Question -> command"): `launches`, `path`, `ctas`, `phases`
+  (schemas `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`, `ctamap.phases/1`), `summary --kernel RE`,
+  `diff --by kind|op|node|layer|pair` and `diff --kernel RE`. Layers come from node names; draft (MTP) stages
+  (`mtp0.`, `mtp.0.`, `mhc.mtp0.`) are their own layers `mtp0`, `mtp1`... (`--layer mtp0`, `--layer mtp`), never main
+  layer indices.
+- `export --perfetto` rebuilt as the human viewer: one process per GPU (counter tracks for every GPU of
+  `rank_counters`, DRAM read first, "% of peak"), the critical path track first, one track per kernel on the path,
+  CTA job and lane (compute / loader) with the path CTA's phases inside each launch, path flow arrows, other launches
+  packed, `--launch` / `--window` for one interval, every file checked by `perfetto.check`. Behaviour changes:
+  **trace times are now on the map's axis** (the µs the text commands print; before, `axis.shift_us` was added; it is
+  now `metadata.axis_shift_us`), and **per-warp tracks are opt-in** (`--warps`; before, always written). stdout: the
+  output path on the first line as before, then one line of counts.
 - `summary` carries the counter overlay (`overlay` key, text tables): counters (mean/min, range over every GPU) during
   each top segment, each kernel kind's work on the path and each phase of the CTAs on the path; HBM-idle time (DRAM read
   below `--hbm-low` while nothing computes or the path waits) with its largest intervals.

@@ -108,16 +108,20 @@ def compare_groups(prev: Mapping, cur: Mapping, by: str, kernel: Optional[str] =
     """The path of both maps aggregated per ``by`` (``query.group_path``: kind, op = node name with the layer index
     -> ``*``, node, layer, pair) and joined: per group prev / cur on-span µs (work + handoff + slot + launch), the
     work and the producer-working µs, launches on the path, delta."""
-    from .query import Filter, group_path, path_rows
+    import re
 
-    flt = Filter(kernel=kernel) if kernel and by == "kind" else Filter()
-    rx = __import__("re").compile(kernel) if kernel else None
-    ga = {g["key"]: g for g in group_path(path_rows(prev, flt), by)}
-    gb = {g["key"]: g for g in group_path(path_rows(cur, flt), by)}
+    from .query import Filter, group_path, path_rows, sort_key
+
+    rx = re.compile(kernel) if kernel else None
+
+    def rows_of(m: Mapping) -> list:  # the segments of the nodes whose name or kernel kind matches
+        rs = path_rows(m, Filter())
+        return rs if rx is None else [r for r in rs if rx.search(r["node"]) or rx.search(str(r["node_kind"]))]
+
+    ga = {g["key"]: g for g in group_path(rows_of(prev), by)}
+    gb = {g["key"]: g for g in group_path(rows_of(cur), by)}
     rows = []
     for k in set(ga) | set(gb):
-        if rx and by != "kind" and not rx.search(str(k)):
-            continue
         x, y = ga.get(k) or {}, gb.get(k) or {}
         rows.append({"key": k, "prev_us": x.get("on_span_us"), "cur_us": y.get("on_span_us"),
                      "delta_us": round((y.get("on_span_us") or 0.0) - (x.get("on_span_us") or 0.0), 3),
@@ -125,7 +129,7 @@ def compare_groups(prev: Mapping, cur: Mapping, by: str, kernel: Optional[str] =
                      "prev_producer_working": x.get("producer_working"),
                      "cur_producer_working": y.get("producer_working"),
                      "prev_launches": x.get("launches", 0), "cur_launches": y.get("launches", 0)})
-    rows.sort(key=lambda r: -abs(r["delta_us"]))
+    rows.sort(key=lambda r: (-abs(r["delta_us"]), sort_key(r["key"])))
     return {"by": by, "kernel": kernel, "n": len(rows), "rows": rows[:top] if top else rows}
 
 

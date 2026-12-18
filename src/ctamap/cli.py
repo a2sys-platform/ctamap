@@ -198,7 +198,8 @@ def cmd_export(a) -> int:
 
         c = save(m, a.perfetto, warps=a.warps, window=_window(m, a.launch, a.window))
         ct = c["counter_tracks"]
-        print(f"{a.perfetto}: {c['processes']} GPU processes, {c['threads']} tracks, {c['slices']} slices, "
+        print(a.perfetto)  # first line: the bare path, as before
+        print(f"perfetto: {c['processes']} GPU processes, {c['threads']} tracks, {c['slices']} slices, "
               f"{c['flows']} path arrows, counter tracks on {len(ct)} GPUs ({len(next(iter(ct.values()), []))} each); "
               f"open in ui.perfetto.dev")
     if a.png:

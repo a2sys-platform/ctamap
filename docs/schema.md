@@ -106,8 +106,8 @@ overlay tables, and adds `filter` (`kernel`, `segments`, `kinds`, `work_us`, `on
 
 Common fields: `schema`, `map` (`key`, `version`, `rank`, `span_us`, `nodes`, `path_segments`), `filter` (`kernel`,
 `name`, `layers`, `window`, `on_path`), `units` (`"us"`), `note` (stamped vs unstamped). Times are µs on the map's
-axis unless said otherwise. `op` = node name with the layer index replaced by `*`; `layer` = that index (null when the
-name has none).
+axis unless said otherwise. `op` = node name with the layer index replaced by `*`; `layer` = that index: an int for a
+main model layer, `"mtp<k>"` for a draft (MTP) stage, null when the name has none (`--by layer` groups: `"-"`).
 
 `ctamap.launches/1`: `during` (`name`, `start`, `end` or null), `counters` (overlay meta or null), `by`, `n_rows`,
 `totals` (`launches`, `us_sum`, `on_path_us`, `on_path_pct`), `rows` (without `--by`; issue order unless `--sort`):

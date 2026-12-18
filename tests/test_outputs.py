@@ -134,3 +134,23 @@ def test_perfetto_check_rejects_partial_overlap():
     t["traceEvents"].append({**lane, "name": "bad", "ts": lane["ts"] + lane["dur"] / 2, "dur": 1e4})
     with pytest.raises(ValueError, match="without nesting"):
         perfetto.check(t)
+
+
+def test_perfetto_window_keeps_path_launch_off_its_segment(tmp_path, capsys):
+    """Review: a path launch whose CTAs overlap the window but whose work segment does not stays on its kernel track,
+    never under "other launches"; the CLI prints the bare output path first."""
+    from ctamap.cli import main
+
+    m = small_map()  # l0.gemm: CTAs [0, 310], work segment [10, 310]
+    t = perfetto.to_trace(m, window=(1.0, 5.0))  # before its work segment starts (10)
+    perfetto.check(t)
+    th = {(e["pid"], e["tid"]): e["args"]["name"] for e in t["traceEvents"] if e.get("name") == "thread_name"}
+    on = {th[(e["pid"], e["tid"])] for e in t["traceEvents"] if e["ph"] == "X" and e["name"] == "l0.gemm"}
+    assert on and not any(x.startswith("other launches") for x in on)
+    p = tmp_path / "m.json"
+    from ctamap import mapjson
+
+    mapjson.save(m, str(p))
+    out = str(tmp_path / "t.json")
+    assert main(["export", str(p), "--perfetto", out, "--window", "0:100"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == out

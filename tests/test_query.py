@@ -18,11 +18,52 @@ L10 = os.path.join(HERE, "data", "dsv_spec_layer10.json.gz")
 
 def test_layer_and_op_from_names():
     for name, layer, op in (("l10.wo_a", 10, "l*.wo_a"), ("layers.10.ffn.moe.w13", 10, "layers.*.ffn.moe.w13"),
-                            ("mtp.0.ffn.moe.gate", 0, "mtp.*.ffn.moe.gate"), ("mhc.mtp2.attn", 2, "mhc.mtp*.attn"),
+                            ("mtp.0.ffn.moe.gate", "mtp0", "mtp.*.ffn.moe.gate"),
+                            ("mhc.mtp2.attn", "mtp2", "mhc.mtp*.attn"), ("mtp1.wo_a", "mtp1", "mtp*.wo_a"),
                             ("mhc.l7.ffn", 7, "mhc.l*.ffn"), ("dspark.rows", None, "dspark.rows"),
                             ("x0.l", None, "x0.l")):
         assert Q.layer_of(name) == layer and Q.op_of(name) == op
     assert Q.parse_layers("0,2,5-7") == {0, 2, 5, 6, 7} and Q.parse_layers(None) is None
+    assert Q.parse_layers("0,mtp0-1") == {0, "mtp0", "mtp1"} and Q.parse_layers("mtp") == {"mtp"}
+
+
+def test_mtp_stages_are_not_main_layers():
+    """Review HIGH 1: draft (MTP) nodes are their own layer groups; --layer 0 selects only main layer 0."""
+    m = small_map()
+    m["nodes"] += [{"name": "mtp0.gemm", "kind": "big_gemm", "grid": [1, 1, 1], "ctas": [[0, 7, 1000.0, 1001.0, None,
+                                                                                             1010.0]]},
+                   {"name": "mtp.1.ffn.moe.w13", "kind": "w13", "grid": [1, 1, 1],
+                    "ctas": [[0, 8, 1010.0, 1011.0, None, 1020.0]]}]
+    l0 = [r["name"] for r in Q.launches(m, Q.Filter(layers="0"))["rows"]]
+    assert l0 == ["l0.gemm", "l0.attn", "l0.ar", "l0.small"]
+    assert [r["name"] for r in Q.launches(m, Q.Filter(layers="mtp0"))["rows"]] == ["mtp0.gemm"]
+    assert [r["name"] for r in Q.launches(m, Q.Filter(layers="mtp"))["rows"]] == ["mtp0.gemm", "mtp.1.ffn.moe.w13"]
+    g = Q.launches(m, Q.Filter(), by="layer", sort="name")["groups"]  # review MEDIUM 3: mixed keys sort
+    assert [x["key"] for x in g] == [0, 1, "mtp0", "mtp1"] and g[0]["launches"] == 4
+    p = Q.path_query(m, Q.Filter(), by="layer", sort="name")["groups"]
+    assert [x["key"] for x in p] == [0, 1]
+    real = Q.launches(mapjson.load(L10), Q.Filter(), by="layer", sort="name")["groups"]
+    assert [x["key"] for x in real] == [10]
+
+
+def test_refused_combinations_and_sorts():
+    m = small_map()
+    for call in (lambda: Q.path_query(m, Q.Filter(kernel="gemm"), around="l0.ar"),
+                 lambda: Q.ctas_query(m, Q.Filter(name="l0"), launch="l0.gemm"),
+                 lambda: Q.phase_table(m, Q.Filter(layers="0"), launch="l0.gemm"),
+                 lambda: Q.launches(m, Q.Filter(), by="kind", sort="start"),
+                 lambda: Q.launches(m, Q.Filter(), sort="launches"),
+                 lambda: Q.path_query(m, Q.Filter(), sort="name"),
+                 lambda: Q.path_query(m, Q.Filter(), by="op", sort="start")):
+        with pytest.raises(ValueError):
+            call()
+    assert Q.path_query(m, Q.Filter(), sort="prodw")["rows"][0]["node"] == "l0.attn"
+    n = copy.deepcopy(m)
+    del n["nodes"][4]["grid"]
+    d = Q.ctas_query(n, Q.Filter(), launch="l1.gemm", group_by="gx", late=1)
+    assert d["late"][0]["x"] is None and d["groups"][0]["group"] == "-"
+    assert " - " in Q.render_ctas(d).splitlines()[-1]
+    assert Q.phase_table(m, Q.Filter())["source"] == {"warps": 2}  # launches with warp rows
 
 
 def test_launches_synthetic():
@@ -168,6 +209,12 @@ def test_diff_by_kind_and_kernel():
     assert g["big_gemm"]["delta_us"] == -60.0 and g["attn"]["delta_us"] == 0.0
     o = diff.compare_groups(a, b, "op", kernel="gemm")
     assert [r["key"] for r in o["rows"]] == ["l*.gemm"] and o["rows"][0]["prev_launches"] == 2
+    # review MEDIUM 2: the regex matches node names and kinds for every --by, not the group key
+    k = diff.compare_groups(a, b, "op", kernel="big_gemm")
+    assert [r["key"] for r in k["rows"]] == ["l*.gemm"] and k["rows"][0]["delta_us"] == -60.0
+    assert [r["key"] for r in diff.compare_groups(a, b, "layer", kernel="attn")["rows"]] == [0]
+    n = diff.compare_groups(a, b, "node", kernel="^l1")
+    assert [r["key"] for r in n["rows"]] == ["l1.gemm"]
     d = diff.compare(a, b, kernel="attn")
     assert {r["segment"] for r in d["segments"]} == {"work l0.attn", "handoff l0.gemm -> l0.attn",
                                                      "producer-working l0.gemm -> l0.attn"}

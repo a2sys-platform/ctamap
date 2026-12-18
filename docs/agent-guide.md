@@ -42,9 +42,12 @@ ctamap phases MAP.json.gz --kernel mhc --by op         # warp phases over all wa
 Answer profiling questions with these commands, not with Python against the map JSON: their output states the units
 and what the map cannot tell, and `--json` gives the same as a versioned schema (docs/schema.md). Filters, on
 `launches`, `path`, `ctas`, `phases`: `--kernel RE` (searched in the kernel kind), `--name RE` (node name),
-`--layer 10|5-8|0,2` (layer index from the node name: `l10.`, `layers.10.`, `mtp.0.`, `mhc.mtp0.`), `--window T0:T1`
-(µs, overlapping), `--on-path`; `--top N` rows (0: all). "op" = the node name with its layer index replaced by `*`
-(`l*.wo_a`, `layers.*.ffn.moe.w13`), to sum one operation over all layers.
+`--layer 10|5-8|0,2` (main layer index from the node name: `l10.`, `layers.10.`, `mhc.l10.`), `--layer mtp0|mtp0-2|mtp`
+(draft / MTP stages: `mtp0.`, `mtp.0.`, `mhc.mtp0.`; they are never main layers, `--by layer` lists them as `mtp0`,
+`mtp1`...), `--window T0:T1` (µs, overlapping), `--on-path`; `--top N` rows (0: all). "op" = the node name with its
+layer index replaced by `*` (`l*.wo_a`, `layers.*.ffn.moe.w13`, `mtp*.wo_a`), to sum one operation over all layers.
+`--launch` (one launch) and `--around` (the path around one node) refuse `--kernel` / `--name` / `--layer`; a
+`--sort` key the mode does not support is refused, not ignored.
 
 | Question | Command |
 |---|---|

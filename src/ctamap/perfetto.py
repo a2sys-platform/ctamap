@@ -124,8 +124,8 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
             T.x(pid, tg, "no compute", a, b, "gap", {"us": round(b - a, 3)})
 
     # kernels on the path: one track per (kind, job, lane), packed when launches overlap
-    on_path: dict = {}
-    for s in path:
+    on_path: dict = {}  # from the whole path: a path launch whose CTAs overlap the window is drawn as one
+    for s in m.get("path", []):
         if s["kind"] == "work":
             on_path.setdefault(s["node"], []).append(s["cta"])
     tracks: dict = {}  # (kind, job, lane, i) -> tid
@@ -146,9 +146,12 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
         return tracks[k4]
 
     order = 0
-    for name in dict.fromkeys(s["node"] for s in path if s["kind"] == "work"):
+    for name in on_path:
         n = nodes.get(name)
         if not n or not n.get("ctas"):
+            continue
+        sp = [(c[2], c[5]) for c in n["ctas"] if c[2] is not None and c[5] is not None]
+        if not sp or not inw(min(x[0] for x in sp), max(x[1] for x in sp)):
             continue
         order += 1
         kind = str(n.get("kind", name))
