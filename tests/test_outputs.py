@@ -1,5 +1,8 @@
 """Viewer (self-contained, offline), Perfetto export, PNG export."""
 import json
+import os
+
+import pytest
 
 from common import small_map
 
@@ -25,10 +28,13 @@ def test_perfetto_trace():
     t = perfetto.to_trace(small_map())
     ev = t["traceEvents"]
     names = {e["args"]["name"] for e in ev if e.get("name") == "thread_name"}
-    assert {"critical path", "no compute", "l0.gemm"} <= names
+    assert {"critical path", "big_gemm [tma_load] compute lane", "big_gemm [tma_load] loader lane", "attn compute lane"} <= names
+    assert any(x.startswith("no compute") for x in names)
     path = [e for e in ev if e.get("cat") == "path" and e["ph"] == "X"]
-    assert len(path) == 7 and path[0]["dur"] == 300.0
-    assert sum(1 for e in ev if e["ph"] in "sf") == 2 * 6
+    assert len(path) == 7 and path[0]["dur"] == 300.0 and path[0]["name"] == "work l0.gemm 300.00 µs"
+    assert sum(1 for e in ev if e["ph"] in "sf") == 2 * 4  # gemm -> attn -> ar -> small -> l1.gemm
+    c = perfetto.check(t)
+    assert c["processes"] == 1 and c["flows"] == 4
     json.dumps(t)
 
 
@@ -88,3 +94,43 @@ def test_viewer_rows_strips_and_phases():
     from ctamap import info
 
     assert len(view._merge_unrecorded(n, info.cta_jobs(n))) == 3
+
+
+def test_perfetto_real_slice_layout_and_window(tmp_path):
+    """The layer-10 slice of a measured decode step: one process per GPU with counters (rank 0 = this map, rank 5 =
+    counters only), named and sorted tracks, nested slices, path arrows, a window export that keeps one launch."""
+    from ctamap import mapjson
+
+    m = mapjson.load(os.path.join(os.path.dirname(__file__), "data", "dsv_spec_layer10.json.gz"))
+    t = perfetto.to_trace(m)
+    c = perfetto.check(t)
+    assert set(c["counter_tracks"]) == {1, 6} and c["counter_tracks"][1][0] == "1. DRAM read"
+    assert all(v == c["counter_tracks"][1] for v in c["counter_tracks"].values())
+    ev = t["traceEvents"]
+    assert all(e["args"] and list(e["args"]) == ["% of peak"] for e in ev if e["ph"] == "C")
+    th = {(e["pid"], e["tid"]): e["args"]["name"] for e in ev if e.get("name") == "thread_name"}
+    so = {(e["pid"], e["tid"]): e["args"]["sort_index"] for e in ev if e.get("name") == "thread_sort_index"}
+    order = [th[k] for k in sorted(th, key=lambda k: so[k])]
+    assert order[0] == "critical path" and order[1].startswith("no compute")
+    assert "cu_moe_w13 [compute+epilogue] compute lane" in order and c["flows"] >= 10
+    # phases of the path CTA sit inside its launch slice on the lane track
+    lane = next(k for k, v in th.items() if v == "cu_moe_w13 [compute+epilogue] compute lane")
+    xs = [e for e in ev if e["ph"] == "X" and (e["pid"], e["tid"]) == lane]
+    assert {e["name"] for e in xs} >= {"layers.10.ffn.moe.w13", "mma"}
+    w13 = [e for e in ev if e["ph"] == "X" and e["name"] == "layers.10.ffn.moe.w13"]  # one slice per CTA job
+    assert len(w13) == 2 and min(e["ts"] for e in w13) == 2577.984  # the map's axis, as `ctamap launches` prints
+    tw = perfetto.to_trace(m, window=(2577.0, 2607.0))
+    cw = perfetto.check(tw)
+    names = {e["name"] for e in tw["traceEvents"] if e["ph"] == "X" and e["cat"] not in ("path", "gap")}
+    assert "layers.10.ffn.moe.w13" in names and "l10.wqkv_a" not in names and cw["slices"] < c["slices"]
+    assert tw["metadata"]["window_us"] == [2577.0, 2607.0]
+    s = perfetto.save(m, str(tmp_path / "t.json"))
+    assert json.load(open(tmp_path / "t.json"))["traceEvents"] and s["processes"] == 2
+
+
+def test_perfetto_check_rejects_partial_overlap():
+    t = perfetto.to_trace(small_map())
+    lane = next(e for e in t["traceEvents"] if e["ph"] == "X" and e["cat"] == "phase.compute")
+    t["traceEvents"].append({**lane, "name": "bad", "ts": lane["ts"] + lane["dur"] / 2, "dur": 1e4})
+    with pytest.raises(ValueError, match="without nesting"):
+        perfetto.check(t)

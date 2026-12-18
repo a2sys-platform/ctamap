@@ -35,7 +35,8 @@ pip install -e .[test]             # numpy, pytest, matplotlib (PNG without a br
 pytest -q                          # CPU tests, a few seconds
 ctamap summary examples/data/example1_map.json.gz     # a map measured on an H100 by example 1
 ctamap view examples/data/example1_map.json.gz -o map.html     # open map.html in a browser (works offline)
-ctamap export examples/data/example1_map.json.gz --perfetto trace.json   # open in ui.perfetto.dev
+ctamap export examples/data/example1_map.json.gz --perfetto trace.json   # open in ui.perfetto.dev (docs/reading-a-map.md)
+ctamap launches examples/data/example1_map.json.gz      # agents: question commands (docs/agent-guide.md)
 ```
 
 On a GPU machine (CUDA 12.x/13.x, H100 tested):

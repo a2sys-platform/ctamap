@@ -10,7 +10,8 @@
     ctamap phases   MAP (--launch NAME|KERNEL[:N] | filters) [--by kind|op|node|layer] [--vs PREV] [--counters]
                     filters: --kernel RE (kind) --name RE (node name) --layer 10|5-8|0,2 --window T0:T1 --on-path
     ctamap view     MAP [-o MAP.html] [--launch KERNEL[:N] | --window T0:T1] [--tracks N]
-    ctamap export   MAP (--perfetto OUT.json | --png OUT.png [--renderer auto|browser|matplotlib]) [--launch ...]
+    ctamap export   MAP (--perfetto OUT.json [--warps] | --png OUT.png [--renderer auto|browser|matplotlib])
+                    [--launch KERNEL[:N] | --window T0:T1]
     ctamap diff     PREV CUR [--json OUT] [--top N] [--by kind|op|node|layer|pair] [--kernel RE]
                     |  --root R --key K [--version V]
     ctamap store    --root R --version V --key K MAP
@@ -195,8 +196,11 @@ def cmd_export(a) -> int:
     if a.perfetto:
         from .perfetto import save
 
-        save(m, a.perfetto)
-        print(a.perfetto)
+        c = save(m, a.perfetto, warps=a.warps, window=_window(m, a.launch, a.window))
+        ct = c["counter_tracks"]
+        print(f"{a.perfetto}: {c['processes']} GPU processes, {c['threads']} tracks, {c['slices']} slices, "
+              f"{c['flows']} path arrows, counter tracks on {len(ct)} GPUs ({len(next(iter(ct.values()), []))} each); "
+              f"open in ui.perfetto.dev")
     if a.png:
         from .png import render_png
 
@@ -326,6 +330,7 @@ def main(argv=None) -> int:
             p.add_argument("--perfetto")
             p.add_argument("--png")
             p.add_argument("--renderer", default="auto", choices=("auto", "browser", "matplotlib"))
+            p.add_argument("--warps", action="store_true", help="perfetto: one track per warp of the path CTAs")
         p.set_defaults(fn=fn)
     def filters(p, launch=False):
         p.add_argument("map")

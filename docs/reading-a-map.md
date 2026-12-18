@@ -40,6 +40,24 @@ the rest dims, and the line above the map gives the chain's µs by kind. Click a
 (edges) stay. Wheel zooms around the cursor, drag pans, double-click shows the whole step, the search box jumps to a
 launch, PNG saves the view.
 
+## In Perfetto
+
+`ctamap export MAP --perfetto trace.json` writes a Chrome trace that ui.perfetto.dev (or chrome://tracing) opens;
+`--launch KERNEL[:N]` or `--window T0:T1` keeps one launch or one interval (a whole prefill map with 8 GPUs' counters
+is ~50 MB; one launch is under 100 kB). Times are on the map's axis, the µs that `ctamap launches` / `path` print.
+
+| Track | Meaning |
+|---|---|
+| process `GPU r (key version)` | the map's GPU; `GPU r (counters only)`: another GPU's counter strips (its kernels are in its own map) |
+| `critical path` | one slice per path segment, `<kind> <node> <µs>` (work, handoff, slot, launch); args: CTA, producer, producer-working µs |
+| `no compute` | the amber intervals: no compute CTA on the GPU works |
+| `<kind> [<job>] compute lane` | per kernel on the path and CTA job: one slice per launch (first start .. last end of the job's CTAs); inside it the phases of the CTA on the path (median over its compute warps; without warp records its `wait` and `work`); `#2` = a second track for launches that overlap in time |
+| `<kind> [<job>] loader lane` | the same launch's loader-warp phases (Level 2 roles whose name says load / TMA / producer) |
+| flow arrows | the critical path from launch to launch |
+| `other launches` | launches with no path segment, packed by time |
+| `1. DRAM read % of peak`, `2. ...` | counter strips per GPU (DRAM read first), % of peak, one sample per `interval_ns` |
+| `warps ...` | with `--warps`: one track per warp of the CTAs on the path |
+
 ## Slow producer or slow handoff?
 
 The split says what kind of change can shorten a segment:

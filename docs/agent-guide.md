@@ -24,7 +24,7 @@ ctamap summary MAP.json.gz --launch KERNEL[:N]   # one launch: row groups, phase
 ctamap view MAP.json.gz -o map.html [--launch KERNEL]     # for a human; --launch opens on one launch
                                                           # (--window=T0:T1 µs; use "=" when T0 is negative)
 ctamap export MAP.json.gz --png map.png [--launch KERNEL] # a picture you can look at
-ctamap export MAP.json.gz --perfetto trace.json           # ui.perfetto.dev
+ctamap export MAP.json.gz --perfetto trace.json [--launch NAME | --window T0:T1]   # for a person: ui.perfetto.dev
 ctamap diff PREV.json.gz CUR.json.gz [--json d.json]      # what moved, per segment
 ctamap store MAP.json.gz --root maps --version V --key decode_B1
 ctamap propose --root maps --key decode_B1 --segment "work l3.attn" --target 40 --by me --note "split KV"
