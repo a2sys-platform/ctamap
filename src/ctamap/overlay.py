@@ -265,6 +265,8 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
                 ln = lanes.setdefault(lane, {"warps": 0, "roles": set()})
                 ln["warps"] = max(ln["warps"], d["warps"])
                 ln["roles"] |= set(d["roles"])
+                if not d["spans"]:  # a lane with warp records but no closed phase interval
+                    continue
                 c0 = min(x[1] for x in d["spans"])
                 for ph, a, b in d["spans"]:
                     agg.setdefault((lane, ph), []).append((a, b, a - c0))
