@@ -69,7 +69,9 @@ SASS instructions of the Level 1 build (normal -> v0.1 -> v0.2): element-wise 32
 | example 1 step, `pc_kernel` stamped, iters 200 | 3 | 68.38 | +1.824 (+2.7 %) | +1.568 (+2.3 %) | 1.2x | | |
 
 `pc_kernel` Level 1, iters 200, measured +0.00 µs in two earlier runs of nearly the same v0.2 code: at this size the
-values are within the run-to-run spread. `allreduce_oneshot` is left out: in loopback on one GPU its 38 µs is
+values are within the run-to-run spread. A second run of the released tree moved no value by more than 0.1 µs; the
+largest moves were `splitk_gemm` (v0.1 +0.38, v0.2 +0.19 µs at Level 1, both up by the same amount) and `pc_kernel`
+iters 20 v0.1 Level 1 (+0.67 µs). `allreduce_oneshot` is left out: in loopback on one GPU its 38 µs is
 dominated by `__threadfence_system()` and moved by up to 14 µs between builds in both directions, independent of the
 stamps. Every record of every variant parsed (all CTAs, start <= released <= end, roles, named phases, ACC counts 8
 and 32 as expected), example 1's map and the front-end smoke test pass, and `check-kernel --build --sass` reports the
