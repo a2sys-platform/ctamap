@@ -173,16 +173,14 @@ A list, one per source: `path`, `ok`, `kernels`, `levels` (kernel -> 0..3), `fin
 
 ## The stamp record (`ctamap1`, written by the kernel)
 
-Per CTA at `slice + cta * (16 + WARPS * 32)` int64 words (cta = linear block id):
+Per CTA at `slice + cta * (16 + WARPS * 32)` int64 words (cta = linear block id). Since v0.2 the kernel writes only
+the warp records; the 16-word CTA header slot stays as it was (zero after `Session.zero()`) and the host takes the
+CTA's times and SM from its warps. Records with the v0.1 header are still read.
 
 | Words | Content |
 |---|---|
-| 0..3 | `%globaltimer` at start / waited / main (0) / end of the header warp |
-| 4..7 | `%clock64` at start / waited / main / end of the header warp |
-| 8, 9 | `%smid`, cta id (a record whose cta id is wrong was never written) |
-| 10, 11, 12 | WARPS, 32, magic `0x43544D4150310000` |
-| 13..15 | 0 (reserved) |
-| 16 + 32 w + 0 | warp w's role + 1 (0: none) |
+| 0..15 | v0.2: not written. v0.1: `%globaltimer` at start / waited / main (0) / end of the header warp (0..3), `%clock64` at the same points (4..7), `%smid`, cta id (8, 9), WARPS, 32, magic `0x43544D4150310000` (10..12) |
+| 16 + 32 w + 0 | bits 0..15: warp w's role + 1 (0: none); v0.2 also bits 16..31 `%smid`, 32..47 cta id mod 2^16, 48..63 magic `0xC7A2` (a warp whose magic or cta id does not match is skipped) |
 | 16 + 32 w + 1 + k | `%clock64` when warp w passed phase k (0 start, 1 waited, 2 main, 3 end, 4.. named); bit 63 set: accumulated, bits 0..47 cycles, 48..62 count |
 | 16 + 32 w + 29, 30, 31 | `%globaltimer` at warp w's start / waited / end |
 

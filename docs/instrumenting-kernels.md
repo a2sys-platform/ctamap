@@ -18,7 +18,7 @@ carries the measured perturbation (see [Overhead model](#overhead-model)).
 | Level | What you add | What the map can show | Cost |
 |---|---|---|---|
 | 0 | nothing (closed or library kernels: cuBLAS, NCCL, ...) | the kernel's start and end from CUPTI, one bar on the critical path, counter strips on the same axis | none in the kernel; CUPTI activity tracing |
-| 1 | `CTAMAP_START`, `CTAMAP_WAITED`, `CTAMAP_END` (+ optional `CTAMAP_MAIN`) | per CTA: start, released, end; the walk splits every wait into *producer still working* vs *handoff* and finds SM-slot waits; no-compute bands | 3 `%globaltimer` + 3 `%clock64` reads per warp, one 256-byte store per recorded warp |
+| 1 | `CTAMAP_START`, `CTAMAP_WAITED`, `CTAMAP_END` (+ optional `CTAMAP_MAIN`) | per CTA: start, released, end; the walk splits every wait into *producer still working* vs *handoff* and finds SM-slot waits; no-compute bands | 3 `%globaltimer` + 3 `%clock64` reads per warp, one 256-byte store per recorded warp; about 0.06-0.2 µs per launch (v0.1: 0.3-0.55 µs) |
 | 2 | + `CTAMAP_ROLE(name)` per warp | CTAs grouped into jobs (Figure 13 rows), thick compute lane vs thin loader lane | one select per warp |
 | 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one `%clock64` read + compare + select per mark, no memory access |
 
@@ -89,12 +89,26 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_ACC_BEGIN_IF(name, cond)` / `CTAMAP_ACC_END_IF(name, cond)` | ACC on sampled passes only (e.g. `(i & 3) == 0`); the count says how many were summed |
 | `CTAMAP_PHASE_AFTER(name, dep)` | a phase whose read cannot be hoisted above the computation of `dep` |
 | `CTAMAP_PHASE_AT(name0, i)` | phase `name0 + i` of consecutively declared names (`arrive0..arrive7`) for a runtime `i` |
-| `CTAMAP_END()` | the warp's end; writes the warp's record (and the CTA header from warp `CTAMAP_HEADER_WARP`, default 0) |
+| `CTAMAP_END()` | the warp's end; writes the warp's record (every lane its own word, one 256-byte store) |
 
 Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per CTA>` (warps beyond it record
-nothing; the host `Slot(warps=...)` must match), optionally `-DCTAMAP_LEVEL=1|2|3`, `-DCTAMAP_HEADER_WARP=<w>` (the
-warp that writes the CTA header; `CTAMAP_MAIN` is read from this warp). `-DCTAMAP_DIRECT=1` is a measurement knob
-only (each mark also stored at once, the older design; see overhead.md).
+nothing; the host `Slot(warps=...)` must match), optionally:
+
+- `-DCTAMAP_LEVEL=1|2|3`: compile out the marks above that level.
+- `-DCTAMAP_EARLY=0`: compute the record address at `CTAMAP_END()` instead of `CTAMAP_START()`. The default (1) keeps
+  the warp's end short, which is what counts when the end is on the critical path (PDL consumers, reductions:
+  `reduce_kernel` +0.06 µs vs +0.29 µs with 0); 0 starts the kernel's own work sooner and suits short kernels launched
+  without PDL (the 1.3 µs element-wise kernel: +0.10 µs vs +0.19 µs).
+- CTA mode, `-DCTAMAP_WARPS=1 -DCTAMAP_GUARD=1`: warp 0 alone records and every other warp skips every mark (one
+  branch per mark). Cheapest on short kernels with many warps (the 1.3 µs kernel: +0.06 µs), but the map has no warp
+  lanes, and the CTA's start / released / end are warp 0's: if another warp of the CTA finishes later, the CTA's end
+  (and the walk through it) is early by that much. Use it at Level 1 on kernels whose warp 0 ends last (it does the
+  final reduction or store) or whose warps end together. `-DCTAMAP_GUARD=1` with more recorded warps skips the marks
+  in the warps beyond `CTAMAP_WARPS`.
+- `-DCTAMAP_DIRECT=1` is a measurement knob only (each mark also stored at once, the older design; see overhead.md).
+
+A CTA's `main` is taken from the lowest recorded warp that passed `CTAMAP_MAIN` (v0.1 read it from
+`CTAMAP_HEADER_WARP`, now ignored).
 
 One `CTAMAP_PHASES` / `CTAMAP_ROLES` list per translation unit: every kernel of the file numbers its phases by that
 list, so the host `Slot` of each kernel gives the whole list, in the same order.
@@ -108,8 +122,8 @@ list, so the host `Slot` of each kernel gives the whole list, in the same order.
 - **End**: the last statement, and right before every `return`: `{ CTAMAP_END(); return; }`. A warp that leaves
   without it records nothing (the CTA's end then comes from the other warps). Never inside a lane-divergent branch.
 - **Marks are warp-collective.** Each lane keeps one word of the warp's record, so a mark must be executed by the whole
-  warp: put it outside `if (lane == 0)` / `elect_one` blocks (right before or after them). `CTAMAP_END()` uses one warp
-  shuffle and needs the warp converged.
+  warp: put it outside `if (lane == 0)` / `elect_one` blocks (right before or after them). `CTAMAP_END()` has every
+  lane store its own word, so a lane that skips it loses that word (lane 0's word identifies the record).
 - **Phases are coarse.** 3-5 per kernel, at the boundaries you would draw on a whiteboard: pipeline fill, main loop,
   epilogue, a handshake. Not one per inner-loop iteration; inside a loop state the loop mode (LAST, FIRST, ACC).
 - **Cross-GPU kernels**: stamp `sent` right before the push and `arrive<src>` when the data from GPU `src` is seen, but
@@ -162,10 +176,15 @@ How the stamped build is kept cheap (CUDA C++):
 
 1. **Registers, not memory, while the kernel runs.** Each recorded warp keeps its whole 32-word record in one 64-bit
    register per thread: lane L holds word L. A mark reads `%clock64` in every lane and keeps it in the one lane that
-   owns the slot (a compare and a select). No store, fence or atomic on the hot path.
-2. **One coalesced store per warp at the end.** `CTAMAP_END()` writes the record with one 256-byte warp-wide store; the
-   header warp adds one 128-byte store for the CTA header (gathered with one shuffle). No `__syncthreads()`: warps that
-   exit early just call `CTAMAP_END()` first.
+   owns the slot (a compare and one PTX `selp`, which the compiler cannot turn into a branch). No store, fence or
+   atomic on the hot path. ACC needs no extra register: begin subtracts the clock from the lane's word, end adds it
+   back plus one count.
+2. **One coalesced store per warp at the end, nothing else.** `CTAMAP_END()` reads two clocks, selects them into the
+   record and stores it: every lane its own word, one 256-byte store, no shuffle, no lane-dependent branch, no CTA
+   header (the host takes the CTA's start / released / end / SM from its warps; lane 0's word carries a magic, the CTA
+   id mod 2^16 and `%smid`). The address and that identity word are computed at `CTAMAP_START()` (`CTAMAP_EARLY`).
+   No `__syncthreads()`: warps that exit early just call `CTAMAP_END()` first. In v0.1 the end of each warp also
+   gathered a CTA header with a shuffle and a lane-divergent chain and stored it: that was most of Level 1's cost.
 3. **`%globaltimer` only where it is needed** (start, waited, end of each warp): it is the only clock comparable across
    SMs and GPUs. Everything else is `%clock64`, placed on the timer axis through the warp's own start.
 4. **Loop modes instead of per-iteration stores.** LAST / FIRST / ACC keep the information of a mark inside a loop in
@@ -182,16 +201,20 @@ kernel, the CUPTI duration with and without stamps (and the time after its produ
 whole-step delta, and the code-generation delta; kernels moved by more than 5 % are flagged in `summary` and outlined
 in the viewer.
 
-### Measured (H100 SXM, example 1, `tests/gpu/overhead.py`)
+### Measured (H100 SXM, CUDA 12.8, `tests/gpu/overhead_before_after.py`)
 
-Full tables and the decisions they drove: [overhead.md](overhead.md). In short, on a 30 µs warp-specialized kernel:
+Full tables, what the cost was made of and the decisions: [overhead.md](overhead.md). v0.1 -> v0.2, added time per
+launch (CUPTI medians, both headers interleaved in one process):
 
-| Level | Kernel time | Step time |
+| Kernel | Level 1 | Level 3 |
 |---|---|---|
-| 1 | +2.4-2.5 % (about 0.6 µs per stamped kernel) | +1.4-1.5 % |
-| 2 | +2.9-4.8 % | +1.7-2.6 % |
-| 3, marks around a pipeline stage | +3.4-4.7 % | +1.9-2.3 % |
-| 3, ACC marks inside a short tile loop | +6.7-15.5 % | +3.3-6.5 % |
+| `reduce_kernel` (1.76 µs after its producer, PDL) | +0.51 -> +0.06 µs (29 % -> 3.6 %) | - |
+| element-wise, 1.3 µs, 8 warps per CTA | +0.35 -> +0.19 µs (+0.10 with `CTAMAP_EARLY=0`, +0.06 in CTA mode) | - |
+| `pc_kernel` (21 µs, short tile loop) | +0.58 -> +0.16 µs | +1.02 -> +0.51 µs |
+| `pdl_consumer`, `splitk_gemm` (8-12 µs) | +0.29 -> +0.10-0.11 µs | +0.29-0.35 -> +0.13-0.19 µs |
+| `ws_gemm` skeleton (31 µs, ACC in a short K loop) | +1.28 -> +1.09 µs | +11.1 -> +6.9 µs |
 
-Registers changed by 0-4 (60 -> 60/64) and occupancy never changed. The same marks stored to memory at once (the older
-design) cost 2-3 points more than the register-held record.
+Occupancy never changed; registers changed by 0-6 (`pc_kernel` 80 -> 84 at Level 1, 86 at Level 3; v0.1: 84 / 88).
+What remains: about 30 extra instructions per recorded warp at Level 1 (issued by every warp, so short kernels with
+many warps per scheduler pay most), the stamp's 4 live registers changing how a latency-bound loop is scheduled
+(`ws_gemm`'s producer), and marks inside short loops.

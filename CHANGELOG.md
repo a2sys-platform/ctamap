@@ -4,7 +4,26 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 (`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
 `ctamap.phases/1`).
 
-## Unreleased
+## 0.2.0
+
+Kernel-side overhead (docs/overhead.md "v0.1 -> v0.2"; H100, CUDA 12.8, both headers in one process):
+
+- **Where the cost was**: not the timers (`%globaltimer` and `%clock64` are both cheap `CS2R` reads) but the end of
+  every warp: the CTA header (a shuffle, a lane-divergent `if`/`else` chain, 64-bit CTA-id math, a second store) and a
+  lane-dependent store branch.
+- **`ctamap.cuh`**: no CTA header; warp word 0 carries a magic, the CTA id mod 2^16 and `%smid` (role in bits 0..15);
+  every lane stores its own word (one 256-byte store per warp, no shuffle, no branch); record address and identity
+  computed at `CTAMAP_START()` (`CTAMAP_EARLY=1`, default; `0` moves them to the end), 32-bit address math; every keep
+  is one PTX `selp`; ACC without an extra register. Level 1 per launch: `reduce_kernel` +0.51 -> +0.06 µs,
+  `pc_kernel` +0.58 -> +0.16 µs, `pdl_consumer` / `splitk_gemm` +0.29 -> +0.10 µs, a 1.3 µs element-wise kernel
+  +0.35 -> +0.19 µs. Level 3: `pc_kernel` +1.02 -> +0.51 µs, `ws_gemm` skeleton +11.1 -> +6.9 µs.
+- **CTA mode**: `-DCTAMAP_WARPS=1 -DCTAMAP_GUARD=1` records warp 0 only and the other warps skip every mark (1.3 µs
+  kernel: +0.06 µs); no warp lanes, and the CTA's end is warp 0's.
+- **Host**: `record.parse` reads the header-less records and the v0.1 ones; a CTA's `main` is its lowest recorded
+  warp's (`CTAMAP_HEADER_WARP` is ignored). `ctamap.cute` writes the header-less record (no thread-0 header stores).
+- `tests/gpu/overhead_before_after.py` (`run_gpu.sh ... beforeafter`): any earlier ref against the tree, one process.
+
+## Unreleased (released as 0.1.0)
 
 Fixes from a fresh-user test (clone, quick start, GPU install on NGC PyTorch 25.01 / CUDA 12.8):
 

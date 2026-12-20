@@ -4,13 +4,123 @@ Stamps change what they measure; this page says by how much, for each level and 
 kernel-side code. Every map also carries its own measurement (`perturbation`), so these numbers are a guide, not a
 correction.
 
+v0.2 rewrote the end of every stamped warp; the first section compares v0.1 and v0.2 on the same GPU in one process.
+The sections after it were measured with the v0.1 header and are kept for the design decisions they record.
+
+## v0.1 -> v0.2
+
+Setup: H100 SXM 80 GB, CUDA 12.8 (NVRTC, NGC PyTorch 25.01), driver 580. Both headers built from the same sources
+and interleaved in 16 rounds (20 steps of example 1, or 30 launches of a kernel alone, per round and variant); CUPTI
+medians, so values move in 32 ns steps, and repeated runs moved single values by up to 0.1-0.2 µs. Example 1's kernels
+in its step (own time = end minus the producer's end); templates launched alone. Reproduce:
+`bash tests/gpu/run_gpu.sh OUT beforeafter` (`tests/gpu/overhead_before_after.py OUT v0.1.0`).
+
+### Where Level 1's cost was
+
+Not in the timers: `%globaltimer` and `%clock64` are both fixed-latency `CS2R` reads on sm_90 (23 cycles in a
+dependent chain; `%smid`, `%clock` and `%globaltimer_lo` are `S2R` reads, 53 cycles), and replacing every timer read by
+`%clock64` changed nothing. It was the end of every warp: v0.1 gathered a 16-word CTA header in the header warp with
+a shuffle and a lane-divergent `if`/`else` chain (with `%smid` and 64-bit CTA-id arithmetic inside it), stored it
+with a second store, and stored the warp record under a lane-dependent branch. Ablations of the v0.1 header, Level 1,
+added time per launch:
+
+| v0.1 header with | element-wise 1.3 µs | `pc_kernel` own (iters 200) | `reduce_kernel` own |
+|---|---|---|---|
+| everything (v0.1) | +0.35 µs | +0.51 µs | +0.51 µs |
+| `%clock64` instead of every `%globaltimer` | +0.34 | +0.51 | +0.51 |
+| no CTA header | +0.10 | +0.03 | +0.35 |
+| no stores (values kept, stores never taken) | +0.13 | +0.29 | +0.32 |
+| the stamp parameter only, no marks | 0.00 | 0.00 | 0.00 |
+
+SASS instructions of the Level 1 build (normal -> v0.1 -> v0.2): element-wise 32 -> 152 -> 88, `pdl_consumer`
+48 -> 176 -> 112, `reduce_kernel` 304 -> 480 -> 400, `pc_kernel` 680 -> 816 -> 736, `ws_gemm` 224 -> 368 -> 280.
+
+### What v0.2 changed
+
+- No CTA header. Lane 0's word carries a magic, the CTA id mod 2^16 and `%smid`; the host takes the CTA's start,
+  released, main and end from its warps (and still reads v0.1 records).
+- Every lane stores its own word: one 256-byte store per warp, no shuffle, no branch.
+- The record address and the identity word are computed at `CTAMAP_START()` (`CTAMAP_EARLY=1`), in 32-bit arithmetic,
+  so a warp's end is two timer reads, two selects and the store.
+- Every keep is a compare and one PTX `selp`: the compiler had turned a chain of C++ conditionals into a lane-divergent
+  branch at the warp's end.
+- ACC keeps no extra register (begin subtracts the clock from the lane's word, end adds it back plus one count).
+
+### Before / after (level = the marks compiled in; a kernel's full level is as written)
+
+| kernel | level | unstamped µs | v0.1: delta µs (%) | v0.2: delta µs (%) | v0.1 / v0.2 | regs normal -> v0.1 / v0.2 | CTAs/SM |
+|---|---|---|---|---|---|---|---|
+| `reduce_kernel` own (ex. 1, PDL consumer) | 1 | 1.76 | +0.512 (+29.1 %) | +0.064 (+3.6 %) | 8.0x | 26 -> 32 / 32 | 8 -> 8 / 8 |
+| element-wise, 264 CTAs x 8 warps | 1 | 1.34 | +0.352 (+26.2 %) | +0.192 (+14.3 %) | 1.8x | 14 -> 24 / 20 | 8 -> 8 / 8 |
+| `pc_kernel` own, iters 20 (ex. 1) | 1 | 21.18 | +0.577 (+2.7 %) | +0.160 (+0.8 %) | 3.6x | 80 -> 84 / 84 | 4 -> 4 / 4 |
+| `pc_kernel` own, iters 20 | 2 | 21.18 | +0.736 (+3.5 %) | +0.224 (+1.1 %) | 3.3x | 80 -> 84 / 84 | 4 -> 4 / 4 |
+| `pc_kernel` own, iters 20 | 3 | 21.18 | +1.024 (+4.8 %) | +0.512 (+2.4 %) | 2.0x | 80 -> 88 / 86 | 4 -> 4 / 4 |
+| `pc_kernel` own, iters 200 | 1 | 29.66 | +0.512 (+1.7 %) | +0.192 (+0.7 %) | 2.7x | 80 -> 84 / 84 | 4 -> 4 / 4 |
+| `pc_kernel` own, iters 200 | 2 | 29.66 | +1.057 (+3.6 %) | +0.864 (+2.9 %) | 1.2x | 80 -> 84 / 84 | 4 -> 4 / 4 |
+| `pc_kernel` own, iters 200 | 3 | 29.66 | +1.377 (+4.6 %) | +1.024 (+3.5 %) | 1.3x | 80 -> 88 / 86 | 4 -> 4 / 4 |
+| `pdl_consumer` (template) | 1 | 12.13 | +0.288 (+2.4 %) | +0.113 (+0.9 %) | 2.6x | 16 -> 24 / 20 | 8 -> 8 / 8 |
+| `pdl_consumer` (template) | 3 | 12.13 | +0.288 (+2.4 %) | +0.128 (+1.1 %) | 2.2x | 16 -> 24 / 20 | 8 -> 8 / 8 |
+| `splitk_gemm` (template) | 1 | 8.00 | +0.288 (+3.6 %) | +0.096 (+1.2 %) | 3.0x | 31 -> 32 / 32 | 16 -> 16 / 16 |
+| `splitk_gemm` (template) | 3 | 8.00 | +0.352 (+4.4 %) | +0.192 (+2.4 %) | 1.8x | 31 -> 32 / 32 | 16 -> 16 / 16 |
+| `ws_gemm` (template) | 1 | 30.91 | +1.280 (+4.1 %) | +1.088 (+3.5 %) | 1.2x | 32 -> 32 / 32 | 4 -> 4 / 4 |
+| `ws_gemm` (template) | 3 | 30.91 | +11.136 (+36.0 %) | +6.880 (+22.3 %) | 1.6x | 32 -> 32 / 32 | 4 -> 4 / 4 |
+| example 1 step, `pc_kernel` stamped, iters 20 | 1 | 59.94 | +1.232 (+2.1 %) | +0.608 (+1.0 %) | 2.0x | | |
+| example 1 step, `pc_kernel` stamped, iters 20 | 3 | 59.94 | +1.569 (+2.6 %) | +1.088 (+1.8 %) | 1.4x | | |
+| example 1 step, `pc_kernel` stamped, iters 200 | 3 | 68.38 | +1.824 (+2.7 %) | +1.568 (+2.3 %) | 1.2x | | |
+
+`pc_kernel` Level 1, iters 200, measured +0.00 µs in two earlier runs of nearly the same v0.2 code: at this size the
+values are within the run-to-run spread. `allreduce_oneshot` is left out: in loopback on one GPU its 38 µs is
+dominated by `__threadfence_system()` and moved by up to 14 µs between builds in both directions, independent of the
+stamps. Every record of every variant parsed (all CTAs, start <= released <= end, roles, named phases, ACC counts 8
+and 32 as expected), example 1's map and the front-end smoke test pass, and `check-kernel --build --sass` reports the
+off build identical to the stripped source and unchanged occupancy for every template and example.
+
+CuTe DSL (`ctamap.cute`; marks still store at once, now without the thread-0 header stores):
+
+| kernel | level | unstamped µs | v0.1 | v0.2 |
+|---|---|---|---|---|
+| element-wise, 8448 CTAs x 4 warps | 1 | 6.18 | +0.99 (+16.1 %) | +0.86 (+14.0 %) |
+| element-wise | 3 | 6.18 | +2.98 (+48.2 %) | +2.75 (+44.6 %) |
+| `pdl_consumer` template (marks only) | 3 | 0.86 | +0.42 | +0.32 |
+| `splitk_reduce` template (marks only) | 3 | 0.86 | +0.48 | +0.35 |
+| `ws_gemm` template (marks only) | 3 | 0.86 | +0.67 | +0.77 |
+| `allreduce_oneshot` template (marks only) | 3 | 0.86 | +0.70 | +0.61 |
+
+### Lower-cost modes (Level 1, added µs per launch)
+
+| kernel | v0.1 | v0.2 default | `CTAMAP_EARLY=0` | CTA mode (`CTAMAP_WARPS=1 CTAMAP_GUARD=1`) |
+|---|---|---|---|---|
+| `reduce_kernel` own (PDL consumer) | +0.51 | +0.06 | +0.29 | +0.16 |
+| element-wise 1.3 µs, 8 warps per CTA | +0.35 | +0.19 | +0.10 | +0.06 |
+| `pdl_consumer` | +0.29 | +0.11 | +0.22 | +0.13 |
+| `splitk_gemm` | +0.29 | +0.10 | +0.06 | +0.10 |
+| `pc_kernel` own, iters 20 | +0.58 | +0.16 | +0.13 | +0.13 |
+| `ws_gemm` | +1.28 | +1.09 | +0.99 | +1.02 |
+
+What each gives up: `CTAMAP_EARLY=0` nothing (the record is the same; it moves work from the warp's start to its end,
+so it helps where the end is off the critical path and hurts PDL consumers). CTA mode records warp 0 only: no warp
+lanes (Levels 2-3 have nothing to show), and the CTA's start / released / end are warp 0's, so a CTA whose other warps
+finish after warp 0 ends early on the map by that much.
+
+### What did not work, and what remains
+
+- Keeping the start timers raw (4 registers) and filing them at the end: worse everywhere (`ws_gemm` Level 1 +5 to
+  +15 µs); the extra live registers cost more than the selects they save.
+- Fewer timer reads: no effect (they are cheap `CS2R` reads).
+- The 10x target (Level 1 <= ~0.06 µs per launch) is met only by `reduce_kernel` (default) and the short element-wise
+  kernel (CTA mode). What remains at Level 1 is about 30 extra instructions per recorded warp, issued by every warp,
+  so a short kernel with 4 warps per scheduler pays about 0.1-0.2 µs; and in a latency-bound loop the stamp's 4 live
+  registers change how the compiler orders the loop's loads and stores (`ws_gemm`'s producer: +1.1 µs on 31 µs with
+  only start / waited / end marks). Level 3 marks inside a short loop (ACC per K tile) remain the expensive case
+  (`ws_gemm` +22 %, `pc_kernel` iters 20 +2.4 %): place them at pipeline-stage granularity.
+
+## Per level and design (pc_kernel, v0.1 header)
+
 Setup: H100 SXM 80 GB, CUDA 13.0 (NVRTC, `sm_90`), driver 580; example 1's step (`scale_kernel` -> `pc_kernel` ->
 `reduce_kernel`, PDL between them); `pc_kernel` = 264 CTAs of 1 loader + 4 compute warps, 8 tiles each, stamped with
 `CTAMAP_WARPS=5`. Variants interleaved in 10 rounds of 20 steps (200 steps each); CUPTI kernel intervals; medians.
 `pc own` = pc's end minus scale's end (its time after the producer finished). Reproduce:
 `bash tests/gpu/run_gpu.sh OUT overhead` (writes `overhead_iters{200,20}.json`).
-
-## Per level and design (pc_kernel)
 
 `iters` = dependent FMAs per row per tile: 200 makes each tile compute-heavy, 20 makes the tile loop short so marks
 inside it weigh more.
@@ -33,7 +143,7 @@ unchanged. Occupancy and shared memory were unchanged in every variant (`ctamap 
 Tools: CUPTI activity tracing changed the unstamped step by +0.0 to +0.3 % (CUDA events, 5 x 200 steps). PM sampling
 runs in its own unstamped pass (see collecting.md) and is not stacked on the stamps.
 
-## Per kernel
+## Per kernel (v0.1 header)
 
 Every CUDA C++ kernel the repository ships, launched alone (no producer before it), normal build vs Level 1
 (`-DCTAMAP_LEVEL=1`: start / waited / main / end) vs its full level as written. H100 SXM, CUDA 12.8 (NVRTC, NGC PyTorch
@@ -98,7 +208,7 @@ In a step, the map's own `perturbation` block measures the same thing for the ke
 pass (CUDA 12.8) moved `pc_kernel` +5.1 % after its producer (Level 3), `reduce_kernel` +0.7 µs (Level 1), and the step
 +3.2 % (67.6 -> 69.8 µs).
 
-## On a real engine
+## On a real engine (v0.1 header)
 
 An earlier version of the engine ctamap was extracted from, serving a large MoE model on 8 x H100: one speculative
 decode step, about 770 kernel launches of 14 kernel kinds, 6.037 ms unstamped (measured 2026-12-18).
@@ -121,7 +231,7 @@ segments, and why only the kernels under study are stamped.
   (L3 vs L3 direct).
 - **`%globaltimer` at start, waited and end** (kept): reading it only at start saved nothing measurable, and the end
   then has to come from `%clock64` through a fitted clock rate (less exact). Not offered as an option.
-- **Level 1 costs a roughly fixed ~0.5-0.7 µs per stamped kernel** here (more warps recorded or fewer timer reads did
+- **v0.1: Level 1 costs a roughly fixed ~0.5-0.7 µs per stamped kernel** here (more warps recorded or fewer timer reads did
   not change it). On a 1.6 µs kernel that is 30 %; on a 30 µs kernel 2.5 %. Hence selective stamping: stamp the kernels
   you study, leave the rest at Level 0 (CUPTI only).
 - **Marks inside a short inner loop are the expensive part** (+15 % at iters 20, of which ACC marks are ~12 points).
@@ -129,4 +239,7 @@ segments, and why only the kernels under study are stamped.
   constrain how the compiler schedules the loop), not from how often they run. Guidance: put loop marks at the
   granularity of a pipeline stage or around the whole loop, not inside the innermost loop; use Level 3 on the kernel
   under study only, and read its perturbation line.
+- **v0.2: no CTA header, one store per warp with no shuffle or branch, address at the start** (kept, the default):
+  2-8x less at Level 1, see the first section. `CTAMAP_EARLY=0` and CTA mode are options, not defaults: the first
+  hurts PDL consumers, the second drops the warp lanes.
 - **No barrier, no fence, no atomic** was never in question; none of the variants adds one.
