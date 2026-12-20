@@ -59,6 +59,24 @@ ranks' flags already set), so their numbers are the kernel's own cost without a 
 | `exchange_kernel` (example 2) | send / receive with flags, compute between (loopback) | 1 | 23.10 | +0.38 | +1.7 | 16 -> 24 | 16 -> 16 |
 | `exchange_kernel` (example 2) | same | 3 (role, 5 phases) | 23.10 | +0.61 | +2.6 | 16 -> 24 | 16 -> 16 |
 
+CuTe DSL (`ctamap.cute`, nvidia-cutlass-dsl 4.9.0, same GPU and method; registers and occupancy not read from CuTe
+modules). CuTe marks store at once (lane 0 of each recorded warp), so the cost grows with the number of marks and CTAs.
+The templates are as written: their bodies are elided, so the delta is the absolute cost of their marks on a launch of
+132 CTAs (one wave), not a share of real work.
+
+| kernel | pattern | level | unstamped µs | delta µs | delta % |
+|---|---|---|---|---|---|
+| element-wise (`tests/gpu/overhead_kernels.py`) | 8448 CTAs x 4 warps (64 waves), a few FMAs per element | 1 | 6.18 | +0.99 | +16.1 |
+| element-wise | same | 3 (role, 2 phases) | 6.18 | +2.94 | +47.7 |
+| `pdl_consumer` (CuTe template) | marks only (1 phase) | 3 | 0.86 | +0.42 | - |
+| `splitk_reduce` (CuTe template) | marks only (3 phases) | 3 | 0.86 | +0.45 | - |
+| `ws_gemm` (CuTe template) | marks only (roles, 3 phases, 9 warps) | 3 | 0.86 | +0.67 | - |
+| `allreduce_oneshot` (CuTe template) | marks only (sent, 8 arrive, summed) | 3 | 0.86 | +0.70 | - |
+
+On CuTe the per-mark store makes short, many-wave kernels the worst case (+48 % for a 6 µs kernel of 64 waves at full
+level); on a one-wave launch the marks cost 0.4-0.7 µs, comparable to Level 1 in CUDA C++. Stamp CuTe kernels at
+Level 1 unless the phases are what you study, and keep marks out of loops (`phase_if`).
+
 Tools on example 1's unstamped step (69.9 µs, CUDA events, 5 x 20 steps each): CUPTI kernel tracing (Level 0 for
 every kernel) +0.2 %; PM sampling at 2 µs on top of it +0.4 %. Both are within the run-to-run spread here.
 
