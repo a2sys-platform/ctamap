@@ -121,7 +121,8 @@ docs/                  documentation
 0.1.0, unreleased. Tested on H100 SXM with CUDA 13.0 and CUDA 12.8 (NGC PyTorch 25.01), driver 580. The core needs
 only numpy; GPU features need torch, cuda-python and cupti-python of the same CUDA major version (the `gpu-cu12` /
 `gpu-cu13` extras); PM sampling needs CUPTI's headers (12.6 or later) and a C++ compiler.
-Overhead ([docs/overhead.md](docs/overhead.md)): about 0.5-0.7 µs per stamped launch at Level 1 (+5 % on a 29 µs
-warp-specialized kernel at Level 3, +40 % on a 1.8 µs reduction); on a real 8 x H100 decode step of ~770 launches,
-CUPTI alone +0.5 %, every kernel stamped +11 %, the studied kernels only about +7 %. Decide on unstamped times.
+Overhead ([docs/overhead.md](docs/overhead.md), per kernel): about 0.35-0.5 µs per stamped launch at Level 1 (+1-6 % on
+the shipped 6-40 µs kernels), up to +36 % when ACC marks sit inside a short loop; CUPTI tracing +0.2 %, PM sampling
++0.4 %. On a real 8 x H100 decode step of ~770 launches: CUPTI alone +0.5 %, every kernel stamped +11 %, the studied
+kernels only about +7 %. Decide on unstamped times.
 License: Apache-2.0 proposed, **pending approval** (see LICENSE). Origins: see NOTICE.

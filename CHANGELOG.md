@@ -40,8 +40,9 @@ Fixes from a fresh-user test (clone, quick start, GPU install on NGC PyTorch 25.
   index and the stored map (with `key` / `version`); Perfetto handoff slices are named `handoff <producer> -> <node>`
   like the CLI.
 - README: the `include` link points to `src/ctamap/include` (and how to find it from an installed package).
-- docs/overhead.md: per-kernel table and the overhead on a real 8 x H100 decode step; `tests/gpu/overhead_kernels.py`
-  (run_gpu.sh step `kernels`; not yet run on a GPU) times every shipped kernel at Level 1 and full level, CuTe DSL kernels, CUPTI and PM
+- docs/overhead.md: per-kernel table measured on an H100 (CUDA 12.8; every shipped CUDA C++ kernel at Level 1 and its
+  full level, CUPTI +0.2 %, PM sampling +0.4 %) and the overhead on a real 8 x H100 decode step; `tests/gpu/overhead_kernels.py`
+  (run_gpu.sh step `kernels`) times every shipped kernel at Level 1 and full level, CuTe DSL kernels, CUPTI and PM
   sampling.
 
 - Question commands for agents (docs/agent-guide.md "Question -> command"): `launches`, `path`, `ctas`, `phases`

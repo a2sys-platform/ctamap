@@ -14,7 +14,7 @@ bodies are elided, so the delta is the absolute cost of the marks per launch, no
 Also the cost of the tools on example 1's step (CUDA events, no stamps): without CUPTI, with CUPTI kernel tracing
 (Level 0 for every kernel), with CUPTI + PM sampling at 2 µs.
 
-    python tests/gpu/overhead_kernels.py OUT_DIR [ROUNDS] [PER]
+    python tests/gpu/overhead_kernels.py OUT_DIR [ROUNDS] [PER] [PARTS: cuda,cute,tools]
 """
 import ctypes
 import json
@@ -196,15 +196,16 @@ def cute_cases():
     dummy = torch.zeros(16, dtype=torch.int64, device="cuda")
 
     def ew(cfg, level1):
+        """Two kernel bodies, not a Python `if` inside one: the DSL turns such an `if` into a device branch and traces
+        both sides."""
         st = Stamp(cfg)
 
         @cute.kernel
-        def k(gX: cute.Tensor, gY: cute.Tensor, gS: cute.Tensor):
+        def k_full(gX: cute.Tensor, gY: cute.Tensor, gS: cute.Tensor):
             st.start(gS)
             tidx, _, _ = cute.arch.thread_idx()
             bidx, _, _ = cute.arch.block_idx()
-            if not level1:
-                st.role(gS, "worker")
+            st.role(gS, "worker")
             st.waited(gS)
             i = bidx * 128 + tidx
             v = gX[i]
@@ -212,12 +213,27 @@ def cute_cases():
             v = v * 0.999 + 0.001
             v = v * 0.999 + 0.001
             v = v * 0.999 + 0.001
-            if not level1:
-                st.phase(gS, "loaded")
+            st.phase(gS, "loaded")
             gY[i] = v
-            if not level1:
-                st.phase(gS, "stored")
+            st.phase(gS, "stored")
             st.end(gS)
+
+        @cute.kernel
+        def k_l1(gX: cute.Tensor, gY: cute.Tensor, gS: cute.Tensor):
+            st.start(gS)
+            tidx, _, _ = cute.arch.thread_idx()
+            bidx, _, _ = cute.arch.block_idx()
+            st.waited(gS)
+            i = bidx * 128 + tidx
+            v = gX[i]
+            v = v * 0.999 + 0.001
+            v = v * 0.999 + 0.001
+            v = v * 0.999 + 0.001
+            v = v * 0.999 + 0.001
+            gY[i] = v
+            st.end(gS)
+
+        k = k_l1 if level1 else k_full
 
         @cute.jit
         def launch(mX: cute.Tensor, mY: cute.Tensor, mS: cute.Tensor):
@@ -228,11 +244,14 @@ def cute_cases():
     args = lambda s: (from_dlpack(x), from_dlpack(y), from_dlpack(s))  # noqa: E731
     full = {"warps": 4, "phases": ["loaded", "stored"], "roles": ["worker"]}
     l1 = {"warps": 4, "phases": [], "roles": []}
-    f = {"normal": cute.compile(ew(None, False), *args(dummy)), "L1": cute.compile(ew(l1, True), *args(stamp)),
-         "full": cute.compile(ew(full, False), *args(stamp))}
-    out.append(("cute elementwise", "CuTe DSL element-wise, 8448 CTAs x 4 warps", "3",
-                {"normal": lambda: f["normal"](*args(dummy)), "L1": lambda: f["L1"](*args(stamp)),
-                 "full": lambda: f["full"](*args(stamp))}))
+    try:
+        f = {"normal": cute.compile(ew(None, False), *args(dummy)), "L1": cute.compile(ew(l1, True), *args(stamp)),
+             "full": cute.compile(ew(full, False), *args(stamp))}
+        out.append(("cute elementwise", "CuTe DSL element-wise, 8448 CTAs x 4 warps", "3",
+                    {"normal": lambda: f["normal"](*args(dummy)), "L1": lambda: f["L1"](*args(stamp)),
+                     "full": lambda: f["full"](*args(stamp))}))
+    except Exception:  # noqa: BLE001
+        out.append(("cute elementwise", "not run: " + traceback.format_exc(limit=1).splitlines()[-1][:160], "3", None))
     # templates as written (bodies elided): marks on an empty kernel
     import importlib
 
@@ -340,11 +359,12 @@ def tools_cost(stream, rounds: int = 5) -> dict:
     return r
 
 
-def main(out_dir: str, rounds: int = 8, per: int = 30) -> int:
+def main(out_dir: str, rounds: int = 8, per: int = 30, parts: str = "cuda,cute,tools") -> int:
     torch.zeros(1, device="cuda")
     stream = torch.cuda.current_stream().cuda_stream
     rows, errs = [], []
-    cs, S = cases(stream)
+    parts = set(parts.split(","))
+    cs, S = cases(stream) if "cuda" in parts else ([], 0)
     tr = cupti.KernelTracer()
     for c in cs:
         try:
@@ -366,7 +386,7 @@ def main(out_dir: str, rounds: int = 8, per: int = 30) -> int:
             errs.append({"kernel": c.name, "error": traceback.format_exc()[-1500:]})
             print("ERROR", c.name, errs[-1]["error"], flush=True)
     try:
-        for name, pattern, lvl, fns in cute_cases():
+        for name, pattern, lvl, fns in (cute_cases() if "cute" in parts else []):
             if fns is None:
                 errs.append({"kernel": name, "error": pattern})
                 continue
@@ -384,14 +404,14 @@ def main(out_dir: str, rounds: int = 8, per: int = 30) -> int:
     tr.close()
     tools = None
     try:
-        tools = tools_cost(stream)
+        tools = tools_cost(stream) if "tools" in parts else None
         print("tools", json.dumps(tools), flush=True)
     except Exception:  # noqa: BLE001
         errs.append({"kernel": "tools", "error": traceback.format_exc()[-1500:]})
     res = {"gpu": torch.cuda.get_device_name(0), "torch_cuda": torch.version.cuda, "rounds": rounds, "per": per,
            "rows": rows, "tools": tools, "errors": errs}
     os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, "overhead_kernels.json"), "w") as f:
+    with open(os.path.join(out_dir, f"overhead_kernels_{'_'.join(sorted(parts))}.json"), "w") as f:
         json.dump(res, f, indent=1)
     print("| kernel | pattern | level | unstamped µs | delta µs | delta % | regs | CTAs/SM |")
     print("|---|---|---|---|---|---|---|---|")
@@ -406,4 +426,5 @@ def main(out_dir: str, rounds: int = 8, per: int = 30) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "out/overhead_kernels",
-                  int(sys.argv[2]) if len(sys.argv) > 2 else 8, int(sys.argv[3]) if len(sys.argv) > 3 else 30))
+                  int(sys.argv[2]) if len(sys.argv) > 2 else 8, int(sys.argv[3]) if len(sys.argv) > 3 else 30,
+                  sys.argv[4] if len(sys.argv) > 4 else "cuda,cute,tools"))

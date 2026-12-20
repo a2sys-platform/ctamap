@@ -35,28 +35,50 @@ runs in its own unstamped pass (see collecting.md) and is not stacked on the sta
 
 ## Per kernel
 
-Each kernel's cost depends on its length and on where its marks sit. Measured on H100 SXM, CUDA 12.8 (NGC PyTorch
-25.01), driver 580: example 1's map pass, stamped vs unstamped step, 30 steps each, CUPTI kernel intervals, medians
-(`own` = the kernel's time after its producer finished). Registers and CTAs per SM: the loaded modules (example 1) or
-`ctamap check-kernel --build` (ptxas, the templates at their full level).
+Every CUDA C++ kernel the repository ships, launched alone (no producer before it), normal build vs Level 1
+(`-DCTAMAP_LEVEL=1`: start / waited / main / end) vs its full level as written. H100 SXM, CUDA 12.8 (NVRTC, NGC PyTorch
+25.01), driver 580; variants interleaved in 8 rounds of 30 launches; CUPTI kernel durations, medians; registers and
+CTAs per SM from the driver. Cross-GPU kernels ran in loopback on one GPU (every peer is the same GPU, the other
+ranks' flags already set), so their numbers are the kernel's own cost without a real wait. Reproduce:
+`python tests/gpu/overhead_kernels.py OUT` (or `bash tests/gpu/run_gpu.sh OUT kernels`).
 
 | kernel | pattern | level | unstamped µs | delta µs | delta % | regs | CTAs/SM |
 |---|---|---|---|---|---|---|---|
-| `scale_kernel` (example 1) | element-wise, grid-stride, 264 CTAs | 0 (CUPTI only) | 36.27 | +0.19 | +0.5 (noise between passes) | - | - |
-| `pc_kernel` (example 1) | warp-specialized: 1 loader + 4 compute warps, 264 CTAs, 8 tiles | 3 (roles, FIRST + ACC in the tile loop) | 29.41 own | +1.51 | +5.1 | 80 -> 88 | 4 -> 4 |
-| `reduce_kernel` (example 1) | reduction, 132 CTAs x 8 warps | 1 (+ `MAIN`) | 1.76 own | +0.70 | +40 | 26 -> 32 | 8 -> 8 |
-| example 1 step | the three above | as above | 67.63 | +2.13 | +3.2 | | |
-| `ws_gemm` (template) | warp-specialized GEMM skeleton, 9 recorded warps | 3 | not timed | | | 32 -> 32 | 7 -> 7 |
-| `splitk_gemm` (template) | split-K partials + ticket | 3 | not timed | | | 31 -> 32 | 16 -> 16 |
-| `pdl_consumer` (template) | PDL consumer with prologue | 3 | not timed | | | 16 -> 24 | 8 -> 8 |
-| `allreduce_oneshot` (template) | one-shot all-reduce, 8 peers | 3 | not timed | | | 26 -> 32 | 16 -> 16 |
-| `exchange_kernel` (example 2) | send / receive with flags | 3 | not timed | | | 16 -> 24 | 16 -> 16 |
+| `scale_kernel` (example 1) | element-wise, grid-stride, 264 CTAs | 0 (CUPTI only) | 40.59 | 0 | 0 | 28 | 8 |
+| `pc_kernel` (example 1) | warp-specialized: 1 loader + 4 compute warps, 264 CTAs, 8 tiles | 1 | 28.93 | +0.45 | +1.6 | 80 -> 84 | 4 -> 4 |
+| `pc_kernel` (example 1) | same | 3 (roles, FIRST + ACC in the tile loop) | 28.93 | +1.31 | +4.5 | 80 -> 88 | 4 -> 4 |
+| `reduce_kernel` (example 1) | reduction, 132 CTAs x 8 warps, independent prologue | 1 (its full level, + `MAIN`) | 6.34 | +0.35 | +5.6 | 26 -> 32 | 8 -> 8 |
+| `pdl_consumer` (template) | PDL consumer: prologue, `griddepcontrol.wait`, grid-stride consume | 1 | 11.97 | +0.45 | +3.7 | 16 -> 24 | 8 -> 8 |
+| `pdl_consumer` (template) | same | 3 (+ a prologue phase) | 11.97 | +0.45 | +3.7 | 16 -> 24 | 8 -> 8 |
+| `splitk_gemm` (template) | split-K partials + ticket, the last CTA reduces, 528 CTAs | 1 | 7.87 | +0.35 | +4.5 | 31 -> 32 | 16 -> 16 |
+| `splitk_gemm` (template) | same | 3 (3 phases) | 7.87 | +0.38 | +4.9 | 31 -> 32 | 16 -> 16 |
+| `ws_gemm` (template) | warp-specialized GEMM skeleton: producer warp + 2 consumer warpgroups, 32 K tiles | 1 | 30.56 | +1.28 | +4.2 | 32 -> 32 | 4 -> 4 |
+| `ws_gemm` (template) | same | 3 (roles, ACC + FIRST in the K loop) | 30.56 | +10.98 | +35.9 | 32 -> 32 | 4 -> 4 |
+| `allreduce_oneshot` (template) | one-shot all-reduce, 8 peers (loopback) | 1 | 37.22 | +0.51 | +1.4 | 26 -> 32 | 16 -> 16 |
+| `allreduce_oneshot` (template) | same | 3 (sent, arrive per peer, summed) | 37.22 | +0.42 | +1.1 | 26 -> 32 | 16 -> 16 |
+| `exchange_kernel` (example 2) | send / receive with flags, compute between (loopback) | 1 | 23.10 | +0.38 | +1.7 | 16 -> 24 | 16 -> 16 |
+| `exchange_kernel` (example 2) | same | 3 (role, 5 phases) | 23.10 | +0.61 | +2.6 | 16 -> 24 | 16 -> 16 |
 
-The fixed Level 1 cost (about 0.5-0.7 µs per stamped launch) dominates short kernels (`reduce_kernel`: +40 % of
-1.8 µs) and fades on long ones (`pc_kernel`: +5 % of 29 µs, Level 3 included). `tests/gpu/overhead_kernels.py OUT`
-times every kernel above alone at Level 1 and at its full level (the cross-GPU ones in loopback on one GPU), the CuTe
-DSL kernels when `nvidia-cutlass-dsl` is installed, and the cost of CUPTI tracing and PM sampling on example 1's step;
-the rows marked "not timed" are what it adds.
+Tools on example 1's unstamped step (69.9 µs, CUDA events, 5 x 20 steps each): CUPTI kernel tracing (Level 0 for
+every kernel) +0.2 %; PM sampling at 2 µs on top of it +0.4 %. Both are within the run-to-run spread here.
+
+Reading the table:
+
+- **Level 1 costs about 0.35-0.5 µs per launch** (1.3 µs for `ws_gemm`'s 9 recorded warps), whatever the kernel does:
+  +1-2 % on 23-37 µs kernels, +4-6 % on 6-12 µs kernels. Occupancy never changed; registers grew by 0-8.
+- **Level 3 costs little more where the marks sit outside short loops** (`pdl_consumer`, `splitk_gemm`,
+  `allreduce_oneshot`, `exchange_kernel`: within 0.25 µs of Level 1).
+- **ACC and FIRST marks inside a short loop are the expensive case**: `ws_gemm`'s skeleton stages copy and sum 4 KB, so
+  the marks around each stage weigh much more than in a real GEMM, whose stages are much longer (+36 % here). The same
+  effect is measured on `pc_kernel` above (ACC marks in a short tile loop). Put loop marks at pipeline-stage
+  granularity on real stages, or use FIRST / LAST instead of ACC, and read the map's perturbation line.
+- The CTAs per SM above come from the driver. `ctamap check-kernel --build` estimates occupancy from the ptxas report
+  for both builds and compares the two; its estimate can differ from the driver's (`ws_gemm`: 7 estimated, 4 from the
+  driver), but the same estimate is used on both sides of the comparison.
+
+In a step, the map's own `perturbation` block measures the same thing for the kernels you stamped: example 1's map
+pass (CUDA 12.8) moved `pc_kernel` +5.1 % after its producer (Level 3), `reduce_kernel` +0.7 µs (Level 1), and the step
++3.2 % (67.6 -> 69.8 µs).
 
 ## On a real engine
 
