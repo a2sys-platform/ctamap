@@ -29,6 +29,12 @@ def test_store_previous_and_proposals(tmp_path):
     store.store(root, "v2", "decode_B1", m2)
     cur = store.latest(root, "decode_B1")
     prev = store.previous(root, "decode_B1", cur["version"])
+    # the map's meta is kept, in the index line and in the stored map (with key / version added)
+    assert cur["meta"]["key"] == "decode_B1" and cur["meta"]["version"] == "v2"
+    stored = store.load(root, cur)
+    assert stored["meta"] == {"key": "decode_B1", "version": "v2"} and small_map()["meta"] == {"key": "t"}
+    e3 = store.store(root, "v3", "decode_B1", {**small_map(), "meta": {"gpu": "H100", "rank": 0}}, meta={"by": "x"})
+    assert e3["meta"] == {"gpu": "H100", "rank": 0, "key": "decode_B1", "version": "v3", "by": "x"}
     assert (prev["version"], cur["version"]) == ("v1", "v2")
     props = [p for p in store.proposals(root, "decode_B1") if p["base_version"] == "v1"]
     chk = diff.check_proposals(props, store.load(root, prev), store.load(root, cur))

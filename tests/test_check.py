@@ -102,6 +102,8 @@ def test_occupancy_sm90():
     assert occupancy_sm90(32, 0, 256) == 8
     assert occupancy_sm90(128, 0, 256) == 2
     assert occupancy_sm90(60, 33792, 160) == 6
+    # measured on an H100 (CUDA 12.8, example 1's pc_kernel): 80 and 88 registers, 160 threads -> 4 CTAs per SM
+    assert occupancy_sm90(80, 33792, 160) == 4 and occupancy_sm90(88, 33792, 160) == 4
 
 
 def test_guarded_loop_marks():
@@ -148,3 +150,31 @@ def test_strip_keeps_meaning_and_skips_preprocessor():
     s = strip_source(src)
     assert "if (c) ;\n  y[0] = 1;" in s
     assert "#if defined(CTAMAP_DIRECT)" in s and "// CTAMAP_END() in a comment" in s
+
+
+def test_readme_snippet_passes_and_placeholders_are_named(tmp_path):
+    """The README's instrumentation snippet is real code: it passes the rules as pasted. A '...' placeholder pasted into
+    a kernel gets a message that names it instead of a bare E003."""
+    import re
+
+    readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md")).read()
+    snippet = re.search(r"```cpp\n(.*?)```", readme, re.S).group(1)
+    rep = check_cuda(snippet, "README.md")
+    assert rep.ok and rep.kernels == ["my_kernel"], [str(f) for f in rep.findings]
+    ph = snippet.replace("  CTAMAP_END();\n}", "  ...\n  CTAMAP_END();\n}")
+    msgs = [str(f) for f in check_cuda(ph, "x.cu").findings]
+    assert any("E003" in x and "placeholder" in x for x in msgs)
+
+
+def test_build_without_cuda_python_prints_a_hint(tmp_path, monkeypatch):
+    import ctamap.check as C
+
+    def no_nvrtc(*a, **k):
+        raise ModuleNotFoundError("No module named 'cuda'")
+
+    monkeypatch.setattr(C, "build_check", no_nvrtc)
+    p = tmp_path / "k.cu"
+    p.write_text(open(os.path.join(TPL, "cuda", "pdl_consumer.cu")).read())
+    rep = check_file(str(p), build=True, sass=True)
+    assert not rep.ok and "cuda-python" in rep.build["error"] and "gpu-cu12" in rep.build["error"]
+    assert "No module named" in C.render(rep)

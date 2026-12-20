@@ -46,7 +46,7 @@ def test_compute_gaps_comm_not_compute():
 
 def test_opaque_jobs_lanes_window():
     o = MI.opaque(small_map())
-    assert [h["kernel"] for h in o["hints"]] == ["big_gemm"]  # attn / ar have named phases, small is < 50 µs
+    assert [h["kernel"] for h in o["hints"]] == ["big_gemm"]  # attn / ar have named phases, small is < 5 % of the path
     assert [b["kernel"] for b in o["below"]] == ["small"]
     n = small_map()["nodes"][0]
     assert [j["job"] for j in MI.cta_jobs(n)] == ["tma_load", "unrecorded"]
@@ -66,7 +66,9 @@ def test_summary_text_and_json_stable():
     assert list(s) == ["schema", "map", "path", "top_segments", "overlapped_waits", "by_kind", "no_compute", "opaque",
                        "opaque_below", "clock", "perturbation", "counters", "decision_rule", "overlay"]
     assert s["top_segments"][0] == {"segment": "work l0.gemm", "kind": "work", "us": 300.0, "pct_of_path": 30.0,
-                                    "fix": "the kernel's own work: faster code (or less work) in l0.gemm"}
+                                    "fix": "the kernel's own work: faster code (or less work) in l0.gemm",
+                                    "source": "stamp", "opaque": True}
+    assert "work l0.gemm (opaque, no named phases)" in summary.render_text(s)
     assert s["path"]["producer_working_us"] == 10.0 and s["no_compute"]["us"] == 210.0
     assert s["perturbation"]["flagged_nodes"] == 2 and "950.0" in s["decision_rule"]
     t = summary.render_text(s)

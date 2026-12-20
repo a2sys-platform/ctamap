@@ -161,10 +161,23 @@ def pct(vals: Sequence[float], q: float) -> Optional[float]:
     return None if not len(vals) else round(float(np.percentile(np.asarray(vals, dtype=float), q)), 3)
 
 
-def map_head(m: Mapping) -> dict:
+def map_head(m: Mapping, file: Optional[str] = None) -> dict:
+    """``file``: the map's path (the CLI sets it); ``key`` / ``version`` from the map's meta (null when not stored)."""
     meta = m.get("meta") or {}
-    return {"key": meta.get("key"), "version": meta.get("version"), "rank": meta.get("rank", 0),
+    return {"file": file, "key": meta.get("key"), "version": meta.get("version"), "rank": meta.get("rank", 0),
             "span_us": m.get("span_us"), "nodes": len(m.get("nodes", [])), "path_segments": len(m.get("path", []))}
+
+
+def map_text(mp: Mapping) -> str:
+    """``map: <file> (key K, version V)``: the map's file when known, plus the store key / version when it has them."""
+    kv = ", ".join(f"{k} {mp[k]}" for k in ("key", "version") if mp.get(k) is not None)
+    name = mp.get("file") or "(not read from a file)"
+    return f"map: {name}" + (f" ({kv})" if kv else "")
+
+
+def _cta(v) -> str:
+    """A CTA index for text: '-' for a CUPTI-only launch (no CTA records, index -1) or none."""
+    return "-" if v is None or (isinstance(v, int) and v < 0) else str(v)
 
 
 def caveat(m: Mapping) -> str:
@@ -272,7 +285,10 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
         ends = sorted(c[5] for c in cs)
         works = [c[5] - (c[3] if c[3] is not None else c[2]) for c in cs]
         row = {"i": i, "name": n["name"], "kind": kind, "layer": layer_of(n["name"]), "op": op_of(n["name"]),
-               "n": k_idx, "grid": n.get("grid"), "ctas": len(cs), "source": n.get("source", "stamp"),
+               "n": k_idx, "grid": n.get("grid"),
+               # a CUPTI-only launch has no CTA records: its CTA count is the grid's (when known)
+               "ctas": (MI.grid_ctas(n) or len(cs)) if MI.is_cupti_only(n) else len(cs),
+               "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
                "start": _r(s0), "waited_first": _r(w0), "waited_last": _r(w1), "end": _r(e1), "us": _r(e1 - s0),
                "released_us": _r(e1 - w0), "cta_work_med_us": _r(median(works)), "tail_us": _r(e1 - median(ends)),
                "after_prev_us": None if my_prev_end is None else _r(w0 - my_prev_end), "prev": my_prev,
@@ -371,7 +387,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
 def render_launches(d: Mapping) -> str:
     mp = d["map"]
     L = [f"schema: {d['schema']}",
-         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}, span {mp['span_us']} µs; filter: "
+         f"{map_text(mp)} rank {mp['rank']}, span {mp['span_us']} µs; filter: "
          f"{_ftext(d['filter'])}",
          f"note: {d['note']}",
          "units: µs on the map's axis. start = first CTA start, waited = CTA released (first / last), end = last CTA "
@@ -554,7 +570,7 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
 def render_path(d: Mapping) -> str:
     mp, t = d["map"], d["totals"]
     L = [f"schema: {d['schema']}",
-         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}, span {mp['span_us']} µs, {mp['path_segments']} "
+         f"{map_text(mp)} rank {mp['rank']}, span {mp['span_us']} µs, {mp['path_segments']} "
          f"path segments; filter: {_ftext(d['filter'])}"
          + (f"; segment kinds: {','.join(d['segment_kinds'])}" if d["segment_kinds"] else "")
          + (f"; around {d['around']}" if d["around"] else ""),
@@ -583,9 +599,9 @@ def render_path(d: Mapping) -> str:
     L.append(f"  {'i':>5} {'kind':<8} {'node':<{W}} {'cta':>5} {'start':>10} {'end':>10} {'us':>8} "
              f"{'producer':<{P}} {'pcta':>5} {'prodw':>8}")
     for r in rows:
-        L.append(f"  {r['i']:>5} {r['kind']:<8} {_cut(r['node'], W):<{W}} {r['cta']:>5} {r['start']:>10.2f} "
+        L.append(f"  {r['i']:>5} {r['kind']:<8} {_cut(r['node'], W):<{W}} {_cta(r['cta']):>5} {r['start']:>10.2f} "
                  f"{r['end']:>10.2f} {r['us']:>8.2f} {_cut(r['producer'] or '-', P):<{P}} "
-                 f"{'-' if r['producer_cta'] is None else r['producer_cta']:>5} {r['producer_working_us']:>8.2f}")
+                 f"{_cta(r['producer_cta']):>5} {r['producer_working_us']:>8.2f}")
     L += _more(d["n_rows"], len(rows))
     return "\n".join(L)
 
@@ -719,7 +735,7 @@ def _group_key(g: str):
 def render_ctas(d: Mapping) -> str:
     mp = d["map"]
     L = [f"schema: {d['schema']}",
-         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}; "
+         f"{map_text(mp)} rank {mp['rank']}; "
          + (f"launch {d['launches'][0]}" if d["n_launches"] == 1 else
             f"{d['n_launches']} launches (filter: {_ftext(d['filter'])})") + f", {d['ctas']} CTAs",
          f"note: {d['note']}",
@@ -870,7 +886,7 @@ def render_phases(d: Mapping) -> str:
     mp = d["map"]
     vs = d.get("vs")
     L = [f"schema: {d['schema']}",
-         f"map: {mp['key']} {mp['version'] or ''} rank {mp['rank']}; "
+         f"{map_text(mp)} rank {mp['rank']}; "
          + (f"launch {d['launch']}" if d["launch"] else f"filter: {_ftext(d['filter'])}") + f"; by {d['by']}",
          f"note: {d['note']}",
          "units: µs; a phase runs from the previous mark the warp passed to its own mark (waited = resident before "
@@ -881,7 +897,7 @@ def render_phases(d: Mapping) -> str:
          + (f"; {d['source'].get('warp_summary')} launches from warp_summary medians only" if d["source"].get(
              "warp_summary") else "")]
     if vs:
-        L.append(f"vs: {vs['map']['key']} {vs['map']['version'] or ''} ({vs['ctas_with_warps']} CTAs with warp rows "
+        L.append(f"vs: {map_text(vs['map'])[5:]} ({vs['ctas_with_warps']} CTAs with warp rows "
                  f"in {vs['launches']} launches); delta = this map - vs")
     labs = (d.get("counters") or {}).get("labels") or []
     clabs = [x for x in COUNTER_TEXT if x in labs]

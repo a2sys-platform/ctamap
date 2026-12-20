@@ -32,7 +32,11 @@ class KernelRec:
 
 class KernelTracer:
     def __init__(self, buffer_bytes: int = 32 * 1024 * 1024):
-        from cupti import cupti  # noqa: PLC0415 - optional dependency
+        try:
+            from cupti import cupti  # noqa: PLC0415 - optional dependency
+        except ImportError as ex:
+            raise ModuleNotFoundError(f"{ex}: CUPTI kernel tracing needs cupti-python of your CUDA major version: "
+                                      "pip install -e '.[gpu-cu12]' (CUDA 12) or '.[gpu-cu13]' (CUDA 13)") from ex
 
         self.cupti = cupti
         self.records: list = []

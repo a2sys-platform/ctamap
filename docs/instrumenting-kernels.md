@@ -26,12 +26,32 @@ Pick the lowest level that answers your question. Start with Level 1 on every ke
 needs), add Level 2 to warp-specialized kernels, and Level 3 only to the kernel you are optimizing. The same source
 can be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
 
+## How phases are named
+
+**A phase is named by the mark that ends it.** Each mark records when the warp passed it; the phase called `X` is the
+time from the previous mark the warp passed up to the mark `X`. So name a mark after the work that comes *before* it,
+and put it right *after* that work:
+
+```cpp
+CTAMAP_WAITED();
+for (...) { ...; CTAMAP_PHASE_FIRST(first_k); ...; }   // first_k  = waited .. the first K tile is ready (pipeline fill)
+CTAMAP_PHASE(mainloop);                                 // mainloop = first_k .. here: the main loop
+...epilogue: convert, store...
+CTAMAP_PHASE(epilogue);                                 // epilogue = mainloop .. here
+CTAMAP_END();                                           // end      = epilogue .. here (near 0)
+```
+
+A mark called `epilogue` placed right after the main loop would label the main loop "epilogue": the mistake this rule
+avoids. The base marks follow the same rule: `waited` = start .. released, `main` = the previous mark .. `CTAMAP_MAIN`,
+`end` = the last mark .. the end. Accumulated phases (`CTAMAP_ACC_*`) are the exception: they are the summed time
+between their BEGIN and END marks, under their own name.
+
 ## The macros (CUDA C++)
 
 ```cpp
 #include <ctamap/ctamap.cuh>
 
-CTAMAP_PHASES(load, mma, first_k, epilogue);   // file scope: named phases, at most 24 (keep 3-5 per kernel)
+CTAMAP_PHASES(load, mma, first_k, mainloop, epilogue);   // file scope: named phases, at most 24 (keep 3-5 per kernel)
 CTAMAP_ROLES(producer, consumer);              // file scope: warp roles
 
 extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   // CTAMAP_PARAM ends the list
@@ -45,7 +65,9 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
   } else {
     CTAMAP_ROLE(consumer);
     for (...) { ...wait stage...; CTAMAP_PHASE_FIRST(first_k); CTAMAP_ACC_BEGIN(mma); ...; CTAMAP_ACC_END(mma); }
-    CTAMAP_PHASE(epilogue);
+    CTAMAP_PHASE(mainloop);        // ends the main loop (a phase is named by the mark that ends it)
+    ...epilogue: convert, store...
+    CTAMAP_PHASE(epilogue);        // ends the epilogue
   }
   CTAMAP_END();                    // Level 1: every warp, on every path out of the kernel
 }
@@ -59,7 +81,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_WAITED()` | right after the dependency wait (`griddepcontrol.wait`, `cudaGridDependencySynchronize`, a flag spin) |
 | `CTAMAP_MAIN(dep)` | optional: after the main loads were consumed; `dep` is a float computed from them (the read cannot be hoisted above it) |
 | `CTAMAP_ROLE(name)` | this warp's role; roles whose name contains `load`, `tma`, `producer`, `dma`, `copy` or `prefetch` form the thin loader lane |
-| `CTAMAP_PHASE(name)` | the warp passed phase `name` (outside loops) |
+| `CTAMAP_PHASE(name)` | the warp passed mark `name` (outside loops): phase `name` = previous mark .. here |
 | `CTAMAP_PHASE_LAST(name)` | in a loop: keep the last pass |
 | `CTAMAP_PHASE_FIRST(name)` | in a loop: keep the first pass |
 | `CTAMAP_ACC_BEGIN(name)` / `CTAMAP_ACC_END(name)` | in a loop: sum the time between the two marks over all passes, and count the passes |
@@ -111,7 +133,7 @@ Copy-paste starting points, each passing `ctamap check-kernel`:
 from ctamap.cute import Stamp
 
 def build(stamp=None):          # None: the normal build (nothing is emitted); dict: the stamped build
-    st = Stamp(stamp)           # {"warps": 9, "phases": ["first_k", "epilogue"], "roles": ["producer", "consumer"]}
+    st = Stamp(stamp)           # {"warps": 9, "phases": ["first_k", "mainloop"], "roles": ["producer", "consumer"]}
 
     @cute.kernel
     def k(mA: cute.Tensor, gS: cute.Tensor):     # gS: the launch's int64 slice of the stamp buffer
@@ -121,7 +143,7 @@ def build(stamp=None):          # None: the normal build (nothing is emitted); d
         st.role(gS, "consumer")
         for i in cute.range(n):
             st.phase_if(gS, "first_k", i == 0)  # predicated: one store, not one per iteration
-        st.phase(gS, "epilogue")
+        st.phase(gS, "mainloop")                # ends the main loop: first_k .. here
         st.end(gS)
 ```
 

@@ -74,12 +74,34 @@ def test_summary_overlay_synthetic():
     assert big["during"][1] == "handoff l0.ar -> l0.small" and big["before"] == "l0.attn" and big["after"] == "l0.small"
     assert big["ranks"]["hi"] == 5.0
     t = summary.render_text(s)
-    for key in ("overlay:", "overlay_top_segments:", "overlay_by_kind", "overlay_phases", "hbm_idle:"):
+    for key in ("overlay:", "overlay_top_segments:", "overlay_by_kind", "overlay_phases", "hbm_idle_on_waits:",
+                "dram_low (whole step"):
         assert key in t
     assert "dram_rd" in t and "48/5" in t
     json.loads(summary.summary(synth(), fmt="json"))
     # a higher threshold counts more idle time
     assert summary.summarize(synth(), hbm_low=60.0)["overlay"]["hbm_idle"]["us"] > 200.0
+
+
+def test_dram_low_is_the_whole_step_figure():
+    """hbm_idle counts only no-compute / path-wait time (200 µs here); dram_low counts every µs of the step with DRAM
+    read below the threshold, whatever ran (700 µs: DRAM read is low from 300 µs on)."""
+    ov = summary.summarize(synth())["overlay"]
+    d = ov["dram_low"]
+    assert d["read"] == {"us": 700.0, "pct_of_step": 70.0} and d["covered_us"] == 1000.0 and d["step_us"] == 1000.0
+    assert "write" not in d and "read_and_write" not in d  # no DRAM write strip in this map
+    assert ov["hbm_idle"]["us"] == 200.0 and ov["hbm_idle"]["scope"].startswith("no-compute or path-wait")
+    seg = {r["segment"]: r["dram_read_low_pct"] for r in ov["top_segments"]}
+    assert seg["work l0.gemm"] == pytest.approx(3.3) and seg["work l0.attn"] == 100.0
+    assert {r["kind"]: r["dram_read_low_pct"] for r in ov["by_kind"]}["big_gemm"] == pytest.approx(47.3)
+    t = summary.render_text(summary.summarize(synth()))
+    assert "DRAM read < 10% for 700.0 µs = 70.0% of the 1000.0 µs step" in t and "rd<10%" in t
+    m = synth()
+    m["counters"]["labels"].append("dram_write_pct")
+    for r in m["counters"]["samples"]:
+        r.append(2.0 if r[0] < 500 else 50.0)
+    d = summary.summarize(m)["overlay"]["dram_low"]
+    assert d["write"]["us"] == 500.0 and d["read_and_write"] == {"us": 200.0, "pct_of_step": 20.0}
 
 
 def test_summary_without_counters_has_no_overlay():

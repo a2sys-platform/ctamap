@@ -8,7 +8,9 @@
 // Build: the normal build is this file compiled as is; the stamped build adds -DCTAMAP=1 -DCTAMAP_WARPS=<n>.
 #include <ctamap/ctamap.cuh>
 
-CTAMAP_PHASES(load, compute, first_full, epilogue);
+// A phase is named by the mark that ends it (from the previous mark the warp passed to its own): first_full =
+// waited .. the first buffer is full; mainloop = first_full .. the tile loop is done; end = mainloop .. the end.
+CTAMAP_PHASES(load, compute, first_full, mainloop);
 CTAMAP_ROLES(loader, consumer);
 
 #define TILE_ROWS 16
@@ -71,7 +73,7 @@ pc_kernel(const float* __restrict__ x, const float* __restrict__ w, float* __res
       CTAMAP_ACC_END(compute);
       if (t + 2 < tiles_per_cta) bar_arrive(3 + b, 160);  // buffer b free again
     }
-    CTAMAP_PHASE(epilogue);
+    CTAMAP_PHASE(mainloop);  // ends the main loop: the phase first_full -> here is "mainloop"
   }
   CTAMAP_END();
 }

@@ -4,8 +4,9 @@ launches`` / ``path`` / ``summary`` print (``metadata.axis_shift_us``: add it fo
 
 One process per GPU (``GPU <rank>``, sorted by rank). The map's own GPU has, top to bottom:
 
-- ``critical path``: one slice per path segment named ``<kind> <node> <µs>`` (work, handoff, slot, launch; args: µs,
-  CTA, producer, producer-working µs);
+- ``critical path``: one slice per path segment named as ``ctamap path`` / ``summary`` name it, ``work <node> <µs>``,
+  ``handoff <producer> -> <node> <µs>``, ``slot <node> <µs>``, ``launch <node> <µs>`` (args: µs, CTA, producer,
+  producer-working µs);
 - ``no compute``: the amber intervals (no compute CTA on the GPU works);
 - per kernel on the path, one track per CTA job and lane, ``<kind> [<job>] compute lane`` / ``... loader lane``: a
   slice per launch (first start .. last end of the job's CTAs, args: CTA range, path CTA) with the phases of the CTA
@@ -117,7 +118,13 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
             args["producer_working_us"] = s["wait_producer"]
         if b < a:  # the walk's inverted segment (CTA ended before its producer's last CTA): a point, flagged
             args["inverted"] = True
-        T.x(pid, tp, f"{s['kind']} {s['node']} {us:.2f} µs", a, max(a, b), "path", args)
+        if s["kind"] == "handoff" and s.get("producer"):  # named as the CLI names it: handoff producer -> consumer
+            label = f"handoff {s['producer'][0]} -> {s['node']}"
+        else:
+            label = f"{s['kind']} {s['node']}"
+        if s["cta"] is None or s["cta"] < 0:
+            args["cta"] = "CUPTI interval (no CTA records)"
+        T.x(pid, tp, f"{label} {us:.2f} µs", a, max(a, b), "path", args)
     tg = T.thread(pid, "no compute (no compute CTA on the GPU works)", 1)
     for a, b in MI.compute_gaps(m)["gaps"]:
         if inw(a, b):

@@ -19,15 +19,25 @@ from typing import Optional, Sequence
 INCLUDE = os.path.abspath(os.path.join(os.path.dirname(__file__), "include"))  # holds ctamap/ctamap.cuh
 
 
-def _cu():
-    from cuda.bindings import driver  # noqa: PLC0415
+INSTALL_HINT = ("needs cuda-python (cuda.bindings) of your CUDA major version, on Linux: pip install -e '.[gpu-cu12]' "
+                "(CUDA 12) or '.[gpu-cu13]' (CUDA 13). If it is installed and the import still fails, an older "
+                "cuda-python (e.g. the one NGC images ship) deleted files it shares with cuda-bindings during the "
+                "upgrade: pip uninstall -y cuda-python cuda-bindings, then install again")
 
+
+def _cu():
+    try:
+        from cuda.bindings import driver  # noqa: PLC0415
+    except ImportError as ex:
+        raise ModuleNotFoundError(f"{ex}: ctamap {INSTALL_HINT}") from ex
     return driver
 
 
 def _nvrtc():
-    from cuda.bindings import nvrtc  # noqa: PLC0415
-
+    try:
+        from cuda.bindings import nvrtc  # noqa: PLC0415
+    except ImportError as ex:
+        raise ModuleNotFoundError(f"{ex}: ctamap {INSTALL_HINT}") from ex
     return nvrtc
 
 

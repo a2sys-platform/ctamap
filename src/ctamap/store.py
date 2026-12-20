@@ -50,8 +50,12 @@ def summary(m: Mapping) -> dict:
 
 def store(root: str, version: str, key: str, m: Mapping, html: Optional[str] = None,
           meta: Optional[Mapping] = None) -> dict:
-    """Write the map (and its page) under ``root/version/`` and append one index line; returns the entry."""
+    """Write the map (and its page) under ``root/version/`` and append one index line; returns the entry. The stored
+    map keeps its ``meta`` and gets ``meta.key`` / ``meta.version`` (so commands that read it name it); the index line
+    carries the map's ``meta`` (plain values) merged with ``meta`` given here."""
     v, k = _safe(version), _safe(key)
+    m = dict(m)
+    m["meta"] = {**dict(m.get("meta") or {}), "key": key, "version": version}
     d = os.path.join(root, v)
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, f"{k}.json.gz")
@@ -60,7 +64,9 @@ def store(root: str, version: str, key: str, m: Mapping, html: Optional[str] = N
         json.dump(m, f)
     os.replace(tmp, path)
     entry = {"version": version, "key": key, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-             "map": os.path.relpath(path, root), **summary(m), "meta": dict(meta or {})}
+             "map": os.path.relpath(path, root), **summary(m),
+             "meta": {**{mk: mv for mk, mv in m["meta"].items() if not isinstance(mv, (dict, list))},
+                      **dict(meta or {})}}
     if html is not None:
         hp = os.path.join(d, f"{k}.html")
         with open(hp + ".tmp", "w") as f:

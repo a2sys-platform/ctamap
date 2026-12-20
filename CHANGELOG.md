@@ -6,6 +6,44 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 
 ## Unreleased
 
+Fixes from a fresh-user test (clone, quick start, GPU install on NGC PyTorch 25.01 / CUDA 12.8):
+
+- **GPU install**: extras `gpu-cu12` / `gpu-cu13` pin `cuda-python` and `cupti-python` to the CUDA major version of
+  torch and include matplotlib (`gpu` stays, as the CUDA 13 set). The unpinned `gpu` pulled 13.x packages onto CUDA 12
+  torch images. README: every extras spec quoted (`'.[test]'`, zsh), a `pip uninstall -y cuda-python cuda-bindings`
+  step first (the cuda-python 12.6 that NGC images ship owns files that `cuda-bindings` installs; upgrading in place
+  deletes them: `No module named 'cuda'`), `--counters` in the GPU example, `check-kernel --build --sass` on a
+  template. A failed `cuda.bindings` / `cupti` import now says what to install.
+- **DRAM idle, two questions**: new `dram_low` (summary overlay): the share of the whole step (µs, %) with DRAM read,
+  write and both below `--hbm-low`, whatever ran, plus a `rd<X%` column per top segment and kernel kind
+  (`dram_read_low_pct`). The old figure keeps its JSON key `hbm_idle` (now with `scope`) and is printed as
+  `hbm_idle_on_waits`: it only counts no-compute and path-wait times (example 1: 1.1 µs, while DRAM read is below
+  10 % for 91 % of the step). Agent guide and skill say which to read.
+- **Opaque kernels**: the hint is relative to the path (>= 5 %; the 50 µs floor is gone, `min_us` stays as an
+  option), so a CUPTI-only kernel at half of a 67 µs path is listed. Top segments of CUPTI-only launches read
+  `work <node> (opaque, CUPTI only)` with their own fix text; rows carry `source` and `opaque`. CUPTI-only launches show
+  their grid's CTA count (viewer, PNG, `launches`, `summary --launch`) instead of "1 CTAs", and CTA `-1` prints as `-`.
+  The viewer draws the documented dashed outline on every opaque work segment.
+- **Phase names**: a phase is named by the mark that ends it. Example 1's main-loop mark is now `mainloop` (it was
+  `epilogue`, so the 30 µs main loop read "epilogue"); the `ws_gemm` templates, the README snippet and
+  docs/instrumenting-kernels.md place `mainloop` after the loop and `epilogue` after the epilogue, and state the rule.
+  `examples/data/example1_map.json.gz` is regenerated on an H100 (CUDA 12.8) and `docs/img/example1.png` re-rendered from it.
+- **PNG without a browser** (matplotlib) is readable: launch names and CTA counts, µs on path segments, phase colors
+  and names, a legend, a time axis, counter strips with names (counters near 0 listed in one line), height fitted to
+  the content. Browser PNGs are cut to the page height.
+- **Viewer**: warp rows labelled (`<launch> CTA <c>` heading, `w<i> <role>` per row), blocks packed by time so labels
+  of different CTAs never collide; counters below 1 % all step drawn as thin rows.
+- `check-kernel`: `--build` / `--sass` without cuda-python prints what to install instead of a bare
+  ModuleNotFoundError; E003 names a pasted `...` placeholder; the sm_90 occupancy estimate rounds the register-limited
+  warps to the allocation granularity of 4 (80 registers x 160 threads: 4 CTAs per SM, as the driver says, not 5).
+- Question commands print `map: <file>` (JSON `map.file`) instead of `map: None`; `store` keeps the map's meta in the
+  index and the stored map (with `key` / `version`); Perfetto handoff slices are named `handoff <producer> -> <node>`
+  like the CLI.
+- README: the `include` link points to `src/ctamap/include` (and how to find it from an installed package).
+- docs/overhead.md: per-kernel table and the overhead on a real 8 x H100 decode step; `tests/gpu/overhead_kernels.py`
+  (run_gpu.sh step `kernels`; not yet run on a GPU) times every shipped kernel at Level 1 and full level, CuTe DSL kernels, CUPTI and PM
+  sampling.
+
 - Question commands for agents (docs/agent-guide.md "Question -> command"): `launches`, `path`, `ctas`, `phases`
   (schemas `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`, `ctamap.phases/1`), `summary --kernel RE`,
   `diff --by kind|op|node|layer|pair` and `diff --kernel RE`. Layers come from node names; draft (MTP) stages
@@ -20,7 +58,8 @@ All notable changes are listed here. Versions follow semantic versioning; schema
   output path on the first line as before, then one line of counts.
 - `summary` carries the counter overlay (`overlay` key, text tables): counters (mean/min, range over every GPU) during
   each top segment, each kernel kind's work on the path and each phase of the CTAs on the path; HBM-idle time (DRAM read
-  below `--hbm-low` while nothing computes or the path waits) with its largest intervals.
+  below `--hbm-low` while nothing computes or the path waits; printed as `hbm_idle_on_waits` since the fixes above)
+  with its largest intervals.
 - `summary --launch KERNEL[:N]`: one launch in detail, schema `ctamap.launch/1`.
 - Viewer (µSmith Figures 5 and 13): launches packed into rows by time (no overlapping lanes), CTAs without warp
   records drawn with the one role set the recorded CTAs carry (no more "unrecorded" rows), labels that never overlap

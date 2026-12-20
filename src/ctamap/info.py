@@ -5,7 +5,9 @@ map viewer (Figure 13, App. H) that the viewer, ``summary`` and ``diff`` show.
   four base marks ``start`` / ``waited`` / ``main`` / ``end``, or no records at all: Level 0-1) shows its whole work segment as
   one bar; where that bar is long, the map cannot say what the time inside it is. Summed per kernel (the node's kind:
   the same kernel in every layer) over the path's work segments of one map (one program on one rank); a kernel gets
-  the hint when its opaque time is >= ``OPAQUE_FRAC`` of the walked path AND >= ``OPAQUE_MIN_US``. Inform only: never
+  the hint when its opaque time is >= ``OPAQUE_FRAC`` of the walked path (relative, so a short step's unstamped
+  kernel is flagged as readily as a long step's; ``min_us`` adds an absolute floor, 0 by default). CUPTI-only kernels
+  (Level 0, ``cupti: true``) are opaque too: their bar is the kernel's interval, waits included. Inform only: never
   a failure.
 - ``compute_gaps(m)``: the times when no compute CTA on the GPU works (µSmith's amber bands: "no compute warp on the
   GPU is working"): the complement of the union of every non-communication node's CTA work intervals
@@ -21,9 +23,10 @@ from __future__ import annotations
 
 from typing import Mapping, Optional, Sequence
 
-# "opaque" hint: opaque span >= 5 % of the walked path AND >= 50 µs, per map. Inform only.
+# "opaque" hint: opaque span >= 5 % of the walked path, per map (relative; OPAQUE_MIN_US is an optional absolute
+# floor, off by default). Inform only.
 OPAQUE_FRAC = 0.05
-OPAQUE_MIN_US = 50.0
+OPAQUE_MIN_US = 0.0
 OPAQUE_TOP_BELOW = 5  # the text output also lists this many opaque kernels below the threshold
 OPAQUE_ADVICE = "add CTAMAP_ROLE / CTAMAP_PHASE marks (instrumentation Level 2-3) to see inside"
 BASE_PHASES = ("start", "waited", "main", "end")  # what Level 1 records without any named phase
@@ -56,6 +59,33 @@ def is_opaque(node: Mapping) -> bool:
     return not named_phases(node)
 
 
+def is_cupti_only(node: Mapping) -> bool:
+    """A launch known only from its CUPTI interval (Level 0: no stamps, no per-CTA records)."""
+    return node.get("source") == "cupti" or bool(node.get("cupti"))
+
+
+def grid_ctas(node: Mapping) -> Optional[int]:
+    """The number of CTAs the launch grid holds (product of ``grid``), or None when the grid is unknown."""
+    g = node.get("grid")
+    if not g:
+        return None
+    try:
+        n = 1
+        for x in (g if isinstance(g, (list, tuple)) else [g]):
+            n *= int(x)
+        return n if n > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def cta_count_text(node: Mapping) -> str:
+    """How many CTAs a launch has, for labels: the recorded CTAs, or for a CUPTI-only launch its grid."""
+    if is_cupti_only(node) or not node.get("ctas"):
+        n = grid_ctas(node)
+        return (f"{n} CTAs" if n else "grid unknown") + ", CUPTI only"
+    return f"{len(node['ctas'])} CTAs"
+
+
 def opaque(m: Mapping, frac: float = OPAQUE_FRAC, min_us: float = OPAQUE_MIN_US,
            top_below: int = OPAQUE_TOP_BELOW) -> dict:
     """Opaque work on the critical path per kernel. Returns {"span_us", "threshold", "hints": [...], "below":
@@ -85,7 +115,7 @@ def opaque(m: Mapping, frac: float = OPAQUE_FRAC, min_us: float = OPAQUE_MIN_US,
         a["main_us"] += main_part
         a["segments"] += 1
         a["nodes"].add(s["node"])
-        a["cupti"] = a["cupti"] or bool(nd.get("cupti"))
+        a["cupti"] = a["cupti"] or is_cupti_only(nd)
         if d > a["longest"][1]:
             a["longest"] = (s["node"], d)
     rows = []
@@ -95,7 +125,7 @@ def opaque(m: Mapping, frac: float = OPAQUE_FRAC, min_us: float = OPAQUE_MIN_US,
         text = (f"main {a['opaque_us']:.0f} µs of {a['kernel']} is opaque ({f:.1%} of the {span:.0f} µs path, "
                 f"{len(a['nodes'])} launches, {why}); {OPAQUE_ADVICE}")
         rows.append({"kernel": a["kernel"], "opaque_us": round(a["opaque_us"], 3), "main_us": round(a["main_us"], 3),
-                     "frac": round(f, 4), "segments": a["segments"], "nodes": len(a["nodes"]),
+                     "frac": round(f, 4), "segments": a["segments"], "nodes": len(a["nodes"]), "cupti": a["cupti"],
                      "longest_node": a["longest"][0], "longest_us": round(a["longest"][1], 3),
                      "hint": a["opaque_us"] >= min_us and f >= frac, "text": text})
     rows.sort(key=lambda r: -r["opaque_us"])
@@ -107,8 +137,8 @@ def opaque(m: Mapping, frac: float = OPAQUE_FRAC, min_us: float = OPAQUE_MIN_US,
 
 def render_opaque_text(o: Mapping, label: str = "") -> str:
     th = o["threshold"]
-    head = (f"opaque main{(' ' + label) if label else ''} (hint: >= {th['frac']:.0%} of the path and "
-            f">= {th['min_us']:.0f} µs; inform only)")
+    floor = f" and >= {th['min_us']:g} µs" if th.get("min_us") else ""
+    head = f"opaque main{(' ' + label) if label else ''} (hint: >= {th['frac']:.0%} of the path{floor}; inform only)"
     lines = [head]
     if not o["hints"]:
         lines.append("  no kernel above the threshold")

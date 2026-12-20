@@ -17,22 +17,22 @@ much). Decide whether a change is kept on the unstamped step time.
 |---|---|
 | time axis | µs; 0 = this GPU's first CTA start, or on several GPUs the median GPU's first stamp after the clock fit |
 | critical path ribbon | the top strip: every path segment in time, red work, orange handoff, purple slot, dark launch (readable when zoomed out) |
-| row / lane | one lane per launch; launches that overlap in time go to different rows (packed by time; "rows ≤" caps the count). The launch name and CTA count sit above the lane, truncated or dropped where there is no room (hover for all of it) |
+| row / lane | one lane per launch; launches that overlap in time go to different rows (packed by time; "rows ≤" caps the count). The launch name and CTA count sit above the lane, truncated or dropped where there is no room (hover for all of it); a launch known only from CUPTI shows its grid's CTA count and "CUPTI only" |
 | row inside a lane | one **job**: CTAs whose warps have the same roles (hover: `[CTAs a-b] (n)`). Without a stored `jobs` field, CTAs without warp records are drawn with the one role set the recorded CTAs carry |
 | light band | the job's CTAs from the first release to the last end |
 | gray box | a CTA resident but not yet released (start to `waited`) |
 | colored box | the CTA's work (kind color); darker until `main`, lighter after |
 | thick / thin lane | compute warps / loader warps of the CTA on the path (Level 2 roles); on CTAs with warp records colored by phase (median over the lane's warps, a phase from the previous mark to its own), names inside where they fit |
-| red outline | the critical path; each segment's µs in red above the lane where it fits (labels never overlap: µs first, then names); dashed = opaque (no named phases) |
+| red outline | the critical path; each segment's µs in red above the lane where it fits (labels never overlap: µs first, then names); dashed = opaque: no named phases, or a CUPTI-only launch (its bar is the whole kernel interval, waits included) |
 | gray hatch | **producer still working**: the CTA was resident and waiting while its producer worked (overlapped: not part of the span) |
 | orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight) |
 | purple hatch | **SM slot**: the CTA waited for a CTA of another launch to leave its SM |
 | dark hatch | **launch**: before the first kernel started |
 | amber band | no compute warp on the GPU works (communication kernels do not count) |
 | purple outline | a perturbed kernel: its stamped duration moved more than the threshold |
-| counter strips | right under the lanes on the same axis, DRAM read first (taller), then DRAM write, SM active, tensor pipe, warps active, L2, NVLink; y scale 0-100 % of peak; hover a sample for every counter at that time |
+| counter strips | right under the lanes on the same axis, DRAM read first (taller), then DRAM write, SM active, tensor pipe, warps active, L2, NVLink; y scale 0-100 % of peak; a counter below 1 % over the whole step is a thin row marked "<1% all step"; hover a sample for every counter at that time |
 | every GPU | collapsed: one DRAM-read heat row per GPU (darker = higher); expanded (checkbox or click the heading): DRAM read, SM active, tensor per GPU |
-| warp rows | one row per warp of the CTAs on the path; color = phase (from the previous mark to its own); names where they fit; checkbox hides them |
+| warp rows | one block per CTA on the path (heading `<launch> CTA <c>`), one row per warp labelled `w<i> <role>` on its left; color = phase (named by the mark that ends it); blocks that do not overlap in time share a band; checkbox hides them |
 | per-GPU table | walked µs, no-compute µs and %, opaque kernels, per GPU |
 
 Hover anything for its numbers. Click a path segment: its **producer chain** (the path from the start to it) stays,
@@ -49,7 +49,7 @@ is ~50 MB; one launch is under 100 kB). Times are on the map's axis, the µs tha
 | Track | Meaning |
 |---|---|
 | process `GPU r (key version)` | the map's GPU; `GPU r (counters only)`: another GPU's counter strips (its kernels are in its own map) |
-| `critical path` | one slice per path segment, `<kind> <node> <µs>` (work, handoff, slot, launch); args: CTA, producer, producer-working µs |
+| `critical path` | one slice per path segment, named as `summary` / `path` name it: `work <node> <µs>`, `handoff <producer> -> <node> <µs>`, `slot <node> <µs>`, `launch <node> <µs>`; args: CTA, producer, producer-working µs |
 | `no compute` | the amber intervals: no compute CTA on the GPU works |
 | `<kind> [<job>] compute lane` | per kernel on the path and CTA job: one slice per launch (first start .. last end of the job's CTAs); inside it the phases of the CTA on the path (median over its compute warps; without warp records its `wait` and `work`); `#2` = a second track for launches that overlap in time |
 | `<kind> [<job>] loader lane` | the same launch's loader-warp phases (Level 2 roles whose name says load / TMA / producer) |
@@ -78,30 +78,39 @@ The split says what kind of change can shorten a segment:
 `examples/data/example1_map.json.gz` (`ctamap summary` / `ctamap view` it): a step of three kernels on one stream.
 `scale` (elementwise, normal build: its bar comes from CUPTI), then `pc` (a warp-specialized kernel: one loader warp
 fills shared-memory tiles for four compute warps; Level 3) launched with PDL, then `reduce` (Level 1) launched with
-PDL; `pc` triggers its dependents right after its own wait, so `reduce` becomes resident early.
+PDL; `pc` triggers its dependents right after its own wait, so `reduce` becomes resident early. `pc`'s compute warps
+mark `first_full` when the first tile is ready and `mainloop` right after the tile loop, so the phase `mainloop` is the
+main loop (a phase is named by the mark that ends it).
 
 ```
-path_us: 70.6 = work 69.5 + handoff 1.1 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 32.2
-perturbation: step unstamped 68.544 µs, stamped 71.648 µs, delta 4.53%; kernels over 5.0%: pc, reduce
-top_segments:   37.73 µs  work scale | 30.69 µs  work pc | 1.09 µs  work reduce | 1.06 µs  handoff pc -> reduce
-overlapped_waits: 29.92 µs  producer-working pc -> reduce | 2.30 µs  producer-working scale -> pc
-no_compute: 1.0 µs (1.4% of path)
+path_us: 67.0 = work 65.9 + handoff 1.1 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 30.1
+perturbation: step unstamped 67.632 µs, stamped 69.76 µs, delta 3.15%; kernels over 5.0%: pc, reduce
+top_segments:   34.78 µs  work scale (opaque, CUPTI only) | 29.76 µs  work pc | 1.38 µs  work reduce
+                1.09 µs  handoff pc -> reduce
+overlapped_waits: 28.70 µs  producer-working pc -> reduce | 1.44 µs  producer-working scale -> pc
+no_compute: 1.0 µs (1.5% of path)
+dram_low: DRAM read < 10% for 61.0 µs = 91.1% of the 67.0 µs step
+hbm_idle_on_waits: 1.1 µs (1.6% of path)
 ```
 
 Reading it:
 
-1. The path is `scale` -> `pc` -> `reduce`, almost all **work** (69.5 of 70.6 µs). The step is bound by the two big
+1. The path is `scale` -> `pc` -> `reduce`, almost all **work** (65.9 of 67.0 µs). The step is bound by the two big
    kernels' own code; there is little synchronization to win.
-2. `reduce` sat resident for 29.9 µs while `pc` still worked (gray hatch, **producer still working**). That is not
+2. `scale` is **opaque, CUPTI only**: it runs its normal build, so its 34.8 µs bar is its whole kernel interval. Here
+   it is the first kernel and waits for nothing, but in general stamp such a kernel (Level 1) before calling it slow.
+3. `reduce` sat resident for 28.7 µs while `pc` still worked (gray hatch, **producer still working**). That is not
    `reduce`'s problem: making `reduce` start earlier gains nothing; making `pc` faster shortens the step.
-3. After `pc` finished, `reduce` still needed 1.06 µs to be released (orange, **handoff**): the grid-completion release
+4. After `pc` finished, `reduce` still needed 1.09 µs to be released (orange, **handoff**): the grid-completion release
    of a PDL dependency plus the memory flush. A per-tile flag or fusing `reduce` into `pc`'s epilogue is the kind of
    change that removes it; a proposal would name `handoff pc -> reduce` with a target near 0.
-4. `pc`'s warp lanes (below the tracks) show the loader warp's thin lane ending before the compute warps' lanes: the
+5. `pc`'s warp rows show the compute warps in `mainloop` for 29.8 µs and the loader warp's lane ending earlier: the
    compute warps, not the loads, bound each tile; the ACC phases in the map (`acc`) give the summed load and compute
    time per warp.
-5. The header says `pc` and `reduce` ran 7 % / 8 % longer stamped (reduce's own time +0.5 µs): read their segment
-   lengths with that in mind, and quote 68.5 µs (unstamped) as the step time.
+6. DRAM read stays below 10 % for 91 % of the step (`dram_low`): the step is not bandwidth-bound. `hbm_idle_on_waits`
+   is only 1.1 µs because it counts just the times nothing computes or the path waits; do not read it as "HBM busy".
+7. The header says `pc` and `reduce` moved more than 5 % stamped (reduce's own time +0.7 µs): read their segment
+   lengths with that in mind, and quote 67.6 µs (unstamped) as the step time.
 
 ## Several GPUs
 
@@ -112,5 +121,8 @@ GPU's critical path.
 
 ## Opaque kernels
 
-A kernel on the path without named phases (Level 0-1) is one bar: the map cannot say what the time inside it is. The
-header lists the opaque kernels above 5 % of the path and 50 µs; add Level 2-3 marks to the largest ones.
+A kernel on the path without named phases (Level 0-1) is one bar: the map cannot say what the time inside it is. A
+CUPTI-only kernel (Level 0) is the strongest case: its bar is the kernel's whole interval, so a wait inside it reads as
+work (`summary` marks it `work <node> (opaque, CUPTI only)`). The header and `summary` list the opaque kernels whose
+opaque time is at least 5 % of the walked path, relative to the step, so a short step's unstamped kernel is listed as
+readily as a long step's. Stamp CUPTI-only kernels (Level 1) and add Level 2-3 marks to the largest stamped ones.

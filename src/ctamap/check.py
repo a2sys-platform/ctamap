@@ -313,7 +313,11 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         if not stm or not re.fullmatch(r"CTAMAP_START\s*\(\s*\)\s*;", stm[0][2]):
             F("E002", stm[0][0] if stm else a, "the first statement must be CTAMAP_START();")
         if not stm or not re.fullmatch(r"CTAMAP_END\s*\(\s*\)\s*;", stm[-1][2]):
-            F("E003", stm[-1][0] if stm else b, "the last statement must be CTAMAP_END();")
+            last = " ".join(stm[-1][2].split()) if stm else ""
+            hint = ("; a '...' placeholder is not code (it joins the statements around it): replace it before checking"
+                    if "..." in last else "")
+            F("E003", stm[-1][0] if stm else b, "the last statement must be CTAMAP_END(); found "
+              f"'{last if len(last) <= 60 else last[:28] + ' ... ' + last[-28:]}'{hint}")
         for m in re.finditer(r"\breturn\b", body):
             pos = a + 1 + m.start()
             k = pos - 1
@@ -468,7 +472,9 @@ def occupancy_sm90(regs: int, smem: int, threads: int) -> int:
     """CTAs per SM on H100 (sm_90) from the per-thread registers, per-CTA shared memory and block size."""
     warps = -(-threads // 32)
     per_warp = -(-max(regs, 1) * 32 // 256) * 256
-    by_regs = (65536 // (per_warp * warps)) if per_warp * warps else 32
+    # warps the register file holds, rounded down to the warp allocation granularity (4 on sm_90; the CUDA occupancy
+    # calculator's rule): 80 registers x 5 warps gives 24 warps = 4 CTAs, as the driver reports, not 25 // 5 = 5
+    by_regs = ((65536 // per_warp) // 4 * 4) // warps if per_warp else 32
     by_warps = 64 // warps
     by_smem = (233472 // (smem + 1024)) if smem else 32
     return max(0, min(32, by_regs, by_warps, by_smem))
@@ -540,6 +546,13 @@ def check_file(path: str, build: bool = False, sass: bool = False, warps: int = 
 
                 idt = codegen.off_identity(src, rep.kernels, arch)
                 rep.build = {"off_identity": idt, "ok": idt["identical"]}
+        except ImportError as ex:
+            msg = str(ex).split(": ctamap ")[0]
+            rep.build = {"ok": False, "error": f"--build / --sass need NVRTC from cuda-python on Linux (no GPU needed): "
+                                              f"pip install -e '.[gpu-cu12]' (CUDA 12) or '.[gpu-cu13]' (CUDA 13); "
+                                              f"if it is installed, see README 'On a GPU machine' (an older "
+                                              f"cuda-python can break cuda-bindings); the static rules above ran "
+                                              f"without it ({type(ex).__name__}: {msg})"}
         except Exception as ex:  # noqa: BLE001
             rep.build = {"ok": False, "error": f"{type(ex).__name__}: {ex}"}
     return rep

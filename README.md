@@ -21,7 +21,7 @@ What a map shows (µSmith App. H item -> ctamap):
 | waits: producer still working vs handoff | gray vs orange hatch (+ SM slot and launch) |
 | amber bands: no compute warp working | no-compute bands; µs and % per GPU |
 | clocks of several GPUs aligned by one latency fitted to matched sends / receives | `clocks.fit_one_latency`; residual reported |
-| DRAM / compute utilisation on the same axis (CUPTI samples) | counter strips from CUPTI PM sampling (DRAM, SM, tensor, NVLink, L2...); `summary` prints them per segment, kind and phase, plus HBM-idle time |
+| DRAM / compute utilisation on the same axis (CUPTI samples) | counter strips from CUPTI PM sampling (DRAM, SM, tensor, NVLink, L2...); `summary` prints them per segment, kind and phase, plus the share of the step with DRAM nearly idle |
 | a map per version, compared segment by segment; proposals name the segment and the target | `ctamap store`, `ctamap diff`, `ctamap propose` |
 | the timer writes slow the step: the measurement without them decides | perturbation block in every map, outlined in the viewer, printed by `summary` |
 
@@ -31,7 +31,7 @@ No GPU needed to look at maps:
 
 ```bash
 git clone <this repository> ctamap && cd ctamap
-pip install -e .[test]             # numpy, pytest, matplotlib (PNG without a browser)
+pip install -e '.[test]'           # numpy, pytest, matplotlib (PNG without a browser); quote the brackets (zsh)
 pytest -q                          # CPU tests, a few seconds
 ctamap summary examples/data/example1_map.json.gz     # a map measured on an H100 by example 1
 ctamap view examples/data/example1_map.json.gz -o map.html     # open map.html in a browser (works offline)
@@ -39,38 +39,59 @@ ctamap export examples/data/example1_map.json.gz --perfetto trace.json   # open 
 ctamap launches examples/data/example1_map.json.gz      # agents: question commands (docs/agent-guide.md)
 ```
 
-On a GPU machine (CUDA 12.x/13.x, H100 tested):
+On a GPU machine (Linux, H100 tested). The GPU extras pin `cuda-python` and `cupti-python` to the CUDA major version
+of your torch build, so pick the one that matches it. Remove a preinstalled `cuda-python` first: older releases (NGC
+PyTorch images ship 12.6) own files that `cuda-bindings` also installs, and upgrading in place deletes them
+(`No module named 'cuda'`):
 
 ```bash
-pip install -e .[gpu]              # torch, cuda-python, cupti-python (match your CUDA major version)
-python examples/01_producer_consumer/run.py --out out/ex1          # one GPU: map, viewer, PNG, Perfetto, summary
-python examples/02_two_gpu_sendrecv/run.py --out out/ex2           # two GPUs: clocks aligned from sends/receives
+python -c "import torch; print(torch.version.cuda)"   # 12.x -> gpu-cu12, 13.x -> gpu-cu13
+pip uninstall -y cuda-python cuda-bindings          # harmless when they are not installed
+pip install -e '.[gpu-cu12]'       # CUDA 12 (e.g. NGC PyTorch 25.01); CUDA 13: pip install -e '.[gpu-cu13]'
+python examples/01_producer_consumer/run.py --out out/ex1 --counters   # one GPU: map, viewer, PNG, Perfetto, summary
 ctamap summary out/ex1/map.json.gz
+ctamap check-kernel templates/cuda/ws_gemm.cu --build --sass --warps 9   # rules + both builds compared (NVRTC)
+python examples/02_two_gpu_sendrecv/run.py --out out/ex2           # two GPUs: clocks aligned from sends/receives
 ```
 
-Instrumenting your own kernel (CUDA C++):
+`--counters` adds the hardware counter strips (DRAM, SM, tensor, L2, NVLink; CUPTI PM sampling) that the image above
+and `summary`'s overlay show; it needs `g++` and CUPTI's headers (CUPTI 12.6 or later), found in the CUDA toolkit
+(`$CUDA_HOME/extras/CUPTI` or `$CUDA_HOME/targets/<arch>`) or in the `nvidia-cuda-cupti` wheel; else set `CUPTI_HOME`. Without it the map has no counter strips. A machine without a browser gets `out/ex1/map.png` from
+matplotlib; `map.html` is the interactive viewer.
+
+Instrumenting your own kernel (CUDA C++). **A phase is named by the mark that ends it**: it runs from the previous
+mark the warp passed to its own mark. So put `CTAMAP_PHASE(mainloop)` right after the main loop, not before it:
 
 ```cpp
-#include <ctamap/ctamap.cuh>                       // add -I<ctamap>/include
+#include <ctamap/ctamap.cuh>    // add -I<ctamap>/include (a link to src/ctamap/include, the header the package ships)
 CTAMAP_PHASES(mainloop, epilogue);
 
-__global__ void my_kernel(const float* x, float* y CTAMAP_PARAM) {
+extern "C" __global__ void my_kernel(const float* x, float* y, int n CTAMAP_PARAM) {
   CTAMAP_START();
-  asm volatile("griddepcontrol.wait;" ::: "memory");
+  asm volatile("griddepcontrol.wait;" ::: "memory");   // wait for the producer kernel (PDL)
   CTAMAP_WAITED();
-  for (...) { ...; CTAMAP_PHASE_LAST(mainloop); }
-  CTAMAP_PHASE(epilogue);
-  ...
+  float acc = 0.f;
+  for (int t = 0; t < n; t += blockDim.x) {            // the main loop
+    if (t + threadIdx.x < n) acc += x[blockIdx.x * n + t + threadIdx.x];
+    CTAMAP_PHASE_LAST(mainloop);                       // phase "mainloop" = waited .. the end of the last pass
+  }
+  if (threadIdx.x == 0) y[blockIdx.x] = acc;           // the epilogue
+  CTAMAP_PHASE(epilogue);                              // phase "epilogue" = mainloop .. here
   CTAMAP_END();
 }
 ```
 
 ```bash
-ctamap check-kernel my_kernel.cu --build --sass    # rules + both builds compared + off build == uninstrumented
+ctamap check-kernel my_kernel.cu                    # the rules (any machine)
+ctamap check-kernel my_kernel.cu --build --sass     # + both builds compared, off build == uninstrumented (Linux, NVRTC)
 ```
 
 Then build it twice (normal, and with `-DCTAMAP=1 -DCTAMAP_WARPS=<n>`), give the stamped launch its slice of a
 `ctamap.Session` buffer, and call `Session.build(...)` - see [docs/collecting.md](docs/collecting.md).
+
+`include/` at the top of the repository is a symbolic link to `src/ctamap/include/`; tools that do not follow links
+(some copy and archive tools on Windows) should take `src/ctamap/include/` instead. From an installed package:
+`python -c "import ctamap, os; print(os.path.join(os.path.dirname(ctamap.__file__), 'include'))"`.
 
 ## Documentation
 
@@ -97,6 +118,10 @@ docs/                  documentation
 
 ## Status
 
-0.1.0, unreleased. Tested on H100 SXM (CUDA 13.0, driver 580). The core needs only numpy; GPU features need torch,
-cuda-python and cupti-python; PM sampling needs the CUDA toolkit's CUPTI headers and a C++ compiler.
+0.1.0, unreleased. Tested on H100 SXM with CUDA 13.0 and CUDA 12.8 (NGC PyTorch 25.01), driver 580. The core needs
+only numpy; GPU features need torch, cuda-python and cupti-python of the same CUDA major version (the `gpu-cu12` /
+`gpu-cu13` extras); PM sampling needs CUPTI's headers (12.6 or later) and a C++ compiler.
+Overhead ([docs/overhead.md](docs/overhead.md)): about 0.5-0.7 µs per stamped launch at Level 1 (+5 % on a 29 µs
+warp-specialized kernel at Level 3, +40 % on a 1.8 µs reduction); on a real 8 x H100 decode step of ~770 launches,
+CUPTI alone +0.5 %, every kernel stamped +11 %, the studied kernels only about +7 %. Decide on unstamped times.
 License: Apache-2.0 proposed, **pending approval** (see LICENSE). Origins: see NOTICE.

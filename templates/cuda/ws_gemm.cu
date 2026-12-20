@@ -1,15 +1,17 @@
 // Template: warp-specialized GEMM - one producer warp (TMA or cp.async loads into a shared-memory ring) and MMA
 // consumer warpgroups. Copy the marks, not the math: the loads and the MMA below are placeholders that compile.
 //
-// Level 1: START / WAITED / END.  Level 2: ROLE(producer | consumer).  Level 3: 4 coarse phases, loop modes:
+// Level 1: START / WAITED / END.  Level 2: ROLE(producer | consumer).  Level 3: 5 coarse phases, loop modes.
+// A phase is named by the mark that ENDS it: it runs from the previous mark the warp passed to its own mark.
 //   load      ACC over the producer's tile loads   (time the producer spends issuing / waiting for loads, + count)
 //   mma       ACC over the consumers' MMA blocks   (time in MMA, + count of K tiles)
-//   first_k   FIRST: the first K tile is ready     (pipeline fill: start -> first_k)
-//   epilogue  after the main loop                  (epilogue = epilogue -> end)
+//   first_k   FIRST: the first K tile is ready     (pipeline fill: waited -> first_k)
+//   mainloop  right after the K loop               (main loop: first_k -> mainloop)
+//   epilogue  right after the epilogue's stores    (epilogue: mainloop -> epilogue)
 // Stamped build: -DCTAMAP=1 -DCTAMAP_WARPS=9 (1 producer warp + 2 consumer warpgroups of 4 warps).
 #include <ctamap/ctamap.cuh>
 
-CTAMAP_PHASES(load, mma, first_k, epilogue);
+CTAMAP_PHASES(load, mma, first_k, mainloop, epilogue);
 CTAMAP_ROLES(producer, consumer);
 
 #define STAGES 2
@@ -51,8 +53,9 @@ ws_gemm(const float* __restrict__ A, float* __restrict__ C, int k_tiles CTAMAP_P
       CTAMAP_ACC_END(mma);
       if (k + STAGES < k_tiles) bar_arrive(1 + STAGES + s, 288);
     }
-    CTAMAP_PHASE(epilogue);
+    CTAMAP_PHASE(mainloop);
     C[blockIdx.x * 256 + threadIdx.x] = acc;  // epilogue: convert, store (TMA store)
+    CTAMAP_PHASE(epilogue);
   }
   CTAMAP_END();  // every warp, producer included (it reaches here after its loop)
 }

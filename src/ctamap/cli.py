@@ -125,6 +125,10 @@ def _flt(a):
 
 
 def _emit(a, d, render) -> int:
+    if isinstance(d.get("map"), dict):  # name the map by its file (key / version come from its meta when stored)
+        d["map"]["file"] = a.map
+    if isinstance(d.get("vs"), dict) and isinstance(d["vs"].get("map"), dict) and getattr(a, "vs", None):
+        d["vs"]["map"]["file"] = a.vs
     print(json.dumps(d, indent=1, default=sorted) if a.json else render(d))
     return 0
 

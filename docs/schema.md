@@ -66,20 +66,27 @@ Maps written before the schema field existed (the engine ctamap came from) are r
 
 `schema`, `map` (`meta`, `nodes`, `stamped_nodes`, `cupti_nodes`, `unseen_nodes`, `missing_records`,
 `inverted_segments`, `timer_resolution_ns`), `path` (`span_us`, `work_us`, `handoff_us`, `slot_us`, `launch_us`,
-`producer_working_us`, `segments`), `top_segments` (`segment`, `kind`, `us`, `pct_of_path`, `fix`), `overlapped_waits`,
-`by_kind`, `no_compute` (`us`, `pct`, `gaps`, `longest_us`), `opaque`, `opaque_below`, `clock`, `perturbation`
+`producer_working_us`, `segments`), `top_segments` (`segment`, `kind`, `us`, `pct_of_path`, `fix`, `source`: `stamp` |
+`cupti` (the launch has no stamps: its work bar is the whole kernel interval), `opaque`: true for a work segment the
+map cannot see inside, CUPTI-only or without named phases and listed in `opaque`), `overlapped_waits`,
+`by_kind`, `no_compute` (`us`, `pct`, `gaps`, `longest_us`), `opaque` / `opaque_below` (`kernel`, `opaque_us`, `frac`
+of the path, `nodes`, `cupti`; `opaque` = at least 5 % of the path), `clock`, `perturbation`
 (`step`, `threshold_pct`, `flagged_kernels`, `flagged_nodes`, `top_segments_on_flagged_us`), `counters`
 (`labels`, `step_mean_pct`, `interval_ns`, `pass`), `decision_rule`, `overlay` (added; `null` without counters).
 Key order is fixed.
 
 `overlay`: the counter strips over the summary's items. `labels`, `short` (label -> column name), `interval_ns`,
-`gpus` (strips on this map: 1, or every GPU's from `rank_counters`), `rank`; `top_segments` (`segment`, `us`,
-`counters`, `ranks`), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`: during the kind's work segments on
-the path), `phases` (per kernel kind with warp records on the path: `kind`, `launches`, `ctas`, `lanes` (`compute` /
+`gpus` (strips on this map: 1, or every GPU's from `rank_counters`), `rank`, `low_threshold_pct` (`--hbm-low`);
+`top_segments` (`segment`, `us`, `counters`, `ranks`, `dram_read_low_pct`: % of the segment's time with DRAM read below
+the threshold), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`, `dram_read_low_pct`: during the kind's
+work segments on the path), `phases` (per kernel kind with warp records on the path: `kind`, `launches`, `ctas`, `lanes` (`compute` /
 `loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median warp,
-`at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (`threshold_pct`, `us`, `pct_of_path`,
-`no_compute_us`, `path_wait_us`, `intervals`, `largest`: `start`, `end`, `us`, `during`, `before`, `after` (path
-work), `ranks`). `counters`: label -> `mean` (time-weighted, % of peak) and `min` (one interval: the lowest sample inside
+`at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (text `hbm_idle_on_waits`; only the times when
+no compute CTA works or the path waits, with DRAM read below the threshold: `threshold_pct`, `scope`, `us`,
+`pct_of_path`, `no_compute_us`, `path_wait_us`, `intervals`, `largest`: `start`, `end`, `us`, `during`, `before`,
+`after` (path work), `ranks`), `dram_low` (the whole step, whatever ran: `threshold_pct`, `step_us`, `covered_us` (the
+part of the step the samples cover), `read` / `write` / `read_and_write`: `us`, `pct_of_step`; a key is absent when
+the map has no such strip). `counters`: label -> `mean` (time-weighted, % of peak) and `min` (one interval: the lowest sample inside
 it; several: the lowest per-interval mean; never above the mean); `ranks`: label -> `lo`, `hi`, `lo_rank`, `hi_rank`,
 `n` over the GPUs' means on the same interval. A phase runs from the previous mark the warp passed to its own mark
 (`waited`: resident, not yet released).
@@ -104,15 +111,16 @@ overlay tables, and adds `filter` (`kernel`, `segments`, `kinds`, `work_us`, `on
 
 ## Question commands (`launches`, `path`, `ctas`, `phases` with `--json`)
 
-Common fields: `schema`, `map` (`key`, `version`, `rank`, `span_us`, `nodes`, `path_segments`), `filter` (`kernel`,
+Common fields: `schema`, `map` (`file`: the map's path as given on the command line, `key`, `version` (from the
+map's meta; `ctamap store` sets them), `rank`, `span_us`, `nodes`, `path_segments`), `filter` (`kernel`,
 `name`, `layers`, `window`, `on_path`), `units` (`"us"`), `note` (stamped vs unstamped). Times are µs on the map's
 axis unless said otherwise. `op` = node name with the layer index replaced by `*`; `layer` = that index: an int for a
 main model layer, `"mtp<k>"` for a draft (MTP) stage, null when the name has none (`--by layer` groups: `"-"`).
 
 `ctamap.launches/1`: `during` (`name`, `start`, `end` or null), `counters` (overlay meta or null), `by`, `n_rows`,
 `totals` (`launches`, `us_sum`, `on_path_us`, `on_path_pct`), `rows` (without `--by`; issue order unless `--sort`):
-`i` (node index), `name`, `kind`, `layer`, `op`, `n` (launch index of its kind, issue order), `grid`, `ctas`,
-`source`, `start` (first CTA start), `waited_first`, `waited_last`, `end` (last CTA end), `us` (end - start),
+`i` (node index), `name`, `kind`, `layer`, `op`, `n` (launch index of its kind, issue order), `grid`, `ctas` (CTA
+records; for a CUPTI-only launch the grid's CTA count), `source` (`stamp` | `cupti`), `start` (first CTA start), `waited_first`, `waited_last`, `end` (last CTA end), `us` (end - start),
 `released_us` (end - waited_first), `cta_work_med_us`, `tail_us` (end - median CTA end), `after_prev_us` (waited_first
 - the previous launch's end in issue order), `prev`, `on_path_us`, `path` (`work`, `handoff`, `slot`, `launch`,
 `producer_working`, or null), `perturbed`, optional `skew` (`spread_us`, `last_rank`, `first_rank`), optional

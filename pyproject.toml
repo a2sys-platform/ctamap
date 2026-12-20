@@ -12,7 +12,10 @@ license = { text = "Not yet licensed: Apache-2.0 proposed, pending approval (see
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
-gpu = ["torch", "cuda-python", "cupti-python"]
+# GPU features: cuda-python (NVRTC, driver) and cupti-python must match the CUDA major version of torch.
+gpu-cu12 = ["torch", "cuda-python>=12.8,<13", "cupti-python>=12.8,<13", "matplotlib"]
+gpu-cu13 = ["torch", "cuda-python>=13,<14", "cupti-python>=13,<14", "matplotlib"]
+gpu = ["ctamap[gpu-cu13]"]  # kept for older instructions: the CUDA 13 set
 png = ["matplotlib"]
 cute = ["nvidia-cutlass-dsl"]
 triton = ["triton"]

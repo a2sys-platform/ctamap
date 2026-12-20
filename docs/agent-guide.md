@@ -53,6 +53,9 @@ layer index replaced by `*` (`l*.wo_a`, `layers.*.ffn.moe.w13`, `mtp*.wo_a`), to
 |---|---|
 | Where does the step's time go, what kind of fix does each piece need | `summary MAP` |
 | Path time / top segments / counters of kernel X only | `summary MAP --kernel RE` |
+| How much of the step is HBM nearly idle (per segment / kind too) | `summary MAP`: `dram_low`, column `rd<10%` |
+| HBM idle while nothing computes or the path waits (room to prefetch) | `summary MAP`: `hbm_idle_on_waits` |
+| Which kernels on the path the map cannot see inside | `summary MAP`: `opaque`, `(opaque, CUPTI only)` on top segments |
 | One launch in detail (row groups, phases per lane, counters) | `summary MAP --launch KERNEL[:N]` |
 | Per-launch (per-layer) times of X: start, release, end, duration, CTAs, grid, on the path? | `launches MAP --kernel RE` (or `--name`, `--layer`) |
 | The same summed / median / p90 per kernel kind, op or layer | `launches MAP --by kind\|op\|layer` |
@@ -82,16 +85,17 @@ agents use the text commands above (and their `--json`), not screenshots.
 ## Reading `summary`
 
 ```
-path_us: 70.6 = work 69.5 + handoff 1.1 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 32.2
-perturbation: step unstamped 68.544 µs, stamped 71.648 µs, delta 4.53%; kernels over 5.0%: pc, reduce
-decision: stamped map explains; decide keeps on the unstamped step time (68.544 µs)
+path_us: 67.0 = work 65.9 + handoff 1.1 + slot 0.0 + launch 0.0; producer-working (overlapped, not added) 30.1
+perturbation: step unstamped 67.632 µs, stamped 69.76 µs, delta 3.15%; kernels over 5.0%: pc, reduce
+decision: stamped map explains; decide keeps on the unstamped step time (67.632 µs)
 top_segments (on the path; fix it calls for):
-      37.73 µs  53.5%  work scale  -> the kernel's own work: faster code (or less work) in scale
-       1.06 µs   1.5%  handoff pc -> reduce  -> producer finished, consumer not yet released: different synchronization...
+      34.78 µs  51.9%  work scale (opaque, CUPTI only)  -> CUPTI interval only (no stamps), so any wait inside scale...
+      29.76 µs  44.4%  work pc  -> the kernel's own work: faster code (or less work) in pc
+       1.09 µs   1.6%  handoff pc -> reduce  -> producer finished, consumer not yet released: different synchronization...
 overlapped_waits (consumer resident while producer worked; not on the span):
-      29.92 µs  producer-working pc -> reduce
-no_compute: 1.0 µs (1.4% of path) in 1 gaps, longest 1.0 µs
-opaque: none above the hint threshold
+      28.70 µs  producer-working pc -> reduce
+no_compute: 1.0 µs (1.5% of path) in 1 gaps, longest 1.0 µs
+opaque (kernels on the path the map cannot see inside, >= 5% of the path; ...): elementwise 34.8 µs (51.9%, CUPTI only)
 clock: 2 GPUs aligned by one latency 5340 ns over 64 pairs, median |residual| 522.5 ns      (example 2)
 ```
 
@@ -100,6 +104,10 @@ clock: 2 GPUs aligned by one latency 5340 ns over 64 pairs, median |residual| 52
   `diff` and `propose` use.
 - `by_kind` sums the path per kernel kind (the same kernel in every layer).
 - A large `producer-working X -> Y` says: X is the bottleneck, not Y.
+- `(opaque, CUPTI only)` after a work segment: the launch has no stamps, so its bar is the kernel's whole CUPTI
+  interval and any wait inside it counts as work. Stamp it (Level 1) before deciding it is slow code.
+  `(opaque, no named phases)`: stamped, but nothing inside the work is named. `opaque` lists the kernels whose opaque
+  time is at least 5 % of the path (relative to the step, so short steps are covered too).
 - `perturbation`: if the kernel you study is flagged (moved > 5 %), its stamped segments are less reliable; lower its
   level (`-DCTAMAP_LEVEL=1`) or stamp fewer kernels and compare.
 - `clock` (several GPUs): compare `median |residual|` with the waits you reason about; sub-µs waits below it are noise.
@@ -110,20 +118,34 @@ clock: 2 GPUs aligned by one latency 5340 ns over 64 pairs, median |residual| 52
 `interval_ns`): `mean/min` on this GPU, and `GPUs lo-hi` = the range of every GPU's mean over the same interval.
 
 ```
-overlay_by_kind (during the kind's work segments on the path):
-  kind                µs dram_rd dram_wr      sm  tensor   warps  nvl_rx  nvl_tx  | GPUs  dram_rd       sm
-  cu_moe_w13      1123.7  45/0     6/0    98/18    6/0    46/3     0/0     0/0    |         45-47    93-98
+dram_low (whole step, this GPU, whatever ran): DRAM read < 10% for 61.0 µs = 91.1% of the 67.0 µs step; DRAM write < 10% ...
+overlay_top_segments:
+  segment                        µs  rd<10% dram_rd dram_wr      sm  tensor   warps  nvl_rx  nvl_tx
+  work scale                   34.8     94%   4/0    20/3    90/25    0/0    21/2     0/0     0/0
+  work pc                      29.8     86%   5/0     6/0    98/79    0/0    26/13    0/0     0/0
 overlay_phases (CTAs on the path; a phase runs from the previous mark to its own; ...):
-  cu_moe_w13: 43 launches, 3 CTAs on the path; compute 8 warps (compute+epilogue)
-    compute mma     9.31  47/0     6/0    99/20    6/0    47/3     0/0     0/0    |         47-53    94-99
-hbm_idle: 1569.6 µs (22.9% of path) with DRAM read < 10% while no compute CTA works or the path waits, ...
+  gemv_ws: 1 launches, 1 CTAs on the path; compute 4 warps (consumer), loader 1 warps (loader)
+    compute mainloop        29.75   5/0     6/0    98/79    0/0    26/13    0/0     0/0
+hbm_idle_on_waits: 1.1 µs (1.6% of path) with DRAM read < 10% while no compute CTA works or the path waits, ...
 ```
+
+Two DRAM-idle figures answer two different questions; pick the one that matches yours:
+
+| Question | Read | Example 1 |
+|---|---|---|
+| How much of the step does HBM sit nearly idle, whatever runs? (is the step bandwidth-bound at all?) | `dram_low` (whole step), `rd<10%` column per segment / kind | 61.0 µs = 91 % of the step: HBM is not what bounds this step |
+| How much HBM time is wasted while nothing computes or the path waits? (prefetch / overlap the next weights) | `hbm_idle_on_waits` (JSON key `hbm_idle`, `scope` says so) and its largest intervals | 1.1 µs: there is almost no such gap to fill |
+
+A small `hbm_idle_on_waits` does not mean HBM is busy: in example 1 it is 1.1 µs while DRAM read stays below 10 % for
+91 % of the step.
 
 - A kernel on the path with low `dram_rd` and low `tensor` in its main phase is bound by neither HBM nor tensor pipes:
   latency, synchronization or too little parallelism (check `warps`).
 - `dram_rd` near the HBM roofline (~80-90 % on H100) in a phase: that phase is bandwidth-bound; fewer bytes win.
-- `hbm_idle` is time the HBM could be streaming the next weights: the largest intervals name the path work around them
-  (prefetch / overlap candidates). `--hbm-low PCT` changes the threshold (default 10 %).
+- `dram_low` and the `rd<10%` column: the share of the step (or of one segment / kind) with DRAM read below the
+  threshold, whatever ran. `hbm_idle_on_waits`: only the no-compute and path-wait times with DRAM read low, the time
+  the HBM could be streaming the next weights; its largest intervals name the path work around them (prefetch /
+  overlap candidates). `--hbm-low PCT` changes the threshold of both (default 10 %).
 - A wide `GPUs` range on one item: the GPUs do not do the same thing then (skew; compare `rank_counters` in the viewer).
 - Phases shorter than one sample (2 µs) read their neighbours too; trust phases of several samples.
 
@@ -150,7 +172,9 @@ never remove them.
 2. **Level 2** (warp-specialized kernels): `CTAMAP_ROLES(loader, mma);` at file scope, `CTAMAP_ROLE(loader);` at the
    top of each warp role's branch (whole warp, not inside `elect_one`).
 3. **Level 3** (the kernel under study): `CTAMAP_PHASES(fill, mainloop, epilogue);` - 3 to 5 coarse phases; inside
-   loops use `CTAMAP_PHASE_FIRST`, `CTAMAP_PHASE_LAST` or `CTAMAP_ACC_BEGIN/END`.
+   loops use `CTAMAP_PHASE_FIRST`, `CTAMAP_PHASE_LAST` or `CTAMAP_ACC_BEGIN/END`. A phase is named by the mark that
+   ends it (it runs from the previous mark to its own): put `CTAMAP_PHASE(mainloop)` right after the main loop and
+   `CTAMAP_PHASE(epilogue)` after the epilogue's stores.
 4. Start from a template (`templates/cuda/*.cu`, `templates/cute/*.py`) for warp-specialized GEMM, split-K, PDL
    consumer, all-reduce.
 5. Check: `ctamap check-kernel kernel.cu --build --sass` must print OK: every path reaches `CTAMAP_END`, `WAITED`

@@ -23,12 +23,16 @@ producer finished, the consumer is not yet released: different synchronization),
 consumer waits on a slow producer: the producer is the bottleneck), **slot** (no SM free: grid shape or overlap),
 **launch** (nothing started yet). Read the counters over the same interval before choosing a change: a main phase
 with low DRAM read and low tensor use is bound by latency, synchronization or too little parallelism; DRAM read near
-its roofline means fewer bytes win; HBM idle under a wait is time the next weights could already stream. A wide spread
+its roofline means fewer bytes win. Two DRAM-idle figures answer different questions: `dram_low` is the share of the
+whole step (and `rd<10%` of each segment) with DRAM nearly idle, whatever ran - is the step bandwidth-bound at all;
+`hbm_idle_on_waits` counts only the times nothing computes or the path waits - room to stream the next weights. A small
+`hbm_idle_on_waits` does not mean HBM is busy. A wide spread
 across GPUs on one item means the GPUs are not doing the same thing then (skew).
 
 ## What a map cannot tell
 
-Its times come from a stamped build: they rank and explain, the unstamped measurement decides (`summary` prints the
+A work segment marked `(opaque, CUPTI only)` is a kernel without stamps: its bar is its whole interval, waits
+included; stamp it before calling it slow code. Its times come from a stamped build: they rank and explain, the unstamped measurement decides (`summary` prints the
 perturbation when it was measured). Warp phases exist only for the CTAs that carry warp records; counters are
 device-wide samples every few µs, so a phase shorter than one sample reads its neighbours. A map is one step on one
 rank; say which step and shapes it was taken at.

@@ -10,9 +10,13 @@ one sample every ``interval_ns``).
 - ``phase_spans(node, cta)``: the named phases of one CTA per lane (compute warps / loader warps, Figure 13's thick and
   thin lanes). A phase's interval runs from the previous mark the warp passed to its own mark (``waited`` = resident,
   not yet released); per lane the median over its warps.
-- ``hbm_idle(m, ov)``: path time where DRAM read is below ``HBM_LOW_PCT`` while no compute CTA on the GPU works (amber)
-  or the path waits (handoff / slot / launch segments): total, the two parts, the largest intervals with the path work
-  before and after them.
+- ``dram_low(m, ov)``: the plain step-level figure: how much of the step (µs and %) DRAM read, DRAM write, and both were
+  below ``HBM_LOW_PCT`` on this GPU, whatever ran then. ``low_share(ivs, low)`` gives the same share for one item
+  (a path segment, a kernel kind's work), the ``rd<X%`` column of the text tables.
+- ``hbm_idle(m, ov)``: a narrower question (JSON key kept for compatibility; text ``hbm_idle_on_waits``): only the
+  times when no compute CTA on the GPU works (amber) or the path waits (handoff / slot / launch segments), and of
+  those the part with DRAM read below ``HBM_LOW_PCT``: total, the two parts, the largest intervals with the path work
+  before and after them. Time when a kernel computes with DRAM nearly idle is not in it (see ``dram_low``).
 - ``launch_detail(m, kernel, nth)``: one launch: its path segments, its counters, per CTA row group (job) the CTA-level
   wait / work / tail and, for CTAs with warp records, every phase per lane, each with counters.
 
@@ -296,8 +300,39 @@ def low_intervals(st: Strips, label: str, thr: float) -> list:
     return _union(ivs)
 
 
+def low_share(ivs: Sequence, low: Sequence) -> Optional[float]:
+    """% of the union of ``ivs`` covered by the ``low`` intervals (None for an empty item)."""
+    u = _union(tuple(x) for x in ivs)
+    tot = _len(u)
+    return round(100.0 * _len(_intersect(u, low)) / tot, 1) if tot > 0 else None
+
+
+def dram_low(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT) -> Optional[dict]:
+    """Step-level: the time in [0, span] with DRAM read / write / both below ``thr`` % on this GPU (µs and % of the
+    step), and ``covered_us``: the part of the step the counter samples cover."""
+    if not ov or not ov.me or not len(ov.me):
+        return None
+    st = ov.me
+    span = float(m.get("span_us") or 0.0)
+    step = [[0.0, span]]
+    out = {"threshold_pct": thr, "step_us": round(span, 3),
+           "covered_us": round(_len(_intersect(_union(zip(st.t0, st.t1)), step)), 3)}
+    lows = {}
+    for lab, key in (("dram_read_pct", "read"), ("dram_write_pct", "write")):
+        if lab in st.labels:
+            lows[key] = _intersect(low_intervals(st, lab, thr), step)
+            out[key] = {"us": round(_len(lows[key]), 3),
+                        "pct_of_step": round(100.0 * _len(lows[key]) / span, 1) if span else None}
+    if len(lows) == 2:
+        both = _intersect(lows["read"], lows["write"])
+        out["read_and_write"] = {"us": round(_len(both), 3),
+                                 "pct_of_step": round(100.0 * _len(both) / span, 1) if span else None}
+    return out if lows else None
+
+
 def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) -> Optional[dict]:
-    """Path time with DRAM read < ``thr`` % while no compute CTA works (amber) or the path waits."""
+    """Of the times when no compute CTA works (amber) or the path waits, the part with DRAM read < ``thr`` %. Not the
+    step's DRAM-idle time: a kernel computing with DRAM nearly idle is not counted (``dram_low`` counts it)."""
     if not ov or "dram_read_pct" not in ov.labels:
         return None
     span = float(m.get("span_us") or 0.0)
@@ -325,7 +360,8 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
         if len(ov.ranks) > 1:
             r["ranks"] = ov.over([(a, b)]).get("ranks", {}).get("dram_read_pct")
         rows.append(r)
-    return {"threshold_pct": thr, "us": round(_len(idle), 3), "pct_of_path": round(100 * _len(idle) / span, 2)
+    return {"threshold_pct": thr, "scope": "no-compute or path-wait times only (whole step: dram_low)",
+            "us": round(_len(idle), 3), "pct_of_path": round(100 * _len(idle) / span, 2)
             if span else None, "no_compute_us": round(_len(nc_part), 3), "path_wait_us": round(_len(w_part), 3),
             "intervals": len(idle), "largest": rows}
 
@@ -341,12 +377,17 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
         return None
     segs = segment_intervals(m)
     kw = kind_work_intervals(m)
-    seg_rows = [{"segment": r["segment"], "us": r["us"], **ov.over(segs.get(r["segment"], []))}
+    span = float(m.get("span_us") or 0.0)
+    rd_low = _intersect(low_intervals(ov.me, "dram_read_pct", hbm_low), [[0.0, span]]) if ov.me else []
+    has_rd = "dram_read_pct" in ov.labels
+    seg_rows = [{"segment": r["segment"], "us": r["us"], **ov.over(segs.get(r["segment"], [])),
+                 "dram_read_low_pct": low_share(segs.get(r["segment"], []), rd_low) if has_rd else None}
                 for r in top_segments]
     kind_rows = []
     for r in by_kind:
         ivs = kw.get(r["kind"], [])
-        kind_rows.append({"kind": r["kind"], "work_us": round(_len(ivs), 3), "segments": len(ivs), **ov.over(ivs)})
+        kind_rows.append({"kind": r["kind"], "work_us": round(_len(ivs), 3), "segments": len(ivs), **ov.over(ivs),
+                          "dram_read_low_pct": low_share(ivs, rd_low) if has_rd else None})
     nph = min(top, 5)
     phased = []
     nodes = {n["name"]: n for n in m.get("nodes", [])}
@@ -355,8 +396,9 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
     for r in by_kind:
         if r["kind"] in has_warps and len(phased) < nph:
             phased.append(r["kind"])
-    return {**ov.meta(), "top_segments": seg_rows, "by_kind": kind_rows, "phases": kind_phases(m, ov, phased),
-            "hbm_idle": hbm_idle(m, ov, hbm_low, top=max(3, min(top, 8)))}
+    return {**ov.meta(), "low_threshold_pct": hbm_low, "top_segments": seg_rows, "by_kind": kind_rows,
+            "phases": kind_phases(m, ov, phased), "hbm_idle": hbm_idle(m, ov, hbm_low, top=max(3, min(top, 8))),
+            "dram_low": dram_low(m, ov, hbm_low)}
 
 
 # ------------------------------------------------------------------------------------------- text
@@ -406,15 +448,38 @@ def render_text(ov: Mapping) -> list:
             "  min = lowest sample inside the interval, or the lowest per-interval mean when the item spans several"
             + (f"; GPUs = range of the {gp} GPUs' means over the same interval" if gp > 1 else "")]
     L = list(head)
+    thr = ov.get("low_threshold_pct", HBM_LOW_PCT)
+    lowcol = "dram_read_low_pct" in (ov["top_segments"][0] if ov["top_segments"] else {}) and "dram_read_pct" in \
+        ov["labels"]
+    lh = f"{f'rd<{thr:g}%':>8}" if lowcol else ""
+
+    def lc(r: Mapping) -> str:
+        if not lowcol:
+            return ""
+        v = r.get("dram_read_low_pct")
+        return f"{'-' if v is None else f'{v:.0f}%':>8}"
+
+    dl = ov.get("dram_low")
+    if dl:
+        parts = [f"DRAM read < {thr:g}% for {dl['read']['us']:.1f} µs = {dl['read']['pct_of_step']:.1f}% of the "
+                 f"{dl['step_us']:.1f} µs step"] if dl.get("read") else []
+        if dl.get("write"):
+            parts.append(f"DRAM write < {thr:g}% {dl['write']['us']:.1f} µs ({dl['write']['pct_of_step']:.1f}%)")
+        if dl.get("read_and_write"):
+            parts.append(f"both {dl['read_and_write']['us']:.1f} µs ({dl['read_and_write']['pct_of_step']:.1f}%)")
+        cov = (f"; samples cover {dl['covered_us']:.1f} µs of it" if dl["covered_us"] < 0.99 * dl["step_us"] else "")
+        L.append(f"dram_low (whole step, this GPU, whatever ran): {'; '.join(parts)}{cov}")
+        if lowcol:
+            L.append(f"  per item: column rd<{thr:g}% below = share of the item's time with DRAM read < {thr:g}%")
     W = _width([r["segment"] for r in ov["top_segments"]] + [r["kind"] for r in ov["by_kind"]], 24, 56)
     L.append("overlay_top_segments:")
-    L.append(table_header(ov, "segment", W, f"{'µs':>9}"))
+    L.append(table_header(ov, "segment", W, f"{'µs':>9}{lh}"))
     for r in ov["top_segments"]:
-        L.append(table_row(ov, r["segment"], W, r, f"{r['us']:9.1f}"))
+        L.append(table_row(ov, r["segment"], W, r, f"{r['us']:9.1f}{lc(r)}"))
     L.append("overlay_by_kind (during the kind's work segments on the path):")
-    L.append(table_header(ov, "kind", W, f"{'µs':>9}"))
+    L.append(table_header(ov, "kind", W, f"{'µs':>9}{lh}"))
     for r in ov["by_kind"]:
-        L.append(table_row(ov, r["kind"], W, r, f"{r['work_us']:9.1f}"))
+        L.append(table_row(ov, r["kind"], W, r, f"{r['work_us']:9.1f}{lc(r)}"))
     if ov.get("phases"):
         L.append("overlay_phases (CTAs on the path; a phase runs from the previous mark to its own; µs = mean over "
                  "the path CTAs of the lane's median warp; waited = resident before release):")
@@ -426,8 +491,9 @@ def render_text(ov: Mapping) -> list:
                 L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", W - 2, r, f"{r['us']:9.2f}"))
     h = ov.get("hbm_idle")
     if h:
-        L.append(f"hbm_idle: {h['us']:.1f} µs ({h['pct_of_path'] or 0:.1f}% of path) with DRAM read < "
-                 f"{h['threshold_pct']:.0f}% while no compute CTA works or the path waits, in {h['intervals']} intervals")
+        L.append(f"hbm_idle_on_waits: {h['us']:.1f} µs ({h['pct_of_path'] or 0:.1f}% of path) with DRAM read < "
+                 f"{h['threshold_pct']:g}% while no compute CTA works or the path waits, in {h['intervals']} intervals")
+        L.append("  (only those times; DRAM idle while kernels run is in dram_low above; JSON key hbm_idle)")
         L.append(f"  of it no compute {h['no_compute_us']:.1f} µs, path waits {h['path_wait_us']:.1f} µs (both counted "
                  f"once); largest, with the path work before .. after:")
         for r in h["largest"]:
@@ -494,8 +560,10 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
                      "path_ctas": sorted(ids & on_path), "cta_spans": cta_rows, "warp_ctas": len(warp_ctas),
                      "lanes": lanes})
     sname = lambda s: None if s is None else f"{s['kind']} {s['node']}"  # noqa: E731
+    cupti = MI.is_cupti_only(node)
     return {"schema": "ctamap.launch/1", "node": name, "kind": node.get("kind", name), "grid": node.get("grid"),
-            "ctas": len(node.get("ctas", [])), "start": round(t0, 3), "end": round(t1, 3), "us": round(t1 - t0, 3),
+            "ctas": (MI.grid_ctas(node) or len(node.get("ctas", []))) if cupti else len(node.get("ctas", [])),
+            "source": "cupti" if cupti else "stamp", "start": round(t0, 3), "end": round(t1, 3), "us": round(t1 - t0, 3),
             "launch_index": order.index(name) if name in order else None, "launches_on_path": len(order),
             "phases": node.get("phases", []), "roles": node.get("roles", []),
             "before": sname(prev_s), "after": sname(next_s), "segments": segs,
@@ -506,7 +574,9 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
 def render_launch(d: Mapping) -> str:
     ov = d["overlay"]
     L = [f"schema: {d['schema']}",
-         f"launch: {d['node']} ({d['kind']}), grid {d['grid']}, {d['ctas']} CTAs, [{d['start']:.2f}, {d['end']:.2f}] "
+         f"launch: {d['node']} ({d['kind']}), grid {d['grid']}, {d['ctas']} CTAs"
+         f"{' (CUPTI interval only: no stamps, no CTA records; waits inside count as work)' if d.get('source') == 'cupti' else ''}"
+         f", [{d['start']:.2f}, {d['end']:.2f}] "
          f"µs = {d['us']:.2f} µs; launch {d['launch_index']} of {d['launches_on_path']} of this kernel on the path",
          f"path around it: before {d['before'] or '-'}; after {d['after'] or '-'}",
          f"phases: {', '.join(d['phases'])}; roles: {', '.join(d['roles']) or '-'}"]
@@ -521,6 +591,10 @@ def render_launch(d: Mapping) -> str:
     L.append("row groups (jobs: CTAs whose warps have the same roles); CTA spans: wait = start..waited, work = "
              "waited..main (or end), tail = main..end; µs median [max] over the CTAs; counters over all of them:")
     for j in d["jobs"]:
+        if d.get("source") == "cupti":
+            L.append(f"  CUPTI interval {j['first_start']:.2f} .. {j['last_end']:.2f} µs (no CTA rows; stamp the kernel, "
+                     "Level 1, to see them)")
+            continue
         pc = f"; on the path: CTA {','.join(map(str, j['path_ctas']))}" if j["path_ctas"] else ""
         jn = j["job"] + (" (CTAs without warp records)" if j["job"] == "unrecorded" else "")
         L.append(f"  job {jn} [CTAs {_cut(j['ctas'], 60)}] ({j['n']}): first start {j['first_start']:.2f}, first released "

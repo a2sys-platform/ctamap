@@ -25,6 +25,20 @@ FIX = {
     "slot": "waited for an SM slot: grid larger than one wave or low occupancy in {node}",
     "launch": "time before the first kernel started (launch latency / host)",
 }
+# a work segment of a CUPTI-only launch is the kernel's whole interval: its waits are inside it
+FIX_CUPTI = ("CUPTI interval only (no stamps), so any wait inside {node} counts as work here: stamp it (Level 1) to "
+             "split them; as work: faster code (or less work) in {node}")
+
+
+def segment_label(r: Mapping) -> str:
+    """A top-segment row's name with what the map cannot see in it: ``work scale (opaque, CUPTI only)``."""
+    if r.get("kind") != "work":
+        return r["segment"]
+    if r.get("source") == "cupti":
+        return f"{r['segment']} (opaque, CUPTI only)"
+    if r.get("opaque"):
+        return f"{r['segment']} (opaque, no named phases)"
+    return r["segment"]
 
 
 def _seg_kind(name: str) -> tuple:
@@ -57,14 +71,22 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     segs = segments(m)
     keep = segment_matcher(m, kernel)
     krx = re.compile(kernel) if kernel else None
+    byname = {n["name"]: n for n in nodes}
+    op = info.opaque(m)
+    hinted = {h["kernel"] for h in op["hints"]}
     rows = []
     for name, us in sorted(segs.items(), key=lambda kv: -kv[1]):
         if keep and not keep(name):
             continue
         kind, prod, node = _seg_kind(name)
+        nd = byname.get(node) or {}
+        cupti = info.is_cupti_only(nd) if nd else False
+        fix = FIX_CUPTI if (kind == "work" and cupti) else FIX.get(kind, "")
         rows.append({"segment": name, "kind": kind, "us": round(us, 3),
                      "pct_of_path": round(100.0 * us / span, 2) if span else None,
-                     "fix": FIX.get(kind, "").format(node=node, prod=prod)})
+                     "fix": fix.format(node=node, prod=prod),
+                     "source": "cupti" if cupti else "stamp",
+                     "opaque": bool(nd) and kind == "work" and (cupti or info.kernel_of(nd) in hinted)})
     on_span = [r for r in rows if r["kind"] != "producer-working"][:top]
     overlapped = [r for r in rows if r["kind"] == "producer-working"][:max(3, top // 3)]
     by_kind = []
@@ -76,7 +98,6 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     by_kind.sort(key=lambda r: -r["on_path_us"])
     gaps = info.compute_gaps(m)
     longest = max((b - a for a, b in gaps["gaps"]), default=0.0)
-    op = info.opaque(m)
     clk = m.get("clock") or {}
     pert = m.get("perturbation") or None
     flagged = sorted(flagged_kinds(m)) if pert else []
@@ -109,9 +130,9 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         "by_kind": by_kind[:top],
         "no_compute": {"us": gaps["no_compute_us"], "pct": gaps["pct"], "gaps": gaps["n_gaps"],
                        "longest_us": round(longest, 3)},
-        "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["hints"]
+        "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["hints"]
                    if not krx or krx.search(h["kernel"])],
-        "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes")} for h in op["below"]
+        "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["below"]
                          if not krx or krx.search(h["kernel"])],
         "clock": ({"latency_ns": clk.get("latency_ns"), "residual_mad_ns": clk.get("residual_mad_ns"),
                    "pairs": clk.get("pairs"),
@@ -162,10 +183,10 @@ def render_text(s: Mapping) -> str:
         f = s["filter"]
         L.append(f"filter: --kernel {f['kernel']}: tables below keep only matching rows ({f['segments']} segments, "
                  f"{f['kinds']} kinds; matching kinds on the path {f['on_path_us']:.1f} µs, work {f['work_us']:.1f} "
-                 f"µs); path_us, no_compute, clock, hbm_idle are the whole map's")
+                 f"µs); path_us, no_compute, clock, dram_low, hbm_idle_on_waits are the whole map's")
     L.append("top_segments (on the path; fix it calls for):")
     for r in s["top_segments"]:
-        L.append(f"  {r['us']:9.2f} µs {r['pct_of_path'] or 0:5.1f}%  {r['segment']}  -> {r['fix']}")
+        L.append(f"  {r['us']:9.2f} µs {r['pct_of_path'] or 0:5.1f}%  {segment_label(r)}  -> {r['fix']}")
     if s["overlapped_waits"]:
         L.append("overlapped_waits (consumer resident while producer worked; not on the span):")
         for r in s["overlapped_waits"]:
@@ -178,10 +199,12 @@ def render_text(s: Mapping) -> str:
     L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
              f"{nc['longest_us']:.1f} µs")
     if s["opaque"]:
-        L.append("opaque (kernels on the path without named phases; add Level 2-3 marks): " + "; ".join(
-            f"{o['kernel']} {o['opaque_us']:.0f} µs ({o['frac']:.1%})" for o in s["opaque"]))
+        L.append(f"opaque (kernels on the path the map cannot see inside, >= {100 * info.OPAQUE_FRAC:.0f}% of the path; "
+                 "CUPTI only: stamp it (Level 1); stamped: add Level 2-3 marks): " + "; ".join(
+                     f"{o['kernel']} {o['opaque_us']:.1f} µs ({o['frac']:.1%}{', CUPTI only' if o.get('cupti') else ''})"
+                     for o in s["opaque"]))
     else:
-        L.append("opaque: none above the hint threshold")
+        L.append(f"opaque: none at >= {100 * info.OPAQUE_FRAC:.0f}% of the path")
     c = s.get("clock")
     if c and c.get("latency_ns") is not None:
         L.append(f"clock: {c['ranks']} GPUs aligned by one latency {c['latency_ns']:.0f} ns over {c['pairs']} pairs, "

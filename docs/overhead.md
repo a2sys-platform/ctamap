@@ -22,7 +22,7 @@ inside it weigh more.
 | L1, timer at start only | as L1, `%globaltimer` read once per warp | 64 | +3.1 % | +2.3 % | +1.7 % | +1.5 % |
 | L2 | + roles | 64 | +4.8 % | +2.9 % | +2.6 % | +1.7 % |
 | L3 | + 4 named phases; FIRST + ACC marks inside the tile loop | 60 | +6.7 % | +15.5 % | +3.3 % | +6.5 % |
-| L3 without the ACC marks | FIRST in the loop, epilogue after it | 64 | +4.7 % | +3.4 % | +2.3 % | +1.9 % |
+| L3 without the ACC marks | FIRST in the loop, `mainloop` after it | 64 | +4.7 % | +3.4 % | +2.3 % | +1.9 % |
 | L3, ACC on every 4th tile only | `CTAMAP_ACC_*_IF((t & 3) == 0)`, `CTAMAP_PHASE_IF(t == 0)` | 60 | +6.8 % | +15.7 % | +3.5 % | +6.6 % |
 | L3, direct stores | every mark also stored to global memory at once (the older design) | 61 | +8.8 % | +18.4 % | +4.2 % | +7.5 % |
 
@@ -32,6 +32,48 @@ unchanged. Occupancy and shared memory were unchanged in every variant (`ctamap 
 
 Tools: CUPTI activity tracing changed the unstamped step by +0.0 to +0.3 % (CUDA events, 5 x 200 steps). PM sampling
 runs in its own unstamped pass (see collecting.md) and is not stacked on the stamps.
+
+## Per kernel
+
+Each kernel's cost depends on its length and on where its marks sit. Measured on H100 SXM, CUDA 12.8 (NGC PyTorch
+25.01), driver 580: example 1's map pass, stamped vs unstamped step, 30 steps each, CUPTI kernel intervals, medians
+(`own` = the kernel's time after its producer finished). Registers and CTAs per SM: the loaded modules (example 1) or
+`ctamap check-kernel --build` (ptxas, the templates at their full level).
+
+| kernel | pattern | level | unstamped µs | delta µs | delta % | regs | CTAs/SM |
+|---|---|---|---|---|---|---|---|
+| `scale_kernel` (example 1) | element-wise, grid-stride, 264 CTAs | 0 (CUPTI only) | 36.27 | +0.19 | +0.5 (noise between passes) | - | - |
+| `pc_kernel` (example 1) | warp-specialized: 1 loader + 4 compute warps, 264 CTAs, 8 tiles | 3 (roles, FIRST + ACC in the tile loop) | 29.41 own | +1.51 | +5.1 | 80 -> 88 | 4 -> 4 |
+| `reduce_kernel` (example 1) | reduction, 132 CTAs x 8 warps | 1 (+ `MAIN`) | 1.76 own | +0.70 | +40 | 26 -> 32 | 8 -> 8 |
+| example 1 step | the three above | as above | 67.63 | +2.13 | +3.2 | | |
+| `ws_gemm` (template) | warp-specialized GEMM skeleton, 9 recorded warps | 3 | not timed | | | 32 -> 32 | 7 -> 7 |
+| `splitk_gemm` (template) | split-K partials + ticket | 3 | not timed | | | 31 -> 32 | 16 -> 16 |
+| `pdl_consumer` (template) | PDL consumer with prologue | 3 | not timed | | | 16 -> 24 | 8 -> 8 |
+| `allreduce_oneshot` (template) | one-shot all-reduce, 8 peers | 3 | not timed | | | 26 -> 32 | 16 -> 16 |
+| `exchange_kernel` (example 2) | send / receive with flags | 3 | not timed | | | 16 -> 24 | 16 -> 16 |
+
+The fixed Level 1 cost (about 0.5-0.7 µs per stamped launch) dominates short kernels (`reduce_kernel`: +40 % of
+1.8 µs) and fades on long ones (`pc_kernel`: +5 % of 29 µs, Level 3 included). `tests/gpu/overhead_kernels.py OUT`
+times every kernel above alone at Level 1 and at its full level (the cross-GPU ones in loopback on one GPU), the CuTe
+DSL kernels when `nvidia-cutlass-dsl` is installed, and the cost of CUPTI tracing and PM sampling on example 1's step;
+the rows marked "not timed" are what it adds.
+
+## On a real engine
+
+An earlier version of the engine ctamap was extracted from, serving DeepSeek-V4.1-Flash on 8 x H100: one speculative
+decode step, about 770 kernel launches of 14 kernel kinds, 6.037 ms unstamped (measured 2026-12-18).
+
+| What is on | Step |
+|---|---|
+| CUPTI kernel tracing only (Level 0 for every kernel) | +0.5 % |
+| every kernel stamped | +11.1 % (+12.8 % with CUPTI) |
+| PM sampling (counter strips) | about 0 |
+| selective stamping: the kernels under study stamped, the rest at their normal build | about +7 %; the unstamped kernels stay within +-2 % |
+
+Per kernel with every kernel stamped: the large GEMM / MoE kernels move +6 % to +22 % (MoE w13 +16 %, MoE w2 +16 %,
+attention projections +14 %, +19 %, +22 % and +6 %, all-reduce +12 %); small kernels move +37 % to +66 % (top-k
++37 %, combine +66 %), the fixed per-launch cost above. This is why a map's `perturbation` block is read before its
+segments, and why only the kernels under study are stamped.
 
 ## What the numbers decided
 

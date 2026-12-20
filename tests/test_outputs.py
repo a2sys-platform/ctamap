@@ -32,6 +32,9 @@ def test_perfetto_trace():
     assert any(x.startswith("no compute") for x in names)
     path = [e for e in ev if e.get("cat") == "path" and e["ph"] == "X"]
     assert len(path) == 7 and path[0]["dur"] == 300.0 and path[0]["name"] == "work l0.gemm 300.00 µs"
+    # handoffs are named as the CLI names them (summary, path, diff, propose)
+    ho = [e["name"] for e in path if e["args"]["segment_kind"] == "handoff"]
+    assert ho and all(" -> " in x for x in ho) and "handoff l0.gemm -> l0.attn 10.00 µs" in ho
     assert sum(1 for e in ev if e["ph"] in "sf") == 2 * 4  # gemm -> attn -> ar -> small -> l1.gemm
     c = perfetto.check(t)
     assert c["processes"] == 1 and c["flows"] == 4
@@ -154,3 +157,34 @@ def test_perfetto_window_keeps_path_launch_off_its_segment(tmp_path, capsys):
     out = str(tmp_path / "t.json")
     assert main(["export", str(p), "--perfetto", out, "--window", "0:100"]) == 0
     assert capsys.readouterr().out.splitlines()[0] == out
+
+
+def test_example1_cupti_only_kernel_is_marked_everywhere(capsys, tmp_path):
+    """Example 1's scale_kernel runs its normal build (CUPTI interval only, 52 % of a 67 µs path): the opaque hint is
+    relative to the path, top segments say "opaque, CUPTI only", and every output shows its grid, not "1 CTAs" / -1."""
+    from ctamap import info, mapjson, query, summary
+    from ctamap.cli import main
+    from ctamap.png import matplotlib_png
+    from ctamap.view import view_model
+
+    ex = os.path.join(os.path.dirname(__file__), "..", "examples", "data", "example1_map.json.gz")
+    m = mapjson.load(ex)
+    s = summary.summarize(m)
+    top = s["top_segments"][0]
+    assert top["segment"] == "work scale" and top["source"] == "cupti" and top["opaque"]
+    assert [(o["kernel"], o["cupti"]) for o in s["opaque"]] == [("elementwise", True)] and s["opaque"][0]["opaque_us"] < 50
+    t = summary.render_text(s)
+    assert "work scale (opaque, CUPTI only)" in t and "hbm_idle_on_waits:" in t and "dram_low (whole step" in t
+    assert s["overlay"]["dram_low"]["read"]["pct_of_step"] > 80 and s["overlay"]["hbm_idle"]["us"] < 2
+    vm = view_model(m)
+    sc = next(n for n in vm["nodes"] if n["name"] == "scale")
+    assert sc["nt"] == "264 CTAs, CUPTI only" and sc["opaque"] and sc["source"] == "cupti"
+    rows = {r["name"]: r for r in query.launches(m, query.Filter())["rows"]}
+    assert rows["scale"]["ctas"] == 264 and rows["scale"]["source"] == "cupti"
+    assert main(["path", ex]) == 0
+    out = capsys.readouterr().out
+    assert f"map: {ex}" in out and " -1 " not in out
+    assert info.named_phases(next(n for n in m["nodes"] if n["name"] == "pc")) == ["load", "compute", "first_full",
+                                                                                      "mainloop"]
+    p = matplotlib_png(m, str(tmp_path / "ex1.png"), title="example 1")
+    assert os.path.getsize(p) > 20000
