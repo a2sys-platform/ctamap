@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # GPU checks on an H100 machine with an NGC PyTorch image (torch, cuda-python, triton, nvcc): installs the optional
-# packages into $DEPS, then runs the given step(s): ex1 | ex2 | frontends | overhead | kernels | templates | cpu.
+# packages into $DEPS, then runs the given step(s): ex1 | ex2 | frontends | overhead | kernels | beforeafter |
+# templates | cpu.
 # Usage: bash tests/gpu/run_gpu.sh OUT_DIR STEP...
 set -uo pipefail
 OUT=$1; shift
@@ -29,6 +30,8 @@ for step in "$@"; do
       PYTHONPATH="$PYTHONPATH:$(dirname "$CP"):$DEPS/cute" python3 "$REPO/tests/gpu/smoke_frontends.py" || rc=1;;
     overhead) python3 "$REPO/tests/gpu/overhead.py" "$OUT/overhead" "200,20" || rc=1;;
     kernels) python3 "$REPO/tests/gpu/overhead_kernels.py" "$OUT/overhead_kernels" 8 30 || rc=1;;
+    beforeafter) ROUNDS=${ROUNDS:-16} python3 "$REPO/tests/gpu/overhead_before_after.py" "$OUT/before_after" \
+      "${BEFORE:-v0.1.0}" || rc=1;;
     templates) python3 -c "
 import sys, glob; sys.path.insert(0, '$REPO/src')
 from ctamap.check import check_file, render

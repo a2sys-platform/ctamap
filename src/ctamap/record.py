@@ -3,10 +3,13 @@ per-CTA / per-warp times.
 
 Formats (``Slot.fmt``):
 
-- ``ctamap1`` (``include/ctamap/ctamap.cuh``, ``ctamap.cute``): per CTA a 16-word header and ``warps`` warp records of
-  32 words each. Warp record word 0 = role + 1, words 1 + k = ``%clock64`` at phase k (0 start, 1 waited, 2 main,
-  3 end, 4.. named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word with bit 63 set is an
-  accumulated phase: bits 0..47 cycles, bits 48..62 the count (mod 2^15).
+- ``ctamap1`` (``include/ctamap/ctamap.cuh``, ``ctamap.cute``): per CTA a 16-word header slot and ``warps`` warp
+  records of 32 words each. Warp record word 0 = role + 1 in bits 0..15 (current writers also put %smid in bits
+  16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` at phase k (0 start,
+  1 waited, 2 main, 3 end, 4.. named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word
+  with bit 63 set is an accumulated phase: bits 0..47 cycles, bits 48..62 the count (mod 2^15). Older writers also
+  filled the 16-word CTA header (header warp's timers and clocks, %smid, CTA id, warps, ``MAGIC``); current ones leave
+  it empty and the CTA's start / waited / main / end / SM come from its warps. Both are read.
 - ``cta1`` (``ctamap.triton`` and the CTA-only legacy layout): the 16-word header only; slots 0..3 ``%globaltimer`` at
   start / waited / main / end, 4..7 ``%clock64`` at the same points, 8 ``%smid``, 9 cta id.
 - ``stamp2`` (legacy per-warp layout of the engine this tool came from): the ``cta1`` header with slots 10..12 =
@@ -24,7 +27,8 @@ from dataclasses import dataclass, field
 from statistics import median
 from typing import Mapping, Optional, Sequence
 
-MAGIC = 0x43544D4150310000  # ctamap.cuh CTAMAP_MAGIC ("CTMAP1")
+MAGIC = 0x43544D4150310000  # ctamap.cuh CTAMAP_MAGIC ("CTMAP1"): the CTA header of older writers
+WARP_MAGIC = 0xC7A2  # ctamap.cuh CTAMAP_WARP_MAGIC: bits 48..63 of warp word 0 (header-less records)
 STAMP2_MAGIC = 0x5354414D5032  # legacy per-warp layout
 HDR_WORDS = 16
 WARP_WORDS = 32
@@ -224,8 +228,15 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
             if sl.fmt == "ctamap1":
                 hdr_ok = hdr_ok and _u(r[MAGIC_SLOT]) == MAGIC and r[WARPS_SLOT] == sl.warps
                 warps = []
+                sm = r[SM] if hdr_ok else -1
                 for w in range(sl.warps):
                     q = r[HDR_WORDS + w * WARP_WORDS:HDR_WORDS + (w + 1) * WARP_WORDS]
+                    u0 = _u(q[0])
+                    if not hdr_ok:  # header-less record: the warp's word 0 identifies it
+                        if u0 >> 48 != WARP_MAGIC or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
+                            continue
+                        sm = (u0 >> 16) & 0xFFFF
+                    q = [u0 & 0xFFFF] + q[1:]  # role + 1
                     if not (q[1] and q[LANE_GT_START] and q[4]):
                         continue  # warp did not record (exited without CTAMAP_END, or beyond the block)
                     warps.append((w, q))
@@ -236,7 +247,13 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 if hdr_ok and r[G0] and r[G3]:  # a warp whose start is far outside this CTA's header window kept an
                     # older replay's record (it did not reach CTAMAP_END this time): drop it
                     warps = [(w, q) for w, q in warps if r[G0] - STALE_NS <= q[LANE_GT_START] <= r[G3] + STALE_NS]
-                if not hdr_ok or not warps:
+                elif not hdr_ok and warps:  # header-less: the CTA's warps start together; a much earlier start is a
+                    # warp that kept an older replay's record
+                    last = max(q[LANE_GT_START] for _, q in warps)
+                    warps = [(w, q) for w, q in warps if q[LANE_GT_START] >= last - STALE_NS]
+                    r = [0] * HDR_WORDS  # no header: CTA id, SM and main come from the warps
+                    r[CTA_ID], r[SM] = c, sm
+                if not warps:
                     missing.append((sl.name, c))
                     continue
                 rows.append(("w", c, r, warps))
@@ -316,8 +333,10 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 m = None
                 if r[C2] and r[C0] and r[G0]:
                     m = rel(r[G0], j) + (r[C2] - r[C0]) / ghz
-                    if not (s - 1000.0 <= m <= e + 1000.0):
-                        m = None
+                elif not r[G0]:  # header-less: the lowest recorded warp that passed main
+                    m = next((x.t[2] for x in ws if x.t[2] is not None), None)
+                if m is not None and not (s - 1000.0 <= m <= e + 1000.0):
+                    m = None
                 cs.append(CtaStamp(j, c, int(r[SM]), s, max(wt, s), m, max(e, s), tuple(ws)))
             else:
                 g0 = rel(r[G0], j)

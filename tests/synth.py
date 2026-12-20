@@ -1,8 +1,8 @@
 """Synthetic stamp buffers in the three record formats, written exactly as the kernel-side code writes them."""
 from __future__ import annotations
 
-from ctamap.record import (HDR_WORDS, LANE_GT_END, LANE_GT_START, LANE_GT_WAITED, MAGIC, STAMP2_MAGIC, WARP_WORDS,
-                           Layout)
+from ctamap.record import (HDR_WORDS, LANE_GT_END, LANE_GT_START, LANE_GT_WAITED, MAGIC, STAMP2_MAGIC, WARP_MAGIC,
+                           WARP_WORDS, Layout)
 
 BASE = 1_700_000_000_000_000_000  # a realistic %globaltimer value (ns): float64 has a 256 ns step here
 GHZ = 2.0  # cycles per ns in the synthetic records
@@ -12,10 +12,11 @@ def _s64(v: int) -> int:
     return v - (1 << 64) if v >= (1 << 63) else v
 
 
-def ctamap1(layout: Layout, ctas: dict, clk0: int = 10_000_000) -> list:
+def ctamap1(layout: Layout, ctas: dict, clk0: int = 10_000_000, header: bool = True) -> list:
     """ctas: {(node, cta): {"sm": int, "warps": {w: {"role": r or -1, "start": ns, "waited": ns or None,
     "end": ns, "phases": {k: ns}, "acc": {k: (cycles, count)}, "main": ns}}}} - times are ns after BASE; clocks run at
-    GHZ from clk0 at BASE (the same on every SM here)."""
+    GHZ from clk0 at BASE (the same on every SM here). ``header=True``: as older ctamap.cuh wrote it (CTA header from
+    warp 0, word 0 = role + 1); ``False``: as the current one (no header, word 0 = magic | cta | smid | role + 1)."""
     raw = [0] * layout.words
     for j, (sl, off) in enumerate(zip(layout.slots, layout.offsets)):
         for c in range(sl.ctas):
@@ -27,6 +28,8 @@ def ctamap1(layout: Layout, ctas: dict, clk0: int = 10_000_000) -> list:
             for w, wd in d["warps"].items():
                 q = [0] * WARP_WORDS
                 q[0] = wd.get("role", -1) + 1
+                if not header:
+                    q[0] = _s64(q[0] | (d["sm"] << 16) | ((c & 0xFFFF) << 32) | (WARP_MAGIC << 48))
                 q[1] = clk(wd["start"])
                 q[LANE_GT_START] = BASE + wd["start"]
                 if wd.get("waited") is not None:
@@ -42,7 +45,7 @@ def ctamap1(layout: Layout, ctas: dict, clk0: int = 10_000_000) -> list:
                     q[1 + k] = _s64((1 << 63) | ((n & 0x7FFF) << 48) | cyc)
                 for i, v in enumerate(q):
                     raw[b + HDR_WORDS + w * WARP_WORDS + i] = v
-                if w == 0:
+                if w == 0 and header:
                     h = [q[LANE_GT_START], q[LANE_GT_WAITED], 0, q[LANE_GT_END], q[1], q[2], q[3], q[4], d["sm"], c,
                          sl.warps, WARP_WORDS, _s64(MAGIC), 0, 0, 0]
                     raw[b:b + HDR_WORDS] = h

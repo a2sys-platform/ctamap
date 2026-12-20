@@ -14,13 +14,13 @@ HDR = os.path.join(os.path.dirname(__file__), "..", "src", "ctamap", "include", 
 def test_header_constants_match_parser():
     s = open(HDR).read()
     get = lambda n: int(re.search(rf"#define {n} (\w+)", s).group(1).rstrip("L"), 0)  # noqa: E731
-    assert get("CTAMAP_MAGIC") == R.MAGIC
+    assert get("CTAMAP_MAGIC") == R.MAGIC and get("CTAMAP_WARP_MAGIC") == R.WARP_MAGIC
     assert get("CTAMAP_HDR_WORDS") == R.HDR_WORDS and get("CTAMAP_WARP_WORDS") == R.WARP_WORDS
     assert get("CTAMAP_MAX_NAMED") == R.MAX_NAMED
     assert (get("CTAMAP_LANE_GT_START"), get("CTAMAP_LANE_GT_WAITED"), get("CTAMAP_LANE_GT_END")) == \
         (R.LANE_GT_START, R.LANE_GT_WAITED, R.LANE_GT_END)
     from ctamap import cute
-    assert cute.MAGIC == R.MAGIC and cute.HDR == R.HDR_WORDS and cute.WW == R.WARP_WORDS
+    assert cute.MAGIC == R.MAGIC and cute.WARP_MAGIC == R.WARP_MAGIC and cute.HDR == R.HDR_WORDS and cute.WW == R.WARP_WORDS
     assert cute.GT_LANE == {"start": R.LANE_GT_START, "waited": R.LANE_GT_WAITED, "end": R.LANE_GT_END}
 
 
@@ -42,9 +42,10 @@ def W(s, w, e, **k):
     return dict(start=s, waited=w, end=e, **k)
 
 
-def test_parse_ctamap1_warps_phases_roles_acc():
+@pytest.mark.parametrize("header", [True, False])
+def test_parse_ctamap1_warps_phases_roles_acc(header):
     lay = Layout((Slot("k", grid=(2,), warps=2, phases=("ld", "mma"), roles=("loader", "compute")),))
-    raw = synth.ctamap1(lay, {
+    raw = synth.ctamap1(lay, header=header, ctas={
         (0, 0): dict(sm=3, warps={0: W(100, 150, 2000, role=1, main=900, phases={5: 1500}, acc={4: (3000, 9)}),
                                   1: W(90, 160, 1800, role=0, phases={4: 400})}),
         (0, 1): dict(sm=4, warps={0: W(120, 170, 2500), 1: W(120, 175, 2600)})})
@@ -136,10 +137,27 @@ def test_timer_start_only_records():
                                                        (10.0, 50.0, 4000.0)]
 
 
-def test_stale_warp_record_is_dropped():
+@pytest.mark.parametrize("header", [True, False])
+def test_stale_warp_record_is_dropped(header):
     lay = Layout((Slot("k", grid=(1,), warps=2),))
     raw = synth.ctamap1(lay, {(0, 0): dict(sm=0, warps={0: W(1_000_000, 1_000_100, 1_002_000),
-                                                       1: W(0, 50, 900)})})  # warp 1: an older replay's record
+                                                       1: W(0, 50, 900)})},  # warp 1: an older replay's record
+                        header=header)
     st = parse(raw, lay)
     (c,) = st.ctas[0]
     assert [w.warp for w in c.warps] == [0] and c.e - c.s == pytest.approx(2000.0)
+
+
+def test_header_less_record_identity_checks():
+    """Header-less records: a warp is read only if word 0 carries the magic and this CTA's id (mod 2^16); %smid comes
+    from word 0; main from the lowest warp that passed it."""
+    lay = Layout((Slot("k", grid=(2,), warps=2, roles=("a", "b")),))
+    raw = synth.ctamap1(lay, {(0, 0): dict(sm=5, warps={0: W(0, 10, 1000, role=1), 1: W(5, 20, 900, main=600)}),
+                              (0, 1): dict(sm=6, warps={0: W(0, 10, 800)})}, header=False)
+    st = parse(raw, lay)
+    a, b = st.ctas[0]
+    assert (a.sm, b.sm) == (5, 6) and a.m == pytest.approx(600.0) and b.m is None
+    assert [w.role for w in a.warps] == [1, -1]
+    b1 = lay.offsets[0] + lay.slots[0].rec_words + R.HDR_WORDS  # CTA 1, warp 0: claims to be CTA 0
+    raw[b1] = raw[lay.offsets[0] + R.HDR_WORDS]
+    assert parse(raw, lay).missing == [("k", 1)]
