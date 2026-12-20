@@ -82,7 +82,7 @@ pass (CUDA 12.8) moved `pc_kernel` +5.1 % after its producer (Level 3), `reduce_
 
 ## On a real engine
 
-An earlier version of the engine ctamap was extracted from, serving DeepSeek-V4.1-Flash on 8 x H100: one speculative
+An earlier version of the engine ctamap was extracted from, serving a large MoE model on 8 x H100: one speculative
 decode step, about 770 kernel launches of 14 kernel kinds, 6.037 ms unstamped (measured 2026-12-18).
 
 | What is on | Step |
