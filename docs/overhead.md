@@ -114,7 +114,48 @@ finish after warp 0 ends early on the map by that much.
   so a short kernel with 4 warps per scheduler pays about 0.1-0.2 µs; and in a latency-bound loop the stamp's 4 live
   registers change how the compiler orders the loop's loads and stores (`ws_gemm`'s producer: +1.1 µs on 31 µs with
   only start / waited / end marks). Level 3 marks inside a short loop (ACC per K tile) remain the expensive case
-  (`ws_gemm` +22 %, `pc_kernel` iters 20 +2.4 %): place them at pipeline-stage granularity.
+  (`pc_kernel` iters 20 +2.4 %; `ws_gemm` +22 % in v0.2.0, +4 % since 0.2.1, next section): place them at
+  pipeline-stage granularity, or sample them.
+
+## Level 3 in a K loop (`ws_gemm`, 0.2.1)
+
+Setup as above (H100 SXM, CUDA 12.8, driver 580); `ws_gemm` = 132 CTAs x (1 producer + 8 consumer warps), 32 K tiles,
+2 stages; 12 interleaved rounds x 30 launches, CUPTI medians. Reproduce: `bash tests/gpu/run_gpu.sh OUT acc`
+(`tests/gpu/acc_loop.py`).
+
+**Where v0.2.0's +22 % came from.** Taking the marks apart one at a time: the consumers' ACC cost nothing measurable
+(+0.2 µs over L1), FIRST nothing; all of it was the producer's ACC, and within it the begin's clock read (begin read
+alone +6.3 µs, end read alone +0.5 µs over no ACC; an ACC with no clock read at all costs nothing). It is not the
+reads themselves: running the ACC on every 4th or 8th tile only cost the same, and so did `%globaltimer` instead of
+`%clock64`, a non-volatile read, the begin before the stage wait, or the sum in its own register. The SASS shows why:
+v0.2.0's template copied each tile through registers (`ring[s][i] = src[i]`, every lane), and the compiler batched
+those global loads (some issued before the stage wait); any mark in that loop, even one that never runs, changed the
+batching and added memory round trips per tile. That is a property of the placeholder copy, not of a real pipeline,
+whose copy (TMA or cp.async) is one asynchronous instruction per chunk issued after the stage is free.
+
+**0.2.1**: the template copies with cp.async into the freed stage (what a TMA / cp.async producer does), and its two
+ACC marks run on every 4th K tile (`CTAMAP_ACC_*_IF(name, (k & 3) == 0)`; the record's count says how many passes
+the sum covers, so the per-tile mean is still exact for those passes).
+
+| variant | µs | delta µs | delta % | regs |
+|---|---|---|---|---|
+| cp.async template, normal | 10.21 | | | 27 |
+| L1 | 9.86 | -0.35 | -3.4 % | 26 |
+| L3 as shipped (ACC every 4th tile) | 10.69 | +0.48 | +4.7 % | 30 |
+| L3, ACC every 8th tile | 10.66 | +0.45 | +4.4 % | 30 |
+| L3, ACC every tile | 11.33 | +1.12 | +11.0 % | 26 |
+| L3, no ACC | 9.76 | -0.45 | -4.4 % | 26 |
+| v0.2.0's register copy, normal | 30.69 | | | 32 |
+| its L1 | 31.74 | +1.06 | +3.4 % | 32 |
+| its L3, ACC every tile (v0.2.0 as shipped) | 37.41 | +6.72 | +21.9 % | 32 |
+| its L3, ACC every 4th tile | 37.54 | +6.85 | +22.3 % | 32 |
+| its L3, no ACC | 31.97 | +1.28 | +4.2 % | 32 |
+
+The per-kernel run (`tests/gpu/overhead_kernels.py`, 8 rounds x 30) gave `ws_gemm` L1 -0.38 µs (-3.8 %) and L3
++0.42 µs (+4.1 %) on the cp.async template. A negative delta is a real, repeatable schedule change (the stamped build
+orders the loop differently), not a saving to count on. Guidance: in a loop whose stages are under a microsecond,
+sample ACC marks (every 4th pass costs about as little as every 8th); if the stamped and unstamped builds of a
+loop differ by more than the map's perturbation line allows, compare their SASS first (`ctamap check-kernel --sass`).
 
 ## Per level and design (pc_kernel, v0.1 header)
 

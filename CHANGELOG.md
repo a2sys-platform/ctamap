@@ -4,6 +4,16 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 (`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
 `ctamap.phases/1`).
 
+## 0.2.1
+
+- **`templates/cuda/ws_gemm.cu`**: the producer copies each tile with cp.async into the freed stage (as a TMA /
+  cp.async producer does) instead of through registers, and both ACC marks run on every 4th K tile
+  (`CTAMAP_ACC_*_IF`). Level 3 on the template: +22 % -> +4 % (10 µs kernel: +0.4-0.5 µs). v0.2.0's +22 % came from
+  the register copy: any mark in its loop, even one that never ran, changed how the compiler batched the global loads
+  (docs/overhead.md "Level 3 in a K loop").
+- **`tests/gpu/acc_loop.py`** (`run_gpu.sh ... acc`): the template's marks taken apart one at a time, sampling
+  intervals, both copies, SASS per build and the recorded ACC values.
+
 ## 0.2.0
 
 Kernel-side overhead (docs/overhead.md "v0.1 -> v0.2"; H100, CUDA 12.8, both headers in one process):

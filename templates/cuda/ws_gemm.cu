@@ -5,6 +5,8 @@
 // A phase is named by the mark that ENDS it: it runs from the previous mark the warp passed to its own mark.
 //   load      ACC over the producer's tile loads   (time the producer spends issuing / waiting for loads, + count)
 //   mma       ACC over the consumers' MMA blocks   (time in MMA, + count of K tiles)
+//   Both ACC marks run on every 4th K tile only (CTAMAP_ACC_*_IF): the record's count says how many passes the sum
+//   covers. A mark on every tile of a ~0.3 us tile loop costs ~10 % here; every 4th tile ~4 % (docs/overhead.md).
 //   first_k   FIRST: the first K tile is ready     (pipeline fill: waited -> first_k)
 //   mainloop  right after the K loop               (main loop: first_k -> mainloop)
 //   epilogue  right after the epilogue's stores    (epilogue: mainloop -> epilogue)
@@ -35,10 +37,14 @@ ws_gemm(const float* __restrict__ A, float* __restrict__ C, int k_tiles CTAMAP_P
     for (int k = 0; k < k_tiles; ++k) {
       const int s = k % STAGES;
       if (k >= STAGES) bar_sync(1 + STAGES + s, 288);  // stage s empty
-      CTAMAP_ACC_BEGIN(load);
+      CTAMAP_ACC_BEGIN_IF(load, (k & 3) == 0);
       const float* src = A + ((long long)blockIdx.x * k_tiles + k) * TILE;  // TMA: one elected lane issues
-      for (int i = lane; i < TILE; i += 32) ring[s][i] = src[i];            // cp.async.bulk + mbarrier instead
-      CTAMAP_ACC_END(load);
+      for (int i = lane * 4; i < TILE; i += 128) {                          // cp.async.bulk + mbarrier instead
+        const unsigned d = (unsigned)__cvta_generic_to_shared(&ring[s][i]);
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(d), "l"(src + i) : "memory");
+      }
+      asm volatile("cp.async.commit_group;\n\tcp.async.wait_group 0;" ::: "memory");
+      CTAMAP_ACC_END_IF(load, (k & 3) == 0);
       bar_arrive(1 + s, 288);  // stage s full
     }
   } else {  // consumer warpgroups
@@ -48,9 +54,9 @@ ws_gemm(const float* __restrict__ A, float* __restrict__ C, int k_tiles CTAMAP_P
       const int s = k % STAGES;
       bar_sync(1 + s, 288);
       CTAMAP_PHASE_FIRST(first_k);
-      CTAMAP_ACC_BEGIN(mma);
+      CTAMAP_ACC_BEGIN_IF(mma, (k & 3) == 0);
       for (int i = threadIdx.x; i < TILE; i += 256) acc += ring[s][i];  // wgmma.mma_async ... wgmma.wait_group
-      CTAMAP_ACC_END(mma);
+      CTAMAP_ACC_END_IF(mma, (k & 3) == 0);
       if (k + STAGES < k_tiles) bar_arrive(1 + STAGES + s, 288);
     }
     CTAMAP_PHASE(mainloop);

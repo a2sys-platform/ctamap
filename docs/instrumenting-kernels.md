@@ -212,9 +212,10 @@ launch (CUPTI medians, both headers interleaved in one process):
 | element-wise, 1.3 µs, 8 warps per CTA | +0.35 -> +0.19 µs (+0.10 with `CTAMAP_EARLY=0`, +0.06 in CTA mode) | - |
 | `pc_kernel` (21 µs, short tile loop) | +0.58 -> +0.16 µs | +1.02 -> +0.51 µs |
 | `pdl_consumer`, `splitk_gemm` (8-12 µs) | +0.29 -> +0.10-0.11 µs | +0.29-0.35 -> +0.13-0.19 µs |
-| `ws_gemm` skeleton (31 µs, ACC in a short K loop) | +1.28 -> +1.09 µs | +11.1 -> +6.9 µs |
+| `ws_gemm` skeleton (ACC in a short K loop) | +1.28 -> +1.09 µs | +11.1 -> +6.9 µs; 0.2.1 (cp.async copy, ACC every 4th tile, 10 µs): +0.4-0.5 µs (+4 %) |
 
 Occupancy never changed; registers changed by 0-6 (`pc_kernel` 80 -> 84 at Level 1, 86 at Level 3; v0.1: 84 / 88).
 What remains: about 30 extra instructions per recorded warp at Level 1 (issued by every warp, so short kernels with
 many warps per scheduler pay most), the stamp's 4 live registers changing how a latency-bound loop is scheduled
-(`ws_gemm`'s producer), and marks inside short loops.
+(`ws_gemm`'s producer), and marks inside short loops: sample those (`CTAMAP_ACC_BEGIN_IF(x, (k & 3) == 0)` ...
+`CTAMAP_ACC_END_IF(x, (k & 3) == 0)`, as `templates/cuda/ws_gemm.cu` does; docs/overhead.md "Level 3 in a K loop").

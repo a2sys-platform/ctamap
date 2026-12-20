@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ctamap"
-version = "0.2.0"
+version = "0.2.1"
 description = "Per-CTA maps of GPU kernel steps: phase stamps, critical path, wait split, multi-GPU clocks, counters"
 readme = "README.md"
 requires-python = ">=3.9"
