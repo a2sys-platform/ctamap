@@ -15,7 +15,8 @@ int main() {
   cudaStream_t main,side; CUDA(cudaStreamCreate(&main)); CUDA(cudaStreamCreate(&side));
   cudaEvent_t fork,join; CUDA(cudaEventCreateWithFlags(&fork,cudaEventDisableTiming)); CUDA(cudaEventCreateWithFlags(&join,cudaEventDisableTiming));
   CUDA(cudaStreamBeginCapture(main,cudaStreamCaptureModeGlobal));
-  fill<<<16,256,0,main>>>(x,1); CUDA(cudaEventRecord(fork,main)); CUDA(cudaStreamWaitEvent(side,fork));
+  CUDA(cudaEventRecord(fork,main)); CUDA(cudaStreamWaitEvent(side,fork));
+  fill<<<16,256,0,main>>>(x,1);
   fill<<<16,256,0,side>>>(y,2); CUDA(cudaEventRecord(join,side)); CUDA(cudaStreamWaitEvent(main,join));
   add<<<16,256,0,main>>>(x,y,z);
   cudaGraph_t graph; CUDA(cudaStreamEndCapture(main,&graph)); cudaGraphExec_t exec; CUDA(cudaGraphInstantiate(&exec,graph,0));

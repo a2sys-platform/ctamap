@@ -27,11 +27,7 @@ import sys
 from ctamap import mapjson
 from ctamap.build import build_map, strip_private
 from ctamap.cli import build_engine_dump
-try:
-    from ctamap.graph import from_cuda_graphs  # ctamap >= 0.2.2
-except ImportError:  # an older pin: graph replays walk as a chain
-    from_cuda_graphs = None
-from ctamap.graph import Graph
+from ctamap.graph import Graph, from_cuda_graphs
 from ctamap.mapjson import build_map as map_document
 from ctamap.record import Layout, Slot, fill_unstamped, parse, rebase
 from ctamap.walk import walk
@@ -108,8 +104,12 @@ def steps_of(rows, gap_ns):
 def pick(steps):
     """Of the steps with the most common kernel count, the one of median length."""
     count = collections.Counter(len(s) for s in steps).most_common(1)[0][0]
-    same = sorted((s for s in steps if len(s) == count), key=lambda s: s[-1]["end"] - s[0]["start"])
+    same = sorted((s for s in steps if len(s) == count), key=span_ns)
     return same[len(same) // 2], count, len(same)
+
+
+def span_ns(rows):
+    return max(r['end'] for r in rows) - min(r['start'] for r in rows) if rows else 0
 
 
 def graph_edges(run):
@@ -130,11 +130,14 @@ def level0_map(step, key, meta, graphs=()):
     fill_unstamped(st, {i: (r["start"], r["end"]) for i, r in enumerate(step)}, 0)
     rebase(st)
     graph = (from_cuda_graphs(layout.names, [r["graph_node"] for r in step], graphs)
-             if graphs and from_cuda_graphs else None)
+             if graphs else None)
     streams = len({r["stream"] for r in step})
     if graph is not None:
         meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s))")
     else:
+        if any(r['graph_node'] for r in step):
+            raise ValueError("CUDA graph replay has missing or ambiguous graph dependencies; "
+                             "its activity stream IDs do not prove serial execution")
         if streams > 1:
             raise ValueError("cannot infer a critical path across multiple CUDA streams without graph edges; "
                              "raw activity is retained in the run directory; capture graph dependencies first")
@@ -142,14 +145,14 @@ def level0_map(step, key, meta, graphs=()):
         meta = dict(meta, edges="single-stream issue order")
     path = walk(graph, st.ctas)
     doc = map_document(graph, st, path, kinds=[short(r["name"]) for r in step], meta=dict(meta, key=key),
-                        extra={"cupti": {"level": 0, "source": "profile/ctamap_hook.py", "matched": len(step)}})
+                        extra={"cupti": {"level": 0, "source": "ctamap profile activity", "matched": len(step)}})
     for node, row in zip(doc["nodes"], step):
         node.update(device=row["device"], stream=row["stream"], correlation=row["correlation"])
     return doc
 
 
 def window_table(dev, rows, how, steps):
-    span = (rows[-1]["end"] - rows[0]["start"]) / 1e3 if rows else 0.0
+    span = span_ns(rows) / 1e3
     busy = collections.defaultdict(lambda: [0.0, 0])
     for r in rows:
         k = busy[short(r["name"])]
@@ -157,7 +160,7 @@ def window_table(dev, rows, how, steps):
         k[1] += 1
     lines = [f"GPU {dev}: {len(rows)} kernels over {span:.1f} us (window), steps by {how}: {len(steps)}"]
     if steps:
-        lens = sorted((s[-1]["end"] - s[0]["start"]) / 1e3 for s in steps)
+        lens = sorted(span_ns(s) / 1e3 for s in steps)
         lines.append(f"  step length us: p50 {statistics.median(lens):.1f}, min {lens[0]:.1f}, max {lens[-1]:.1f}; "
                      f"kernels per step: {collections.Counter(len(s) for s in steps).most_common(3)}")
     lines.append(f"  {'kind':60s} {'us':>10s} {'count':>7s} {'% window':>8s}")
