@@ -82,7 +82,7 @@ def stop(proc, grace_s: float = 30.0) -> int:
 
 
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
-                manual: bool = False, wait: bool = False, collect_timeout_s: float = 180.0, key: str = "step",
+                manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0) -> int:
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)

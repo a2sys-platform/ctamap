@@ -494,7 +494,7 @@ def main(argv=None) -> int:
     p.add_argument("--manual", action="store_true", help="the program or the user writes <run>/arm and <run>/disarm")
     p.add_argument("--wait", action="store_true", help="wait for the command to exit (default: stop it after the "
                                                        "window was collected)")
-    p.add_argument("--collect-timeout-s", type=float, default=180.0)
+    p.add_argument("--collect-timeout-s", type=float, default=900.0, help="wait this long for every hooked process (and an engine's stamped steps: seen-/done-<id> files) after the window")
     p.add_argument("--max-s", type=float, default=0.0, help="--manual: give up after this long (0: never)")
     p.add_argument("--key", default="step", help="map key of the Level 0 maps")
     p.add_argument("--no-build", action="store_true")
