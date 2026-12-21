@@ -67,6 +67,27 @@ def wait_collected(run: str, timeout_s: float, proc=None) -> dict:
             "errors": sorted(_pids(run, "error"))}
 
 
+def collection_errors(run: str, hook: dict) -> list:
+    """A partial capture is useful evidence, but cannot certify a complete profile."""
+    errors = []
+    if not hook["seen"]:
+        errors.append("no collector attached")
+    missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"])
+    if missing:
+        errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
+    for pid in hook["errors"]:
+        errors.append(f"collector {pid} failed (error-{pid})")
+    for pid in hook["done"]:
+        try:
+            with open(os.path.join(run, f"done-{pid}")) as f:
+                diag = json.load(f)
+            if diag.get("error") or diag.get("dropped"):
+                errors.append(f"collector {pid}: {diag.get('error') or 'dropped activity records'}")
+        except (OSError, ValueError, AttributeError) as exc:
+            errors.append(f"invalid collector receipt {pid}: {exc}")
+    return errors
+
+
 def stop(proc, grace_s: float = 30.0) -> int:
     if proc.poll() is not None:
         return proc.returncode
@@ -95,8 +116,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     report = {"schema": "ctamap.profile/1", "command": list(cmd), "run": run, "delay_s": delay_s,
               "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
     log = open(os.path.join(run, "command.log"), "ab")
-    proc = subprocess.Popen(list(cmd), env=child_env(run), stdout=None if wait else log,
-                            stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
+    proc = None
     t0 = time.time()
     previous_term = signal.getsignal(signal.SIGTERM)
 
@@ -106,6 +126,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
 
     signal.signal(signal.SIGTERM, cancelled)
     try:
+        proc = subprocess.Popen(list(cmd), env=child_env(run), stdout=None if wait else log,
+                                stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
         if not manual:
             while proc.poll() is None:
                 if arm_when and os.path.exists(arm_when):
@@ -130,12 +152,18 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         else:
             report["exit"] = stop(proc)
     except KeyboardInterrupt:
-        report["exit"] = stop(proc)
+        report["cancelled"] = True
+        if proc is not None:
+            report["exit"] = stop(proc)
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
     finally:
-        if proc.poll() is None:
+        if proc is not None and proc.poll() is None:
             stop(proc)
         signal.signal(signal.SIGTERM, previous_term)
         log.close()
+    hook = report.get("hook", {"seen": [], "done": [], "errors": []})
+    report["collection_errors"] = collection_errors(run, hook)
     rc = 0
     if build:
         from . import profile_build
@@ -150,7 +178,11 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             report["build_error"] = f"{type(exc).__name__}: {exc}"
             print(f"ctamap profile: {report['build_error']}", file=sys.stderr)
         report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
-    report["status"] = "complete" if rc == 0 else "failed"
+    if report.get("error") or report["collection_errors"] or (wait and report.get("exit")):
+        rc = rc or 1
+    if report.get("cancelled"):
+        rc = 130
+    report["status"] = "cancelled" if rc == 130 else ("complete" if rc == 0 else "failed")
     report["end_ns"] = time.time_ns()
     with open(os.path.join(run, "profile.json"), "w") as f:
         json.dump(report, f, indent=1)

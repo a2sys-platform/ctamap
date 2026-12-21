@@ -69,6 +69,12 @@ whose start is far outside the CTA's header window), but not accumulated values.
 Stamp only the kernels you study: give the others `Slot(stamped=False)` and launch their normal build. Their bars come
 from CUPTI (Level 0), so the walk still crosses them, and the rest of the step is not perturbed.
 
+`ctamap profile` retains raw records even when collection or map construction fails. Read `profile.json.status`
+before interpreting maps: a missing collector, unfinished collector, collector error, dropped activity records,
+failed command in `--wait` mode, or failed build makes the run fail. A cancelled run exits 130. Partial maps remain
+available for diagnosis, but are not a complete profile. The current automatic launcher attaches through Python
+startup; native-only commands require an explicit collector and must not be described as automatically supported.
+
 ## Several GPUs
 
 Each GPU writes its own buffer; their `%globaltimer`s differ (by seconds on the same node). Stamp the send / receive of
