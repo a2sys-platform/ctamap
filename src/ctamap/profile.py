@@ -98,6 +98,13 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     proc = subprocess.Popen(list(cmd), env=child_env(run), stdout=None if wait else log,
                             stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
     t0 = time.time()
+    previous_term = signal.getsignal(signal.SIGTERM)
+
+    def cancelled(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGTERM, cancelled)
     try:
         if not manual:
             while proc.poll() is None:
@@ -125,6 +132,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     except KeyboardInterrupt:
         report["exit"] = stop(proc)
     finally:
+        if proc.poll() is None:
+            stop(proc)
+        signal.signal(signal.SIGTERM, previous_term)
         log.close()
     rc = 0
     if build:
