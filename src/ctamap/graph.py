@@ -120,3 +120,63 @@ def infer(names: Sequence[str], edges: Optional[Sequence] = None, streams: Optio
     if streams:
         return Graph.from_streams([(n, streams.get(n, 0)) for n in names])
     return Graph.chain(names)
+
+
+KERNEL_NODE = 0  # CUgraphNodeType CU_GRAPH_NODE_TYPE_KERNEL
+_LOCAL = 0xFFFFFFFF
+
+
+def _kernel_edges(graph: Mapping) -> set:
+    """Edges between the kernel nodes of one recorded CUDA graph (``cupti.GraphEdgeRecorder`` entry): an edge through
+    non-kernel nodes (memcpy, memset, event, empty) joins the kernels on either side; programmatic only if every edge
+    on the way is."""
+    kind = {int(n): int(t) for n, t in graph["nodes"]}
+    succ: dict = {}
+    for e in graph["edges"]:
+        succ.setdefault(int(e[0]), []).append((int(e[1]), e[2] if len(e) > 2 else COMPLETION))
+    out = set()
+    for src in kind:
+        if kind[src] != KERNEL_NODE:
+            continue
+        stack, seen = [(d, k) for d, k in succ.get(src, [])], set()
+        while stack:
+            dst, k = stack.pop()
+            if (dst, k) in seen:
+                continue
+            seen.add((dst, k))
+            if kind.get(dst) == KERNEL_NODE:
+                out.add((src, dst, k))
+            else:
+                stack += [(d, k if k2 == PROGRAMMATIC else COMPLETION) for d, k2 in succ.get(dst, [])]
+    # a pair reached both ways is a completion edge
+    return {(a, b, k) for a, b, k in out if k == COMPLETION or (a, b, COMPLETION) not in out}
+
+
+def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequence[Mapping]) -> Optional[Graph]:
+    """The edges of a CUDA graph replay, or None when they cannot be told.
+
+    ``names[i]`` is the launch of kernel record i of one replay, ``node_ids[i]`` its CUPTI graph node id
+    (``KernelRec.graph_node_id``); ``graphs`` the entries ``cupti.GraphEdgeRecorder`` wrote (node ids and edges of
+    every graph the process created or instantiated). A recorded graph matches when its kernel nodes are exactly the
+    replay's nodes: by full id first, else by the id's low 32 bits (CUPTI gives the instantiated copy of a graph new
+    ids with the same local part). Several matches with different edges: None (the caller falls back to a chain)."""
+    if not node_ids or any(not n for n in node_ids) or len(set(node_ids)) != len(node_ids):
+        return None
+    for key in (lambda n: int(n), lambda n: int(n) & _LOCAL):
+        want = {key(n) for n in node_ids}
+        if len(want) != len(node_ids):
+            continue
+        found = set()
+        for gr in graphs:
+            kern = {key(n) for n, t in gr["nodes"] if int(t) == KERNEL_NODE}
+            if kern == want:
+                found.add(frozenset((key(a), key(b), k) for a, b, k in _kernel_edges(gr)))
+        if len(found) == 1:
+            idx = {key(n): i for i, n in enumerate(node_ids)}
+            g = Graph(names)
+            for a, b, k in sorted(next(iter(found)), key=lambda e: (idx[e[1]], idx[e[0]])):
+                g.edge(names[idx[a]], names[idx[b]], k)
+            return g
+        if len(found) > 1:
+            return None
+    return None

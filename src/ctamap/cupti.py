@@ -74,6 +74,106 @@ class KernelTracer:
             self.enabled = False
 
 
+class GraphEdgeRecorder:
+    """Node ids and edges of every CUDA graph this process creates, for the walk of a graph replay.
+
+    Subscribes to CUPTI's resource callbacks; when a graph is instantiated (and when CUPTI reports the copy it
+    instantiates), reads its nodes and edges through the driver (libcuda, no extra package) and keeps them in CUPTI
+    graph node ids, the ids kernel records carry (``KernelRec.graph_node_id``). Start it before the graphs are built
+    (stream capture or graph API alike); ``graph.from_cuda_graphs`` turns the entries into a step's edges. Costs
+    nothing while graphs replay: it runs only when a graph is created (H100: ~0.4 ms for a 3-node graph). CUPTI
+    allows one callback subscriber per process: if another tool holds it, ``error`` says so and ``graphs`` stays
+    empty.
+
+    Use::
+
+        rec = GraphEdgeRecorder()     # before capture / instantiate
+        ... build graphs ...
+        rec.graphs                    # [{"graph": id, "nodes": [[node id, type], ...], "edges": [[src, dst, kind]]}]
+    """
+
+    _GRAPH_CLONED, _GRAPHEXEC_CREATED = 10, 18  # CUpti_CallbackIdResource
+
+    def __init__(self, libcuda: str = "libcuda.so.1"):
+        import ctypes  # noqa: PLC0415
+
+        from cupti import cupti  # noqa: PLC0415 - optional dependency
+
+        self.cupti, self._c = cupti, ctypes
+        self._lib = ctypes.CDLL(libcuda)
+        self._v2 = hasattr(self._lib, "cuGraphGetEdges_v2")
+        self.graphs: list = []
+        self.errors: list = []
+        self.error = None
+        self._seen: set = set()
+        self._lock = threading.Lock()
+        self._sub = None
+        try:
+            self._sub = cupti.subscribe(self._callback, None)
+            cupti.enable_domain(1, self._sub, cupti.CallbackDomain.RESOURCE)
+        except Exception as ex:  # noqa: BLE001 - e.g. another subscriber holds CUPTI's callbacks
+            self.error = f"{type(ex).__name__}: {ex}"
+
+    def _callback(self, userdata, domain, cbid, cbdata):  # noqa: ARG002 - CUPTI's signature
+        try:
+            if int(cbid) not in (self._GRAPH_CLONED, self._GRAPHEXEC_CREATED):
+                return
+            gd = self.cupti.GraphData.from_ptr(int(cbdata.resource_descriptor))
+            for h in (int(gd.graph or 0), int(getattr(gd, "original_graph", 0) or 0)):
+                if h:
+                    self._read(h)
+        except Exception as ex:  # noqa: BLE001 - never raise into the driver
+            if len(self.errors) < 20:
+                self.errors.append(f"{type(ex).__name__}: {ex}")
+
+    def _read(self, handle: int) -> None:
+        c, lib = self._c, self._lib
+        g = c.c_void_p(handle)
+        n = c.c_size_t(0)
+        if lib.cuGraphGetNodes(g, None, c.byref(n)) != 0:
+            raise RuntimeError("cuGraphGetNodes failed")
+        nodes = (c.c_void_p * n.value)()
+        if n.value and lib.cuGraphGetNodes(g, nodes, c.byref(n)) != 0:
+            raise RuntimeError("cuGraphGetNodes failed")
+        ids, rows = {}, []
+        for nd in nodes[: n.value]:
+            t = c.c_int(-1)
+            lib.cuGraphNodeGetType(c.c_void_p(nd), c.byref(t))
+            ids[int(nd or 0)] = int(self.cupti.get_graph_node_id(int(nd or 0)))
+            rows.append([ids[int(nd or 0)], int(t.value)])
+        key = tuple(sorted(i for i, _ in rows))
+        with self._lock:
+            if key in self._seen:
+                return
+        m = c.c_size_t(0)
+        if self._v2:
+            lib.cuGraphGetEdges_v2(g, None, None, None, c.byref(m))
+        else:
+            lib.cuGraphGetEdges(g, None, None, c.byref(m))
+        frm, to = (c.c_void_p * m.value)(), (c.c_void_p * m.value)()
+        data = (c.c_ubyte * (8 * max(1, m.value)))()  # CUgraphEdgeData: from_port, to_port, type, reserved[5]
+        if m.value:
+            rc = (lib.cuGraphGetEdges_v2(g, frm, to, data, c.byref(m)) if self._v2
+                  else lib.cuGraphGetEdges(g, frm, to, c.byref(m)))
+            if rc != 0:
+                raise RuntimeError("cuGraphGetEdges failed")
+        edges = [[ids[int(frm[i] or 0)], ids[int(to[i] or 0)],
+                  "programmatic" if self._v2 and data[8 * i + 2] == 1 else "completion"]
+                 for i in range(m.value)]
+        with self._lock:
+            if key not in self._seen:
+                self._seen.add(key)
+                self.graphs.append({"graph": (key[0] >> 32) if key else 0, "nodes": rows, "edges": edges})
+
+    def close(self) -> None:
+        if self._sub is not None:
+            try:
+                self.cupti.unsubscribe(self._sub)
+            except Exception:  # noqa: BLE001
+                pass
+            self._sub = None
+
+
 def _is(sym: str, want: str) -> bool:
     """The record's symbol is the wanted kernel: equal, a C++ signature of it (``want(``), its mangled form
     (``_Z<len><want>``), or - for a substring the caller chose - contains it after a non-identifier character."""

@@ -30,6 +30,7 @@ for step in "$@"; do
       PYTHONPATH="$PYTHONPATH:$(dirname "$CP"):$DEPS/cute" python3 "$REPO/tests/gpu/smoke_frontends.py" || rc=1;;
     overhead) python3 "$REPO/tests/gpu/overhead.py" "$OUT/overhead" "200,20" || rc=1;;
     kernels) python3 "$REPO/tests/gpu/overhead_kernels.py" "$OUT/overhead_kernels" 8 30 || rc=1;;
+    edges) python3 "$REPO/tests/gpu/graph_edges.py" || rc=1;;
     acc) python3 "$REPO/tests/gpu/acc_loop.py" "$OUT/acc_loop" "${ROUNDS:-12}" || rc=1;;
     beforeafter) ROUNDS=${ROUNDS:-16} python3 "$REPO/tests/gpu/overhead_before_after.py" "$OUT/before_after" \
       "${BEFORE:-v0.1.0}" || rc=1;;

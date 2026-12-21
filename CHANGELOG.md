@@ -4,6 +4,14 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 (`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
 `ctamap.phases/1`).
 
+## 0.2.2
+
+- **CUDA graph edges** (`cupti.GraphEdgeRecorder`, `graph.from_cuda_graphs`): the edges of every CUDA graph a
+  process instantiates, read through CUPTI's resource callbacks and libcuda once per graph, matched to a replay's
+  kernel records by graph node id; a replay with parallel branches walks the branch that ended last instead of a
+  chain in issue order. H100 (`tests/gpu/graph_edges.py`): a torch fork / join graph walks the longer branch, a
+  300-kernel graph gets its 299 edges, replay time unchanged with the recorder on. docs/collecting.md "Edges".
+
 ## 0.2.1
 
 - **`templates/cuda/ws_gemm.cu`**: the producer copies each tile with cp.async into the freed stage (as a TMA /

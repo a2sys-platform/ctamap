@@ -42,7 +42,15 @@ The walk needs, per launch, the launches it waits for:
   `programmatic=[...]` (informational: the walk reads early residency from the stamps);
 - several streams: `Graph.from_streams([(name, stream), ...], waits=[(src, dst), ...])`: each launch waits for the
   previous launch on its stream, plus every cross-stream event wait you list;
-- a graph you already have (your own IR, `cudaGraphGetEdges` of a captured graph): `Graph(names).edge(src, dst)`.
+- a graph you already have (your own IR, `cudaGraphGetEdges` of a captured graph): `Graph(names).edge(src, dst)`;
+- a CUDA graph replay, whatever built the graph (stream capture or the graph API): start
+  `cupti.GraphEdgeRecorder()` before the graphs are instantiated; it reads each graph's nodes and edges once, when
+  the graph is instantiated (H100: replay time unchanged, 429.2 vs 429.2 µs on a 300-kernel graph), in the CUPTI
+  node ids kernel records carry. `graph.from_cuda_graphs(names, [r.graph_node_id for r in replay], rec.graphs)`
+  returns the replay's edges (non-kernel nodes collapsed, PDL edges kept as programmatic), or None when no recorded
+  graph matches or several do with different edges. CUDA assigns a replay's streams itself: the stream ids of graph
+  kernels do not name the capture streams, so the edges, not the streams, tell the branches apart. CUPTI allows one
+  callback subscriber per process: with another tool subscribed (e.g. the torch profiler), `rec.error` says so.
 
 Edges matter: on a step with parallel branches a chain gives a different walk (the same span, a different split).
 `tests/test_equivalence.py` shows it on a real map.
