@@ -17,6 +17,14 @@
 #include <unistd.h>
 #include <vector>
 
+#if CUPTI_API_VERSION == 26
+using KernelActivity = CUpti_ActivityKernel9;
+#elif CUPTI_API_VERSION == 130000 || CUPTI_API_VERSION == 130001
+using KernelActivity = CUpti_ActivityKernel10;
+#else
+#error "ctamap native collector supports CUPTI 12.8 or 13.0; unknown record ABI"
+#endif
+
 namespace {
 struct State {
   std::string run, error;
@@ -66,8 +74,8 @@ void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t* buffer, size
   CUptiResult result;
   while ((result = cuptiActivityGetNextRecord(buffer, valid, &record)) == CUPTI_SUCCESS) {
     if (record->kind != CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL && record->kind != CUPTI_ACTIVITY_KIND_KERNEL) continue;
-    // This collector is compiled and runtime-checked against CUPTI 12.8 (API 26).
-    auto* r = reinterpret_cast<CUpti_ActivityKernel9*>(record);
+    // The delivered record type is versioned; runtime must match the build header.
+    auto* r = reinterpret_cast<KernelActivity*>(record);
     uint64_t begin = state->begin.load(), end = state->end.load();
     if (!begin || r->start < begin || (end && r->start > end)) continue;
     if (!r->end || r->end < r->start) { error("incomplete kernel activity record"); continue; }
@@ -163,8 +171,8 @@ extern "C" int InitializeInjection() {
     const char* dir = std::getenv("CTAMAP_RUN_DIR"); if (!dir) return;
     state = new State; state->run = dir;
     uint32_t api = 0;
-    if (!check(cuptiGetVersion(&api), "CUPTI version") || api != 26 || CUPTI_API_VERSION != 26) {
-      write("error-" + std::to_string(getpid()), "{\"error\":\"native collector currently requires CUPTI API 26 (CUDA 12.8)\"}"); return;
+    if (!check(cuptiGetVersion(&api), "CUPTI version") || api != CUPTI_API_VERSION) {
+      write("error-" + std::to_string(getpid()), "{\"error\":\"CUPTI runtime API does not match the collector build header\"}"); return;
     }
     bool ok = check(cuptiActivityRegisterCallbacks(request, complete), "activity callbacks") &&
               check(cuptiSubscribe(&state->subscriber, callback, nullptr), "graph subscription") &&
