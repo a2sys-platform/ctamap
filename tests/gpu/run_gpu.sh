@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GPU checks on an H100 machine with an NGC PyTorch image (torch, cuda-python, triton, nvcc): installs the optional
 # packages into $DEPS, then runs the given step(s): ex1 | ex2 | frontends | overhead | kernels | acc | beforeafter |
-# templates | cpu.
+# templates | comm (communication marks: overhead and attribution, 2-8 GPUs) | cpu.
 # Usage: bash tests/gpu/run_gpu.sh OUT_DIR STEP...
 set -uo pipefail
 OUT=$1; shift
@@ -43,6 +43,7 @@ for p in sorted(glob.glob('$REPO/templates/cuda/*.cu')) + sorted(glob.glob('$REP
     print(render(r)); ok = ok and r.ok
 print('TEMPLATES_OK' if ok else 'TEMPLATES_FAIL'); sys.exit(0 if ok else 1)" || rc=1;;
     cupti-find) find /usr/local -name 'cupti_pmsampling.h' 2>/dev/null; find /usr/local -name 'libcupti.so*' 2>/dev/null;;
+    comm) python3 "$REPO/tests/gpu/comm_check.py" "$OUT/comm" overhead,attrib || rc=1;;
     cpu) python3 -m pytest -q "$REPO/tests" || rc=1;;
   esac
 done
