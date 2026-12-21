@@ -8,7 +8,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ "${CTAMAP_TEST_INSTALLED:-0}" != 1 ]; then
   export PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 fi
-"$PY" -m ctamap.cli profile -o "$OUT/run" --delay-s 8 --window-ms 300 --key smoke -- \
+"$PY" -m ctamap.cli profile --collector python -o "$OUT/run" --delay-s 8 --window-ms 300 --key smoke -- \
   "$PY" "$REPO/tests/gpu/profile_smoke_prog.py" --seconds 25
 rc=$?
 ls "$OUT/run"; cat "$OUT/run/profile.json" | head -40

@@ -251,6 +251,12 @@ def cupti_dirs() -> tuple[str, str]:
         cands.append(list(cc.__path__)[0])
     except ImportError:
         pass
+    try:
+        import nvidia.cu13 as cu13  # noqa: PLC0415
+
+        cands.extend(cu13.__path__)
+    except ImportError:
+        pass
     for root in cands:
         inc = os.path.join(root, "include")
         for lib in (os.path.join(root, "lib64"), os.path.join(root, "lib")):
@@ -458,4 +464,3 @@ def save(tl: Timeline, path: str) -> None:
 def load(path: str) -> Timeline:
     with open(path) as f:
         return Timeline.from_json(json.load(f))
-

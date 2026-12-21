@@ -29,7 +29,8 @@ def test_child_env_and_injector_chain(tmp_path):
 def test_profile_window_and_stop(tmp_path, monkeypatch):
     """A fake 'engine': two processes; each writes seen-<pid>, waits for arm / disarm, writes done-<pid>; one keeps
     running (a server) until ctamap profile stops it."""
-    monkeypatch.setattr(P, "child_env", lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
+    from ctamap import native_inject
+    monkeypatch.setattr(native_inject, "child_env", lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
     prog = tmp_path / "srv.py"
     prog.write_text(textwrap.dedent('''
         import os, sys, time, json, subprocess
@@ -53,6 +54,7 @@ def test_profile_window_and_stop(tmp_path, monkeypatch):
                        build=False)
     assert rc == 0
     rep = json.loads((run / "profile.json").read_text())
+    assert rep['collector'] == 'native'
     h = rep["hook"]
     assert len(h["seen"]) == 2 and set(h["seen"]) <= set(h["done"]) | set(h["errors"])  # no cupti here: error-<pid>
     assert rep["exit"] != 0 and "arm_ns" in rep and rep["disarm_ns"] > rep["arm_ns"]
@@ -73,7 +75,7 @@ def test_build_failure_is_recorded_with_raw_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(profile_build, "main", refuse)
     run = tmp_path / "run"
     assert P.run_profile([sys.executable, "-c", "pass"], str(run), delay_s=0,
-                         window_ms=1, collect_timeout_s=0) == 1
+                         window_ms=1, collect_timeout_s=0, collector='python') == 1
     report = json.loads((run / "profile.json").read_text())
     assert report["status"] == "failed"
     assert "missing stream dependencies" in report["build_error"]
@@ -87,7 +89,7 @@ def test_successful_build_cannot_hide_missing_collector(tmp_path, monkeypatch):
     monkeypatch.setattr(profile_build, "main", lambda argv: 0)
     run = tmp_path / "run"
     assert P.run_profile([sys.executable, "-c", "pass"], str(run), delay_s=0,
-                         window_ms=1, collect_timeout_s=0) == 1
+                         window_ms=1, collect_timeout_s=0, collector='python') == 1
     report = json.loads((run / "profile.json").read_text())
     assert report["status"] == "failed"
     assert report["collection_errors"] == ["no collector attached"]
@@ -103,6 +105,6 @@ def test_collection_rejects_partial_and_dropped_records(tmp_path):
 
 def test_start_failure_is_recorded(tmp_path):
     run = tmp_path / "run"
-    assert P.run_profile([str(tmp_path / "missing-executable")], str(run), build=False) == 1
+    assert P.run_profile([str(tmp_path / "missing-executable")], str(run), build=False, collector='python') == 1
     report = json.loads((run / "profile.json").read_text())
     assert report["status"] == "failed" and "FileNotFoundError" in report["error"]

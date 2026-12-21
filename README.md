@@ -27,6 +27,22 @@ What a map shows (µSmith App. H item -> ctamap):
 
 ## Five-minute quick start
 
+Install a pinned revision from GitHub and launch an engine or a native CUDA program:
+
+```bash
+pip install 'ctamap @ git+https://github.com/a2sys-platform/ctamap@<commit-or-tag>'
+ctamap profile --out capture --delay-s 30 --window-ms 300 -- ./serve.sh
+ctamap view capture
+```
+
+The default collector uses CUDA injection, including CUDA child processes. It requires Linux, a C++ compiler,
+CUDA headers and CUPTI 12.8 or 13.0 (`CUPTI_HOME` can select an installed SDK). Other record ABIs fail explicitly;
+the collector never guesses their layout. `--collector python` selects the separate Python startup collector.
+For a slow-starting engine, use `--arm-when <ready-file>` instead of guessing a delay. The capture's `index.html`
+contains GPU/process/stream lanes and links to step critical-path and CTA/warp details. `profile.json` records
+collector completion and failures; a partial capture is not reported as complete. In-kernel marks use the installed
+header: no profiler source needs to be copied into the engine.
+
 No GPU needed to look at maps:
 
 ```bash

@@ -507,8 +507,8 @@ def main(argv=None) -> int:
     p.add_argument("--max-s", type=float, default=0.0, help="--manual: give up after this long (0: never)")
     p.add_argument("--key", default="step", help="map key of the Level 0 maps")
     p.add_argument("--no-build", action="store_true")
-    p.add_argument("--collector", choices=("python", "native"), default="python",
-                   help="python startup hook or native CUDA injection (Linux, CUPTI 12.8)")
+    p.add_argument("--collector", choices=("python", "native"), default="native",
+                   help="native CUDA injection (default; Linux, CUPTI 12.8/13.0), or explicit Python startup hook")
     p.set_defaults(fn=None)
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = []
