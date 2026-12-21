@@ -186,5 +186,16 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     report["end_ns"] = time.time_ns()
     with open(os.path.join(run, "profile.json"), "w") as f:
         json.dump(report, f, indent=1)
+    if build:
+        try:
+            from .capture_view import render_capture
+            with open(os.path.join(run, "index.html"), "w") as f:
+                f.write(render_capture(run))
+        except Exception as exc:
+            report["viewer_error"] = f"{type(exc).__name__}: {exc}"
+            report["status"] = "failed"
+            rc = rc or 1
+            with open(os.path.join(run, "profile.json"), "w") as f:
+                json.dump(report, f, indent=1)
     print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
     return rc

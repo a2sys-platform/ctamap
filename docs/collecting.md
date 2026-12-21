@@ -158,3 +158,13 @@ unavailable, single-stream issue order is usable. Activity from multiple streams
 does not establish cross-stream dependencies: the builder refuses to invent a serial
 critical path. Collect the graph dependencies before using such a trace for critical-path
 analysis. Level-0 node records preserve device, stream and correlation identifiers.
+
+### Capture-wide viewer
+
+`ctamap profile` writes `index.html` alongside its machine-readable records. For an existing capture,
+`ctamap view <run-directory> -o capture.html` builds the same self-contained page. The top timeline groups raw
+CUPTI intervals by GPU, process and stream; search, wheel zoom, drag pan and click inspection work across the
+capture. The step selector below opens the existing critical-path, CTA and warp-phase viewer. These selected
+step maps retain their own time axes: independently selected steps are not presented as synchronized replays.
+Failed captures show their collection errors, and raw activity remains visible when dependency evidence is
+insufficient to build a path. Missing internal phases are not filled with invented work/wait attribution.
