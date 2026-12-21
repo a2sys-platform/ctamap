@@ -135,7 +135,9 @@ def main(argv=None) -> int:
             ev[d][0].record(streams[d])
         for _ in range(n):
             for d in range(G):
-                graphs[d].replay()
+                torch.cuda.set_device(d)
+                with torch.cuda.stream(streams[d]):  # replay on the stream the events time
+                    graphs[d].replay()
         for d in range(G):
             ev[d][1].record(streams[d])
         for d in range(G):
