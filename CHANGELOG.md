@@ -2,7 +2,25 @@
 
 All notable changes are listed here. Versions follow semantic versioning; schemas are versioned separately
 (`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
-`ctamap.phases/1`).
+`ctamap.phases/1`, `ctamap.comm/1`).
+
+## Unreleased (branch comm-handoff)
+
+- **Communication marks outside poll loops** (docs/instrumenting-kernels.md "Communication kernels"): `CTAMAP_SENT()`,
+  `CTAMAP_WAIT()`, `CTAMAP_RECEIVED()` (+ `_IF`) in `ctamap.cuh`, `st.sent / wait / received` in `ctamap.cute`; Level 1.
+  Per-peer marks inside a poll loop serialised the polls and made a stamped all-reduce report its transit + poll as
+  rank skew.
+- **Clocks from those marks alone** (`comm.fit_last_sender`): a receiver completes when the last other GPU's data
+  lands; one latency (transit + poll) and one offset per GPU, the last sender re-chosen to a fixed point; clock-free
+  check `last_rank_agree`; `latency_prior_ns` when one GPU is last in every launch.
+- **Wait split** (`comm.split_path`): a comm launch's path work becomes work / `skew` (a new path segment kind: waiting
+  for a late GPU, `producer_rank`) / `handoff` with `transit: true` (transit + poll) / work; `m["skew"]` now carries
+  per launch the late GPU, how late, this GPU's skew / transit and the floors. `build_maps` does this when the
+  launches stamp `sent` / `received`; per-peer `arrive<src>` maps keep the older pairs fit.
+- `ctamap comm MAP [--by op|kind|layer|late]` (`ctamap.comm/1`): the facts per comm launch on the path.
+- `ctamap check-kernel` E011: a mark inside a loop that polls memory.
+- Templates `allreduce_oneshot` (CUDA C++, CuTe DSL) use the new marks; GPU check `tests/gpu/comm_check.py` (overhead
+  of the marks vs normal and vs per-peer marks; attribution with an injected producer delay), `run_gpu.sh comm`.
 
 ## 0.2.3
 
