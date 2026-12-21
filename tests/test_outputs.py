@@ -188,3 +188,50 @@ def test_example1_cupti_only_kernel_is_marked_everywhere(capsys, tmp_path):
                                                                                       "mainloop"]
     p = matplotlib_png(m, str(tmp_path / "ex1.png"), title="example 1")
     assert os.path.getsize(p) > 20000
+
+
+def test_viewer_model_kinds_cta_stats_counters():
+    """Detail-panel data (CTA timing, counters during a launch), per-kind table rows and kind colors that a window of
+    the map keeps."""
+    from ctamap import info
+
+    m = small_map()
+    m["counters"] = {"labels": ["sm_active_pct", "dram_read_pct"], "interval_ns": 100000,
+                     "samples": [[0.0, 100.0, 50.0, 10.0], [100.0, 200.0, 100.0, None], [200.0, 400.0, 0.0, 30.0]]}
+    vm = view.view_model(m)
+    # kinds: by walked-path time, each with its palette color, launch count and path split
+    ks = {k["kind"]: k for k in vm["kinds"]}
+    assert set(ks) == {"big_gemm", "attn", "allreduce_x", "small"}
+    assert ks["big_gemm"]["color"] == view.KIND_PALETTE[0] and ks["attn"]["color"] == view.KIND_PALETTE[1]
+    assert ks["big_gemm"]["launches"] == 2 and ks["small"]["handoff"] == 70.0 and ks["attn"]["wait_producer"] == 10.0
+    assert all(n["color"] == ks[n["kind"]]["color"] for n in vm["nodes"])
+    w = info.window(m, 290.0, 560.0)
+    vw = view.view_model(w, whole=m)
+    assert {n["kind"]: n["color"] for n in vw["nodes"]} == {n["kind"]: n["color"] for n in vm["nodes"]
+                                                            if n["kind"] in {x["kind"] for x in vw["nodes"]}}
+    # CTA timing of l0.gemm: 2 CTAs on 2 SMs, wait 10, work 290 / 300
+    st = vm["nodes"][0]["cta"]
+    assert st["n"] == 2 and st["sms"] == 2 and st["wait"][2] == 10.0 and st["work"] == [290.0, 290.0, 290.0, 300.0, 300.0]
+    assert sum(st["h_work"]["c"]) == 2 and st["start"][0] == 0.0
+    # counters during l0.gemm (0..310): time-weighted mean, max; DRAM read skips the sample without a value
+    sm, dr = vm["nodes"][0]["ctr"][vm["counters"]["labels"].index("sm_active_pct")], \
+        vm["nodes"][0]["ctr"][vm["counters"]["labels"].index("dram_read_pct")]
+    assert sm == [round((50 * 100 + 100 * 100 + 0 * 110) / 310, 1), 100.0] and dr == [round((10 * 100 + 30 * 110) / 210, 1), 30.0]
+    assert view.counter_means(m["counters"], 500.0, 600.0) is None
+    # a CUPTI-only launch has no CTA records: no timing, opaque path share counted
+    m2 = small_map()
+    m2["nodes"][3]["ctas"] = [[-1, -1, 700.0, 700.0, None, 740.0]]
+    m2["nodes"][3]["source"] = "cupti"
+    v2 = view.view_model(m2)
+    assert v2["nodes"][3]["cta"] is None and v2["opaque_cupti_us"] == 40.0 and v2["opaque_us"] >= 40.0
+
+
+def test_viewer_page_controls():
+    """The page carries the nsys/ncu-style controls (overview, sticky axis, detail panel, themes, hash hooks) and
+    stays offline."""
+    h = view.render_html(small_map(), title="x")
+    for s in ('id="mini"', 'id="axis"', 'id="panel"', 'id="b-theme"', 'id="b-info"', 'id="q"', 'id="tracks"',
+              'id="c-warps"', 'id="b-png"', "prefers-color-scheme", "function panel(", "function hashOpts(",
+              "function spot("):
+        assert s in h, s
+    assert "@import" not in h and "url(" not in h and "src=" not in h.split("const D=")[0]

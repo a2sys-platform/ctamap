@@ -4,6 +4,32 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 (`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
 `ctamap.phases/1`).
 
+## 0.2.3
+
+- **Viewer (`ctamap view`), laid out like Nsight Systems / Nsight Compute**; everything it showed stays, with the same
+  meaning (docs/reading-a-map.md):
+  - compact header: a summary bar (path µs and its work / handoff / slot / launch split, producer working, no compute,
+    opaque share, launches) and a compact perturbation chip; the long sentences moved to "Legend & notes"; the kinds
+    with the most path time as chips;
+  - an overview strip of the whole step with a draggable view frame; a sticky time axis with the cursor's time;
+    collapsible row groups (critical path, launches, GPU counters, every GPU, warp rows) with labels on the left;
+  - navigation: wheel / pinch zoom at the cursor, drag or swipe to pan, shift-drag or drag on the axis selects a
+    range (duration, path µs by kind and no compute inside it; Z zooms to it), W / S / A / D / F keys;
+  - the zoomed-out step is readable: each kernel kind has one color (by path time, the same in every view of a map),
+    a kernel ribbon on the path, launches narrower than 5 px drawn as kind-colored blocks per 3 px column, narrow work
+    segments as a red top line, wait hatches and amber bands on the lanes only where wide enough (all of them stay in
+    the ribbons);
+  - a detail panel per launch (click it or a path segment): duration, grid, CTAs, its path time split, producers and
+    consumers, phases, jobs, CTA timing (quantiles and histograms of start offset and work), counters during the
+    launch, perturbation, edges;
+  - the per-kind table sorts and highlights a kind's launches; the search box outlines every match and steps through
+    them (Enter); light and dark theme (follows the system, toggle with T); PNG export includes the legend, overview
+    and axis; URL `#` options (`theme`, `window`, `range`, `select`, `seg`, `q`, `kind`, `tracks`, `warps`, `gpus`,
+    `info`) for links and scripted screenshots.
+- **`view_model`**: per node `kernel`, `cta` (CTA timing: `view.cta_stats`) and `ctr` (counter means during the launch:
+  `view.counter_means`); `kinds` (per-kind rows), `opaque_us`, `opaque_cupti_us`; kind colors from
+  `view.kind_colors`. `render_html` / `view_model` signatures and the CLI are unchanged.
+
 ## 0.2.2
 
 - **CUDA graph edges** (`cupti.GraphEdgeRecorder`, `graph.from_cuda_graphs`): the edges of every CUDA graph a

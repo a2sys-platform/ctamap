@@ -16,29 +16,67 @@ much). Decide whether a change is kept on the unstamped step time.
 | Element | Meaning |
 |---|---|
 | time axis | µs; 0 = this GPU's first CTA start, or on several GPUs the median GPU's first stamp after the clock fit |
-| critical path ribbon | the top strip: every path segment in time, red work, orange handoff, purple slot, dark launch (readable when zoomed out) |
-| row / lane | one lane per launch; launches that overlap in time go to different rows (packed by time; "rows ≤" caps the count). The launch name and CTA count sit above the lane, truncated or dropped where there is no room (hover for all of it); a launch known only from CUPTI shows its grid's CTA count and "CUPTI only" |
+| summary bar | top of the page: walked path µs and its work / handoff / slot / launch split (bar and µs), producer-working µs (overlapped), no compute µs and %, the share of the path in opaque kernels (and in CUPTI-only ones), launches and path segments; the perturbation chip (red when not measured or when kernels moved over the threshold). The chips under it are the kernel kinds with the most path time (click: highlight their launches). "Legend & notes" opens the full sentences: meta, timer step, missing records, time axis and clock fit, opaque kernels, perturbation, controls |
+| kind color | one color per kernel kind, the same in every view of a map; kinds with the most path time get the first colors of the palette (no red, orange or purple: those mean path, handoff and slot / perturbed) |
+| overview | the strip above the time axis: the whole step (path by kernel kind, launches, DRAM read, amber no compute) with the current view framed; drag the frame or click to move it |
+| critical path ribbons | the "Critical path" row group: **wait type** (every path segment in time, red work, orange handoff, purple slot, dark launch), **kernel** (work segments in their kind color with the kind name where it fits, waits hatched), **no compute** (every amber interval) |
+| row / lane | the "Launches" row group: one lane per launch; launches that overlap in time go to different rows (packed by time; "rows ≤" caps the count). The launch name and CTA count sit above the lane, truncated or dropped where there is no room (hover for all of it); a launch known only from CUPTI shows its grid's CTA count and "CUPTI only". A launch narrower than 5 px is one block in its kind color; such blocks share 3 px columns, each drawn in the kind with the most time in it (fainter when the column is mostly empty), so a zoomed-out step reads as kernel kinds, not a barcode |
 | row inside a lane | one **job**: CTAs whose warps have the same roles (hover: `[CTAs a-b] (n)`). Without a stored `jobs` field, CTAs without warp records are drawn with the one role set the recorded CTAs carry |
 | light band | the job's CTAs from the first release to the last end |
 | gray box | a CTA resident but not yet released (start to `waited`) |
 | colored box | the CTA's work (kind color); darker until `main`, lighter after |
 | thick / thin lane | compute warps / loader warps of the CTA on the path (Level 2 roles); on CTAs with warp records colored by phase (median over the lane's warps, a phase from the previous mark to its own), names inside where they fit |
-| red outline | the critical path; each segment's µs in red above the lane where it fits (labels never overlap: µs first, then names); dashed = opaque: no named phases, or a CUPTI-only launch (its bar is the whole kernel interval, waits included) |
-| gray hatch | **producer still working**: the CTA was resident and waiting while its producer worked (overlapped: not part of the span) |
+| red outline | the critical path; each segment's µs in red above the lane where it fits (labels never overlap: µs first, then names); dashed = opaque: no named phases, or a CUPTI-only launch (its bar is the whole kernel interval, waits included). A work segment narrower than 12 px is a red line on top of the lane (dashed = opaque) |
+| gray hatch | **producer still working**: the CTA was resident and waiting while its producer worked (overlapped: not part of the span); drawn on the lane where at least 3 px wide and the launch is not a narrow block |
 | orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight) |
 | purple hatch | **SM slot**: the CTA waited for a CTA of another launch to leave its SM |
-| dark hatch | **launch**: before the first kernel started |
-| amber band | no compute warp on the GPU works (communication kernels do not count) |
+| dark hatch | **launch**: before the first kernel started (wait hatches narrower than 2 px are left to the ribbons) |
+| amber band | no compute warp on the GPU works (communication kernels do not count); over the lanes and strips where at least 3 px wide, every one in the "no compute" ribbon |
 | purple outline | a perturbed kernel: its stamped duration moved more than the threshold |
 | counter strips | right under the lanes on the same axis, DRAM read first (taller), then DRAM write, SM active, tensor pipe, warps active, L2, NVLink; y scale 0-100 % of peak; a counter below 1 % over the whole step is a thin row marked "<1% all step"; hover a sample for every counter at that time |
 | every GPU | collapsed: one DRAM-read heat row per GPU (darker = higher); expanded (checkbox or click the heading): DRAM read, SM active, tensor per GPU |
-| warp rows | one block per CTA on the path (heading `<launch> CTA <c>`), one row per warp labelled `w<i> <role>` on its left; color = phase (named by the mark that ends it); blocks that do not overlap in time share a band; checkbox hides them |
+| warp rows | one block per CTA on the path (heading `<launch> CTA <c>`), one row per warp labelled `w<i> <role>` on its left; color = phase (named by the mark that ends it); blocks that do not overlap in time share a band; the checkbox or the heading shows / hides them (hidden at first when more than 24 CTAs are on the path) |
+| blue outline | a launch matching the search box or the clicked kind |
 | per-GPU table | walked µs, no-compute µs and %, opaque kernels, per GPU |
+| per-kind table | per kernel kind: launches, summed kernel µs, path µs and its work / handoff / slot / launch / producer-working split; click a heading to sort, a row to highlight the kind's launches |
 
-Hover anything for its numbers. Click a path segment: its **producer chain** (the path from the start to it) stays,
-the rest dims, and the line above the map gives the chain's µs by kind. Click a lane: the launches it depends on
-(edges) stay. Wheel zooms around the cursor, drag pans, double-click shows the whole step, the search box jumps to a
-launch, PNG saves the view.
+The rows come in groups (critical path, launches, GPU counters, every GPU, warp rows) under headings that collapse on a
+click; the labels on the left and the time axis stay in place while the page scrolls.
+
+### Detail panel
+
+Click a launch (its lane, block, name or one of its warp rows) or a path segment: a panel opens on the right with
+the launch's name, kind, source (stamped / CUPTI only) and flags (on the path, opaque, communication, perturbed);
+the selected segment; duration, start, end, CTAs, grid, jobs; its **critical path time** split into work / handoff /
+slot / launch and producer working (overlapped), with its producers and the launches it feeds on the path; its
+**phases** (per CTA on the path, or its longest CTA: wait, then the compute and loader phases, median over the lane's
+warps); its jobs; its **CTA timing** (start after the first CTA, wait = start to released, work = released to end:
+min / p10 / median / p90 / max, a histogram of work per CTA and one of start offsets, which shows waves); the
+**counters during the launch** (time-weighted mean and max % of peak of each strip over its first start .. last end);
+its perturbation row; its edges (click a name to go there). Esc or × closes it.
+
+### Controls
+
+| Action | Does |
+|---|---|
+| hover | the numbers of anything under the cursor; the axis shows the cursor's time |
+| wheel / pinch over the timeline, axis or overview | zoom around the cursor (W / S: zoom in / out, around the cursor) |
+| drag, horizontal swipe | pan (A / D or ← / →: pan) |
+| shift + drag, or drag on the time axis | select a time range: its duration on the axis, and in the toolbar the path µs by kind and the no-compute µs inside it; "Zoom to range" or Z zooms to it, Esc clears |
+| F, double-click, "Fit" | the whole step |
+| shift + wheel, wheel over the labels | scroll the page |
+| click a path segment | its **producer chain** (the path from the start to it) stays, the rest dims, the line under the toolbar gives the chain's µs by kind; the detail panel opens |
+| click a launch | the launches it depends on (edges) stay; the detail panel opens |
+| click a kind (chips, table, panel) | its launches are outlined blue, the rest dim; the line under the toolbar gives the kind's path split; click again to clear |
+| search box (/ focuses it) | every launch whose name or kind contains the text is outlined; Enter / shift + Enter (or ‹ ›) jumps to the next / previous one and opens its panel |
+| "rows ≤", "every GPU's strips", "warp rows" | launch rows cap, per-GPU strips expanded, warp rows shown |
+| "PNG" | saves the legend, overview, axis and rows as one image |
+| "Theme", T | light / dark (the first view follows the system setting) |
+| "Legend & notes", ? | the legend and the long notes |
+
+The page reads options from the URL after `#` (joined by `&`), for links and scripted screenshots: `theme=dark`,
+`window=T0:T1` (µs on the axis), `range=T0:T1`, `select=<launch name or index>`, `seg=<path segment index>`,
+`q=<search>`, `kind=<kind>`, `tracks=<rows>`, `warps=1`, `gpus=1`, `info=1`.
 
 ## In Perfetto
 
