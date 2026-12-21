@@ -107,9 +107,17 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     path = [s for s in m.get("path", []) if inw(min(s["start"], s["end"]), max(s["start"], s["end"]))]
 
-    tp = T.thread(pid, "critical path", 0)
-    for k, s in enumerate(path):
+    # one track; a segment that overlaps the previous one (a walk across parallel branches, or an inverted
+    # segment) goes to "critical path #2" instead of breaking Perfetto's nesting
+    cp_end: list = []
+    cp_tid: dict = {}
+    for k, s in enumerate(sorted(path, key=lambda s: (min(s["start"], s["end"]), max(s["start"], s["end"])))):
         a, b = s["start"], s["end"]
+        lane = _pack(cp_end, _ns(min(a, b)) / 1000.0, _ns(max(a, b)) / 1000.0)
+        if lane not in cp_tid:
+            cp_tid[lane] = T.thread(pid, "critical path" + (f" #{lane + 1} (overlapping segments)" if lane else ""),
+                                    0 if not lane else lane)
+        tp = cp_tid[lane]
         us = round(b - a, 3)
         args = {"segment_kind": s["kind"], "node": s["node"], "us": us, "cta": s["cta"]}
         if s.get("producer"):
@@ -125,7 +133,7 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
         if s["cta"] is None or s["cta"] < 0:
             args["cta"] = "CUPTI interval (no CTA records)"
         T.x(pid, tp, f"{label} {us:.2f} µs", a, max(a, b), "path", args)
-    tg = T.thread(pid, "no compute (no compute CTA on the GPU works)", 1)
+    tg = T.thread(pid, "no compute (no compute CTA on the GPU works)", max(1, len(cp_end)))
     for a, b in MI.compute_gaps(m)["gaps"]:
         if inw(a, b):
             T.x(pid, tg, "no compute", a, b, "gap", {"us": round(b - a, 3)})
@@ -200,9 +208,11 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
         if s["node"] == t["node"]:
             continue
         (ta, ia), (tb, ib) = where[s["node"]], where[t["node"]]
-        fid += 1
         t0 = min(max(_ns(s["end"] + sh) - 1, ia[0]), ia[1])
         t1 = min(max(_ns(t["start"] + sh) + 1, ib[0]), ib[1])
+        if t1 < t0:  # the next path launch's slice ends before this one's: overlapping branches, no forward arrow
+            continue
+        fid += 1
         T.ev.append({"ph": "s", "pid": pid, "tid": ta, "id": fid, "ts": t0 / 1000.0, "cat": "path", "name": "path"})
         T.ev.append({"ph": "f", "bp": "e", "pid": pid, "tid": tb, "id": fid, "ts": max(t0, t1) / 1000.0,
                      "cat": "path", "name": "path"})
