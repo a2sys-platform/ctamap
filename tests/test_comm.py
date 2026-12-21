@@ -233,3 +233,31 @@ def test_build_maps_comm_marks_split_the_path():
     st = summary.render_text(summary.summarize(m0))
     assert "skew 3." in st or "skew 2." in st
     assert "transit + poll after the last peer sent" in st
+
+
+def test_legacy_lean_headers_parse():
+    """The legacy engine's comm records (stamp2) whose header has no %globaltimer at P1 (G1_FROM_CLOCK) or only one
+    anchor (CLK_ANCHORED): placed from %clock64 with the clock fitted on the other CTAs."""
+    from ctamap.record import CLK_ANCHORED, G1_FROM_CLOCK, STAMP2_MAGIC, Layout, Slot, parse
+
+    lay = Layout((Slot("mm", grid=(1,), warps=0, fmt="cta1"),
+                  Slot("ar", grid=(2,), warps=2, phases=("sent", "received"), fmt="stamp2")), 1)
+    raw = [0] * lay.words
+    G, Cc, ghz = 1_700_000_000_000_000_000, 10 ** 12, 2.0
+    raw[0:16] = [G, G + 1000, 0, G + 50_000, Cc, Cc + 2000, 0, Cc + 100_000, 3, 0, 0, 0, 0, 0, 0, 0]
+    tc = lambda t: Cc + int(t * ghz)  # noqa: E731
+    o = lay.offsets[1]
+    R = lay.slots[1].rec_words
+    ga = 60_000
+    raw[o:o + 16] = [G + ga, G + ga, 0, G + ga, tc(55_000), tc(56_000), 0, tc(64_000), 5, 0, 2, 7, STAMP2_MAGIC,
+                     CLK_ANCHORED, tc(ga), 0]
+    raw[o + 16 + 1 + 4] = tc(ga)
+    raw[o + 16 + 1 + 5] = tc(ga + 2500)
+    b = o + R
+    raw[b:b + 16] = [G + 54_000, G + 54_000, 0, G + 63_000, tc(54_000), tc(56_500), 0, tc(63_000), 6, 1, 2, 7,
+                     STAMP2_MAGIC, G1_FROM_CLOCK, 0, 0]
+    st = parse(raw, lay)
+    a0, a1 = st.ctas[1]
+    assert (a0.s, a0.w, a0.e) == pytest.approx((55_000, 56_000, 64_000), abs=2)
+    assert a0.warps[0].t[4] == pytest.approx(ga, abs=2) and a0.warps[0].t[5] == pytest.approx(ga + 2500, abs=2)
+    assert a1.w == pytest.approx(56_500, abs=2) and a1.e == pytest.approx(63_000, abs=2)

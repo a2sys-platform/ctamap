@@ -30,6 +30,9 @@ from typing import Mapping, Optional, Sequence
 MAGIC = 0x43544D4150310000  # ctamap.cuh CTAMAP_MAGIC ("CTMAP1"): the CTA header of older writers
 WARP_MAGIC = 0xC7A2  # ctamap.cuh CTAMAP_WARP_MAGIC: bits 48..63 of warp word 0 (header-less records)
 STAMP2_MAGIC = 0x5354414D5032  # legacy per-warp layout
+# legacy-engine header kinds in word 13 (comm kernels' lean records): P1 from %clock64 only; or every point from
+# %clock64 around one %globaltimer anchor (word 0) taken at the %clock64 in word 14
+G1_FROM_CLOCK, CLK_ANCHORED, ANCHOR_CLK_SLOT = 0x4731434C4B, 0x434C4B414E43, 14
 HDR_WORDS = 16
 WARP_WORDS = 32
 MAX_NAMED = 24
@@ -263,8 +266,12 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 if not hdr_ok or not (r[G0] and r[G1] and r[G3]):
                     missing.append((sl.name, c))
                     continue
-                anchors.append((r[G0], r[G3], r[C0], r[C3]))
-                vals.update(x for x in (r[G0], r[G1], r[G2], r[G3]) if x)
+                if len(r) > ANCHOR_CLK_SLOT and r[13] in (G1_FROM_CLOCK, CLK_ANCHORED):
+                    r = list(r)
+                    r.append(r[13])  # placed from the clock below, once it is fitted
+                else:
+                    anchors.append((r[G0], r[G3], r[C0], r[C3]))
+                    vals.update(x for x in (r[G0], r[G1], r[G2], r[G3]) if x)
                 warps = []
                 nph = len(sl.all_phases)
                 if sl.fmt == "stamp2" and _u(r[MAGIC_SLOT]) == STAMP2_MAGIC and r[WARPS_SLOT] == sl.warps \
@@ -280,6 +287,19 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
             (g0, c0), (g1, c1) = pts[0], pts[-1]
             anchors.append((g0, g1, c0, c1))
     ghz = clock_ghz or fit_clock_ghz(anchors)
+    for rows in rows_by_node:  # legacy lean headers: P0 / P1 / P3 from %clock64 (see G1_FROM_CLOCK / CLK_ANCHORED)
+        for i, (kind, c, r, warps) in enumerate(rows):
+            if kind != "h" or len(r) <= ANCHOR_CLK_SLOT + 1 or r[-1] not in (G1_FROM_CLOCK, CLK_ANCHORED):
+                continue
+            r = list(r)
+            if r[-1] == CLK_ANCHORED:
+                ga, ca = r[G0], r[ANCHOR_CLK_SLOT]
+                r[G0], r[G1], r[G3] = (ga + int(round((r[k] - ca) / ghz)) for k in (C0, C1, C3))
+                r[G2] = 0
+            else:
+                r[G1] = r[G0] + int(round((r[C1] - r[C0]) / ghz))
+            vals.update(x for x in (r[G0], r[G1], r[G3]) if x)
+            rows[i] = (kind, c, r[:-1], warps)
     origin_raw = None
     for j, rows in enumerate(rows_by_node):
         for kind, c, r, warps in rows:
