@@ -484,7 +484,32 @@ def main(argv=None) -> int:
     p.add_argument("--edges")
     p.add_argument("-o", "--out", required=True)
     p.set_defaults(fn=cmd_import)
+    p = sub.add_parser("profile", help="run a command with ctamap attached (as nsys profile -- cmd): CUPTI kernel "
+                                       "records + CUDA graph edges of every process (Level 0), the program's own "
+                                       "stamp records (Levels 1-3), then the maps")
+    p.add_argument("-o", "--out", default="", help="run directory (default ctamap-runs/<time>-<pid>)")
+    p.add_argument("--delay-s", type=float, default=10.0, help="arm the window this long after the start")
+    p.add_argument("--window-ms", type=float, default=300.0)
+    p.add_argument("--arm-when", default="", help="FILE: arm when it appears (instead of --delay-s)")
+    p.add_argument("--manual", action="store_true", help="the program or the user writes <run>/arm and <run>/disarm")
+    p.add_argument("--wait", action="store_true", help="wait for the command to exit (default: stop it after the "
+                                                       "window was collected)")
+    p.add_argument("--collect-timeout-s", type=float, default=180.0)
+    p.add_argument("--max-s", type=float, default=0.0, help="--manual: give up after this long (0: never)")
+    p.add_argument("--key", default="step", help="map key of the Level 0 maps")
+    p.add_argument("--no-build", action="store_true")
+    p.set_defaults(fn=None)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cmd = []
+    if argv[:1] == ["profile"] and "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
     a = ap.parse_args(argv)
+    if a.cmd == "profile":
+        from .profile import run_profile
+
+        return run_profile(cmd, a.out, a.delay_s, a.window_ms, a.arm_when, a.manual, a.wait, a.collect_timeout_s,
+                           a.key, not a.no_build, a.max_s)
     return a.fn(a)
 
 

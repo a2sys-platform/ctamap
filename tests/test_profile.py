@@ -1,0 +1,56 @@
+"""`ctamap profile -- cmd` on CPU: the injector reaches every Python process of the command (children too), chains the
+environment's own sitecustomize, and the window / collection / stop logic works with a fake hook (no CUDA)."""
+import json
+import os
+import subprocess
+import sys
+import textwrap
+
+from ctamap import profile as P
+
+
+def test_child_env_and_injector_chain(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "sitecustomize.py").write_text("import os\nos.environ['OTHER_SITE'] = '1'\n")
+    env = P.child_env(str(tmp_path / "run"), {"PYTHONPATH": str(other), "PATH": os.environ.get("PATH", "")})
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == P.INJECT
+    assert env["CTAMAP_RUN_DIR"] == str(tmp_path / "run")
+    code = ("import os, sys, subprocess; print(os.environ.get('OTHER_SITE'), 'ctamap.hook' in sys.modules); "
+            "print(subprocess.run([sys.executable, '-c', \"import sys; print('ctamap.hook' in sys.modules)\"], "
+            "capture_output=True, text=True).stdout.strip())")
+    (tmp_path / "run").mkdir()
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    lines = out.stdout.split()
+    # the hook is imported in the parent and the child (it fails softly without cupti: an error file then)
+    assert lines[0] == "1" and lines[1] == "True" and lines[2] == "True", (out.stdout, out.stderr)
+
+
+def test_profile_window_and_stop(tmp_path):
+    """A fake 'engine': two processes; each writes seen-<pid>, waits for arm / disarm, writes done-<pid>; one keeps
+    running (a server) until ctamap profile stops it."""
+    prog = tmp_path / "srv.py"
+    prog.write_text(textwrap.dedent('''
+        import os, sys, time, json, subprocess
+        run = os.environ["CTAMAP_RUN_DIR"]
+        def hook():
+            pid = os.getpid()
+            open(os.path.join(run, f"seen-{pid}"), "w").close()
+            while not os.path.exists(os.path.join(run, "disarm")):
+                time.sleep(0.05)
+            open(os.path.join(run, f"done-{pid}"), "w").close()
+        if len(sys.argv) > 1:
+            hook(); sys.exit(0)
+        child = subprocess.Popen([sys.executable, __file__, "child"])
+        hook()
+        while True:
+            time.sleep(0.1)
+    '''))
+    run = tmp_path / "run"
+    rc = P.run_profile([sys.executable, str(prog)], str(run), delay_s=0.5, window_ms=100, collect_timeout_s=20,
+                       build=False)
+    assert rc == 0
+    rep = json.loads((run / "profile.json").read_text())
+    h = rep["hook"]
+    assert len(h["seen"]) == 2 and set(h["seen"]) <= set(h["done"]) | set(h["errors"])  # no cupti here: error-<pid>
+    assert rep["exit"] != 0 and "arm_ns" in rep and rep["disarm_ns"] > rep["arm_ns"]

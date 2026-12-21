@@ -1,0 +1,140 @@
+"""`ctamap profile [options] -- <command> [args...]`: run a command with ctamap attached, as `nsys profile -- cmd`.
+
+Every Python process the command starts (the command itself, its workers, an engine's per-GPU processes) loads
+`ctamap.hook` at startup: `ctamap/inject` goes first on PYTHONPATH and its `sitecustomize.py` imports the hook, then
+the environment's own sitecustomize. The hook enables CUPTI kernel activity before the process's first CUDA work and
+records the edges of every CUDA graph it instantiates (Level 0: every kernel, stamped or not). Kernels built with
+ctamap marks (`-DCTAMAP=1`) write their own records (Levels 1-3); a program saves them into the run directory
+(`CTAMAP_RUN_DIR`) with `Session.save_raw`, or as an engine stamp dump (`build --engine-dump`).
+
+The window: the run directory's `arm` file starts it and `disarm` ends it. By default `ctamap profile` arms it
+`--delay-s` after the start (or when `--arm-when FILE` appears) and disarms it `--window-ms` later; `--manual` leaves
+both to the program or the user (`touch <run>/arm`, `touch <run>/disarm`). After the window each process writes
+`kernels-<pid>.json` (records whose start falls in the window), `graphs-<pid>.json` and `done-<pid>`; a process that
+could not enable CUPTI writes `error-<pid>`.
+
+When every process that loaded the hook is done (or `--collect-timeout-s` passed), the command is stopped
+(`--stop`, the default for servers: SIGTERM to its process group, SIGKILL after 30 s) or waited for (`--wait`), and the
+maps are built (`ctamap.profile_build`: Level 0 per GPU from the window's steps, Levels 1-3 from the raw records and
+engine dumps). Writes `<run>/profile.json` (what ran). Exit status: the build's (0 when a map was built), or 2 on a
+usage error.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INJECT = os.path.join(HERE, "inject")
+
+
+def child_env(run: str, base=None) -> dict:
+    """The environment of the profiled command: the injector first on PYTHONPATH, ctamap importable, the run dir."""
+    env = dict(base if base is not None else os.environ)
+    pkg_parent = os.path.dirname(HERE)
+    parts = [INJECT, pkg_parent] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    seen, path = set(), []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            path.append(p)
+    env["PYTHONPATH"] = os.pathsep.join(path)
+    env["CTAMAP_RUN_DIR"] = run
+    env["CTAMAP_OASIS_DIR"] = run  # older engines' name for the same directory
+    return env
+
+
+def _pids(run: str, prefix: str) -> set:
+    return {n.split("-", 1)[1] for n in os.listdir(run) if n.startswith(prefix + "-")}
+
+
+def wait_collected(run: str, timeout_s: float, proc=None) -> dict:
+    """Until every process that loaded the hook wrote done-<pid> (or error-<pid>), the command exited, or timeout."""
+    end = time.time() + timeout_s
+    while time.time() < end:
+        seen = _pids(run, "seen")
+        done = _pids(run, "done") | _pids(run, "error")
+        if seen and seen <= done:
+            break
+        if proc is not None and proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    return {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
+            "errors": sorted(_pids(run, "error"))}
+
+
+def stop(proc, grace_s: float = 30.0) -> int:
+    if proc.poll() is not None:
+        return proc.returncode
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return proc.wait()
+    try:
+        return proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        return proc.wait()
+
+
+def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
+                manual: bool = False, wait: bool = False, collect_timeout_s: float = 180.0, key: str = "step",
+                build: bool = True, max_s: float = 0.0) -> int:
+    if not cmd:
+        print("ctamap profile: give the command after --", file=sys.stderr)
+        return 2
+    run = os.path.abspath(out or os.path.join("ctamap-runs", time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"))
+    os.makedirs(run, exist_ok=True)
+    report = {"schema": "ctamap.profile/1", "command": list(cmd), "run": run, "delay_s": delay_s,
+              "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
+    log = open(os.path.join(run, "command.log"), "ab")
+    proc = subprocess.Popen(list(cmd), env=child_env(run), stdout=None if wait else log,
+                            stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
+    t0 = time.time()
+    try:
+        if not manual:
+            while proc.poll() is None:
+                if arm_when and os.path.exists(arm_when):
+                    break
+                if not arm_when and time.time() - t0 >= delay_s:
+                    break
+                time.sleep(0.1)
+            if proc.poll() is None:
+                open(os.path.join(run, "arm"), "w").close()
+                report["arm_ns"] = time.time_ns()
+                time.sleep(window_ms / 1000.0)
+                open(os.path.join(run, "disarm"), "w").close()
+                report["disarm_ns"] = time.time_ns()
+        else:
+            while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
+                if max_s and time.time() - t0 > max_s:
+                    break
+                time.sleep(0.2)
+        report["hook"] = wait_collected(run, collect_timeout_s, proc)
+        if wait:
+            report["exit"] = proc.wait()
+        else:
+            report["exit"] = stop(proc)
+    except KeyboardInterrupt:
+        report["exit"] = stop(proc)
+    finally:
+        log.close()
+    rc = 0
+    if build:
+        from . import profile_build
+
+        argv = ["ctamap.profile_build", run, "--key", key]
+        try:
+            rc = profile_build.main(argv)
+        except SystemExit as e:  # noqa: PERF203
+            rc = int(e.code or 0)
+        report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
+    report["end_ns"] = time.time_ns()
+    with open(os.path.join(run, "profile.json"), "w") as f:
+        json.dump(report, f, indent=1)
+    print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
+    return rc
