@@ -88,6 +88,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         print("ctamap profile: give the command after --", file=sys.stderr)
         return 2
     run = os.path.abspath(out or os.path.join("ctamap-runs", time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"))
+    if os.path.exists(run) and os.listdir(run):
+        print(f"ctamap profile: output directory is not empty: {run}", file=sys.stderr)
+        return 2
     os.makedirs(run, exist_ok=True)
     report = {"schema": "ctamap.profile/1", "command": list(cmd), "run": run, "delay_s": delay_s,
               "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
@@ -132,7 +135,12 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             rc = profile_build.main(argv)
         except SystemExit as e:  # noqa: PERF203
             rc = int(e.code or 0)
+        except Exception as exc:  # retain raw data and a machine-readable failure
+            rc = 1
+            report["build_error"] = f"{type(exc).__name__}: {exc}"
+            print(f"ctamap profile: {report['build_error']}", file=sys.stderr)
         report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
+    report["status"] = "complete" if rc == 0 else "failed"
     report["end_ns"] = time.time_ns()
     with open(os.path.join(run, "profile.json"), "w") as f:
         json.dump(report, f, indent=1)

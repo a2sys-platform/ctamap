@@ -139,3 +139,16 @@ kernels moved by more than the threshold (5 %). Decide on pass U's numbers.
 
 `Session.save_raw(path)` writes `{"schema": "ctamap.raw/1", "layout", "words"}` (+ `cupti`, `perturbation`, `meta`,
 `comm` if you add them); `ctamap build --raw path --edges edges.json -o map.json.gz` builds the map elsewhere.
+
+
+## Dependency evidence in command profiles
+
+`ctamap profile` requires a fresh output directory. Existing output is refused so maps,
+markers and activity from earlier runs cannot be mistaken for a new collection.
+A build error is saved in `profile.json` with `status: failed`; raw collection files remain.
+
+For Level 0, captured CUDA graph edges define the dependency graph. If those edges are
+unavailable, single-stream issue order is usable. Activity from multiple streams alone
+does not establish cross-stream dependencies: the builder refuses to invent a serial
+critical path. Collect the graph dependencies before using such a trace for critical-path
+analysis. Level-0 node records preserve device, stream and correlation identifiers.

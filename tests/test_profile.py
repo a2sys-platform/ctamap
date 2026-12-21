@@ -54,3 +54,25 @@ def test_profile_window_and_stop(tmp_path):
     h = rep["hook"]
     assert len(h["seen"]) == 2 and set(h["seen"]) <= set(h["done"]) | set(h["errors"])  # no cupti here: error-<pid>
     assert rep["exit"] != 0 and "arm_ns" in rep and rep["disarm_ns"] > rep["arm_ns"]
+
+
+def test_existing_output_cannot_masquerade_as_a_new_profile(tmp_path):
+    (tmp_path / "old.map.json.gz").write_bytes(b"old evidence")
+    assert P.run_profile(["never-start-this-command"], str(tmp_path)) == 2
+    assert (tmp_path / "old.map.json.gz").read_bytes() == b"old evidence"
+
+
+def test_build_failure_is_recorded_with_raw_evidence(tmp_path, monkeypatch):
+    from ctamap import profile_build
+
+    def refuse(argv):
+        raise ValueError("missing stream dependencies")
+
+    monkeypatch.setattr(profile_build, "main", refuse)
+    run = tmp_path / "run"
+    assert P.run_profile([sys.executable, "-c", "pass"], str(run), delay_s=0,
+                         window_ms=1, collect_timeout_s=0) == 1
+    report = json.loads((run / "profile.json").read_text())
+    assert report["status"] == "failed"
+    assert "missing stream dependencies" in report["build_error"]
+    assert (run / "command.log").exists()

@@ -135,12 +135,17 @@ def level0_map(step, key, meta, graphs=()):
     if graph is not None:
         meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s))")
     else:
+        if streams > 1:
+            raise ValueError("cannot infer a critical path across multiple CUDA streams without graph edges; "
+                             "raw activity is retained in the run directory; capture graph dependencies first")
         graph = Graph.chain(layout.names)
-        meta = dict(meta, edges=f"chain in issue order ({streams} stream(s)"
-                                + ("; graph edges not found" if graphs else "") + ")")
+        meta = dict(meta, edges="single-stream issue order")
     path = walk(graph, st.ctas)
-    return map_document(graph, st, path, kinds=[short(r["name"]) for r in step], meta=dict(meta, key=key),
+    doc = map_document(graph, st, path, kinds=[short(r["name"]) for r in step], meta=dict(meta, key=key),
                         extra={"cupti": {"level": 0, "source": "profile/ctamap_hook.py", "matched": len(step)}})
+    for node, row in zip(doc["nodes"], step):
+        node.update(device=row["device"], stream=row["stream"], correlation=row["correlation"])
+    return doc
 
 
 def window_table(dev, rows, how, steps):
