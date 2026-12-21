@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <string>
 #include <thread>
 #define CUDA(call) do { cudaError_t e = (call); if(e != cudaSuccess) { std::fprintf(stderr,"%s: %s\n",#call,cudaGetErrorString(e)); std::exit(1); } } while(0)
 __global__ void fill(float* x, float value) { x[threadIdx.x + blockIdx.x * blockDim.x] = value; }
@@ -17,6 +19,8 @@ int main() {
   fill<<<16,256,0,side>>>(y,2); CUDA(cudaEventRecord(join,side)); CUDA(cudaStreamWaitEvent(main,join));
   add<<<16,256,0,main>>>(x,y,z);
   cudaGraph_t graph; CUDA(cudaStreamEndCapture(main,&graph)); cudaGraphExec_t exec; CUDA(cudaGraphInstantiate(&exec,graph,0));
+  const char* run = std::getenv("CTAMAP_RUN_DIR");
+  if (run) { std::ofstream ready(std::string(run) + "/ready"); ready << "ready"; }
   auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
   while(std::chrono::steady_clock::now()<end) { CUDA(cudaGraphLaunch(exec,main)); CUDA(cudaStreamSynchronize(main)); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
   float result=0; CUDA(cudaMemcpy(&result,z,sizeof(float),cudaMemcpyDeviceToHost));
