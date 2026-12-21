@@ -1,0 +1,179 @@
+// Package-owned CUDA injection collector. No Python runtime and no per-kernel host callback.
+#include <cupti.h>
+#include <cupti_activity.h>
+#include <cupti_callbacks.h>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+struct State {
+  std::string run, error;
+  std::mutex mu;
+  std::atomic<uint64_t> begin{0}, end{0};
+  std::atomic<bool> saved{false};
+  uint64_t dropped = 0;
+  std::vector<std::string> rows, graphs;
+  std::set<std::vector<uint64_t>> graph_keys;
+  CUpti_SubscriberHandle subscriber{};
+};
+// Callbacks may outlive application static destructors. Keep state valid until process exit.
+State* state = nullptr;
+std::string quote(const char* text) {
+  std::ostringstream o; o << '"';
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text ? text : ""); *p; ++p) {
+    if (*p == '"' || *p == '\\') o << '\\' << char(*p);
+    else if (*p < 32) { char b[7]; snprintf(b, sizeof(b), "\\u%04x", *p); o << b; }
+    else o << char(*p);
+  }
+  o << '"'; return o.str();
+}
+void write(const std::string& name, const std::string& data) {
+  auto path = state->run + "/" + name, tmp = path + ".tmp";
+  { std::ofstream f(tmp); f << data; if (!f.good()) return; }
+  rename(tmp.c_str(), path.c_str());
+}
+void error(const std::string& text) {
+  std::lock_guard<std::mutex> lock(state->mu);
+  if (state->error.empty()) state->error = text;
+}
+bool check(CUptiResult result, const char* what) {
+  if (result == CUPTI_SUCCESS) return true;
+  const char* text = nullptr; cuptiGetResultString(result, &text);
+  error(std::string(what) + ": " + (text ? text : "unknown CUPTI error")); return false;
+}
+bool exists(const char* name) { return access((state->run + "/" + name).c_str(), F_OK) == 0; }
+void CUPTIAPI request(uint8_t** buffer, size_t* size, size_t* max_records) {
+  *size = 4 * 1024 * 1024; *max_records = 0;
+  *buffer = static_cast<uint8_t*>(std::malloc(*size));
+  if (!*buffer) { *size = 0; error("activity buffer allocation failed"); }
+}
+void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t* buffer, size_t size, size_t valid) {
+  if (!state || state->saved.load()) { std::free(buffer); return; }
+  std::vector<std::string> rows;
+  CUpti_Activity* record = nullptr;
+  CUptiResult result;
+  while ((result = cuptiActivityGetNextRecord(buffer, valid, &record)) == CUPTI_SUCCESS) {
+    if (record->kind != CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL && record->kind != CUPTI_ACTIVITY_KIND_KERNEL) continue;
+    // This collector is compiled and runtime-checked against CUPTI 12.8 (API 26).
+    auto* r = reinterpret_cast<CUpti_ActivityKernel9*>(record);
+    uint64_t begin = state->begin.load(), end = state->end.load();
+    if (!begin || r->start < begin || (end && r->start > end)) continue;
+    if (!r->end || r->end < r->start) { error("incomplete kernel activity record"); continue; }
+    std::ostringstream o;
+    o << '[' << quote(r->name) << ',' << r->start << ',' << r->end << ',' << r->correlationId << ','
+      << r->streamId << ',' << r->deviceId << ',' << r->graphNodeId << ",[" << r->gridX << ',' << r->gridY << ','
+      << r->gridZ << "],[" << r->blockX << ',' << r->blockY << ',' << r->blockZ << "]]";
+    rows.push_back(o.str());
+  }
+  if (result != CUPTI_ERROR_MAX_LIMIT_REACHED) check(result, "activity records");
+  size_t dropped = 0; check(cuptiActivityGetNumDroppedRecords(context, stream, &dropped), "dropped records");
+  { std::lock_guard<std::mutex> lock(state->mu); state->dropped += dropped;
+    state->rows.insert(state->rows.end(), rows.begin(), rows.end()); }
+  std::free(buffer);
+}
+template<class Fn> Fn driver(const char* name) {
+  static void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+  auto f = lib ? reinterpret_cast<Fn>(dlsym(lib, name)) : nullptr;
+  if (!f) error(std::string("CUDA driver symbol unavailable: ") + name);
+  return f;
+}
+void graph(CUgraph g) {
+  if (!g) return;
+  auto nodes_fn = driver<decltype(&cuGraphGetNodes)>("cuGraphGetNodes");
+  auto type_fn = driver<decltype(&cuGraphNodeGetType)>("cuGraphNodeGetType");
+  auto edges_fn = driver<CUresult (*)(CUgraph, CUgraphNode*, CUgraphNode*, CUgraphEdgeData*, size_t*)>("cuGraphGetEdges_v2");
+  if (!nodes_fn || !type_fn || !edges_fn) return;
+  size_t n = 0;
+  if (nodes_fn(g, nullptr, &n) != CUDA_SUCCESS) { error("graph node count failed"); return; }
+  std::vector<CUgraphNode> nodes(n);
+  if (nodes_fn(g, nodes.data(), &n) != CUDA_SUCCESS) { error("graph nodes failed"); return; }
+  std::vector<uint64_t> key; std::map<CUgraphNode, uint64_t> ids;
+  std::ostringstream out; out << "{\"nodes\":[";
+  for (size_t i = 0; i < n; ++i) {
+    uint64_t id = 0; CUgraphNodeType type;
+    if (!check(cuptiGetGraphNodeId(nodes[i], &id), "graph node id") || type_fn(nodes[i], &type) != CUDA_SUCCESS) return;
+    key.push_back(id); ids[nodes[i]] = id;
+    if (i) out << ','; out << '[' << id << ',' << int(type) << ']';
+  }
+  { std::lock_guard<std::mutex> lock(state->mu); if (state->graph_keys.count(key)) return; }
+  size_t count = 0;
+  if (edges_fn(g, nullptr, nullptr, nullptr, &count) != CUDA_SUCCESS) { error("graph edge count failed"); return; }
+  std::vector<CUgraphNode> from(count), to(count); std::vector<CUgraphEdgeData> data(count);
+  if (count && edges_fn(g, from.data(), to.data(), data.data(), &count) != CUDA_SUCCESS) { error("graph edges failed"); return; }
+  out << "],\"edges\":[";
+  for (size_t i = 0; i < count; ++i) {
+    if (!ids.count(from[i]) || !ids.count(to[i])) { error("unknown graph edge endpoint"); return; }
+    if (i) out << ',';
+    out << '[' << ids[from[i]] << ',' << ids[to[i]] << ','
+        << quote(data[i].type == 1 ? "programmatic" : "completion") << ']';
+  }
+  out << "]}";
+  std::lock_guard<std::mutex> lock(state->mu);
+  if (state->graph_keys.insert(key).second) state->graphs.push_back(out.str());
+}
+void CUPTIAPI callback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId id, const void* data) {
+  if (domain != CUPTI_CB_DOMAIN_RESOURCE || state->saved.load()) return;
+  if (id != CUPTI_CBID_RESOURCE_GRAPH_CLONED && id != CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED) return;
+  const auto* resource = static_cast<const CUpti_ResourceData*>(data);
+  const auto* gd = static_cast<const CUpti_GraphData*>(resource->resourceDescriptor);
+  if (gd) { graph(gd->graph); graph(gd->originalGraph); }
+}
+std::string array(const std::vector<std::string>& values) {
+  std::ostringstream out; out << '[';
+  for (size_t i = 0; i < values.size(); ++i) { if (i) out << ','; out << values[i]; }
+  return out.str() + ']';
+}
+void save() {
+  if (state->saved.exchange(true)) return;
+  std::lock_guard<std::mutex> lock(state->mu);
+  std::string pid = std::to_string(getpid());
+  std::string head = "\"pid\":" + pid + ",\"collector\":\"native\",\"dropped\":" + std::to_string(state->dropped);
+  write("kernels-" + pid + ".json", "{\"schema\":\"ctamap.kernels/1\"," + head +
+        ",\"fields\":[\"name\",\"start\",\"end\",\"correlation\",\"stream\",\"device\",\"graph_node\",\"grid\",\"block\"],\"records\":" + array(state->rows) + '}');
+  write("graphs-" + pid + ".json", "{\"schema\":\"ctamap.graphs/1\",\"pid\":" + pid + ",\"graphs\":" + array(state->graphs) + '}');
+  write("done-" + pid, '{' + head + ",\"records\":" + std::to_string(state->rows.size()) +
+        ",\"error\":" + (state->error.empty() ? "null" : quote(state->error.c_str())) + '}');
+}
+void watch() {
+  using namespace std::chrono_literals;
+  while (!exists("arm")) std::this_thread::sleep_for(10ms);
+  uint64_t t = 0; check(cuptiGetTimestamp(&t), "begin timestamp"); state->begin = t;
+  while (!exists("disarm")) std::this_thread::sleep_for(10ms);
+  check(cuptiGetTimestamp(&t), "end timestamp"); state->end = t;
+  std::this_thread::sleep_for(200ms);
+  check(cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED), "final activity flush");
+  save();
+}
+} // namespace
+extern "C" int InitializeInjection() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    const char* dir = std::getenv("CTAMAP_RUN_DIR"); if (!dir) return;
+    state = new State; state->run = dir;
+    uint32_t api = 0;
+    if (!check(cuptiGetVersion(&api), "CUPTI version") || api != 26 || CUPTI_API_VERSION != 26) {
+      write("error-" + std::to_string(getpid()), "{\"error\":\"native collector currently requires CUPTI API 26 (CUDA 12.8)\"}"); return;
+    }
+    bool ok = check(cuptiActivityRegisterCallbacks(request, complete), "activity callbacks") &&
+              check(cuptiSubscribe(&state->subscriber, callback, nullptr), "graph subscription") &&
+              check(cuptiEnableDomain(1, state->subscriber, CUPTI_CB_DOMAIN_RESOURCE), "resource callbacks") &&
+              check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "kernel activity") &&
+              check(cuptiActivityFlushPeriod(100), "flush period");
+    if (!ok) { write("error-" + std::to_string(getpid()), "{\"error\":" + quote(state->error.c_str()) + '}'); return; }
+    write("seen-" + std::to_string(getpid()), "{\"collector\":\"native\"}");
+    std::thread(watch).detach();
+  });
+  return 1;
+}

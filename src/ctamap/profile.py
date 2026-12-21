@@ -104,7 +104,7 @@ def stop(proc, grace_s: float = 30.0) -> int:
 
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
-                build: bool = True, max_s: float = 0.0) -> int:
+                build: bool = True, max_s: float = 0.0, collector: str = "python") -> int:
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
         return 2
@@ -126,7 +126,14 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
 
     signal.signal(signal.SIGTERM, cancelled)
     try:
-        proc = subprocess.Popen(list(cmd), env=child_env(run), stdout=None if wait else log,
+        report["collector"] = collector
+        if collector == "native":
+            from .native_inject import child_env as injected_env
+        elif collector == "python":
+            injected_env = child_env
+        else:
+            raise ValueError(f"unknown collector: {collector}")
+        proc = subprocess.Popen(list(cmd), env=injected_env(run), stdout=None if wait else log,
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
         if not manual:
             while proc.poll() is None:

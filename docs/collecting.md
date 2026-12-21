@@ -168,3 +168,17 @@ capture. The step selector below opens the existing critical-path, CTA and warp-
 step maps retain their own time axes: independently selected steps are not presented as synchronized replays.
 Failed captures show their collection errors, and raw activity remains visible when dependency evidence is
 insufficient to build a path. Missing internal phases are not filled with invented work/wait attribution.
+
+### Native collector design
+
+The native collector uses CUDA's documented `CUDA_INJECTION64_PATH` / `InitializeInjection` entry point, so it
+can observe native CUDA executables and Python engines through the same activity/graph callback path. A native
+library belongs to the installed package and is compiled against the node's CUPTI headers. It writes the same
+`kernels-<pid>.json`, `graphs-<pid>.json`, and collector receipts as the Python collector; building, analysis and the
+viewer do not branch on engine language. The Python collector remains an explicit compatibility choice. Native
+collection is not late attachment to an already-running PID and does not instrument an unmarked kernel's phases.
+
+Alternatives considered: keep Python startup injection and add engine adapters, or use CUDA injection once for all
+languages. CUDA injection avoids per-engine copies and Python/GIL dependence in activity delivery. Missing native
+build prerequisites fail before the workload starts; they do not silently select another collector. GPU acceptance
+must cover a native executable and a spawned Python CUDA-graph workload before native becomes the default.

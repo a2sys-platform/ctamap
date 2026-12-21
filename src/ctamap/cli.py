@@ -507,6 +507,8 @@ def main(argv=None) -> int:
     p.add_argument("--max-s", type=float, default=0.0, help="--manual: give up after this long (0: never)")
     p.add_argument("--key", default="step", help="map key of the Level 0 maps")
     p.add_argument("--no-build", action="store_true")
+    p.add_argument("--collector", choices=("python", "native"), default="python",
+                   help="python startup hook or native CUDA injection (Linux, CUPTI 12.8)")
     p.set_defaults(fn=None)
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = []
@@ -518,7 +520,7 @@ def main(argv=None) -> int:
         from .profile import run_profile
 
         return run_profile(cmd, a.out, a.delay_s, a.window_ms, a.arm_when, a.manual, a.wait, a.collect_timeout_s,
-                           a.key, not a.no_build, a.max_s)
+                           a.key, not a.no_build, a.max_s, a.collector)
     return a.fn(a)
 
 
