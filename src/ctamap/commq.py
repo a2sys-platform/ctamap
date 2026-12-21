@@ -84,6 +84,12 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
            "clock": {k: clk.get(k) for k in ("latency_ns", "residual_mad_ns", "pairs", "last_rank_agree",
                                               "clockfree_min_wait_ns", "latency_from_prior") if k in clk},
            "has_comm_marks": bool(comm), "totals": tot, "by": by}
+    out["aggregation"] = {
+        "totals_and_medians": "selected critical-path CTA/warp for each launch on this GPU",
+        "row_med_us": "all recorded CTA/warp events of that launch; a different population",
+        "late_rank": "inferred in the stamped run; not evidence of unstamped rank imbalance",
+        "floor_fields": "fitted latency and observed clock-free minimum; not proven physical limits",
+    }
     if by:
         keyf = {"op": lambda r: r["op"], "kind": lambda r: r["kind"], "layer": lambda r: str(r["layer"]),
                 "late": lambda r: str(r["late"])}[by]
@@ -122,13 +128,15 @@ def render(d: Mapping) -> str:
          "units: µs on this GPU's critical path. send = release -> sent; skew = waiting while the last peer had not "
          "sent (late = that GPU); transit = handoff after the last peer sent (transit + poll); after = received -> "
          "end; handoff_in / prodw = the wait in front (producer done / producer still working, overlapped)."]
+    L.append("aggregation: path totals/medians use selected critical CTAs; *_med_us uses all recorded events. "
+             "Do not substitute one population for the other. Rank lateness describes the stamped run only.")
     if not d.get("has_comm_marks"):
         L.append("no comm marks (sent / received) in this map: its waits inside communication kernels are work; "
                  "an older map's skew list is the arrival spread of the per-peer fit")
     us = lambda ns: "-" if ns is None else f"{ns / 1000.0:.3f}"  # noqa: E731
-    L.append(f"clock: transit+poll floor {us(c.get('latency_ns'))} µs (fitted; residual MAD "
+    L.append(f"clock: transit+poll estimate {us(c.get('latency_ns'))} µs (fitted; residual MAD "
              f"{c.get('residual_mad_ns')} ns, {c.get('pairs')} pairs"
-             + (", from a prior" if c.get("latency_from_prior") else "") + "); clock-free floor "
+             + (", from a prior" if c.get("latency_from_prior") else "") + "); clock-free observed minimum "
              f"{us(c.get('clockfree_min_wait_ns'))} µs (smallest received - wait over GPUs, own clocks); last-GPU "
              f"agreement {c.get('last_rank_agree')}" if d.get("has_comm_marks") else
              f"clock: {us(c.get('latency_ns'))} µs latency of the older per-peer fit (residual MAD "

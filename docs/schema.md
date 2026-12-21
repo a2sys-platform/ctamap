@@ -197,3 +197,13 @@ CTA's times and SM from its warps. Records with the v0.1 header are still read.
 | 16 + 32 w + 29, 30, 31 | `%globaltimer` at warp w's start / waited / end |
 
 Also read: `cta1` (the 16-word header only; Triton) and `stamp2` (the legacy per-warp layout).
+
+### Communication evidence in summaries
+
+`ctamap.summary/1.communication` is an additive block. With sent/received marks it contains `path_us`,
+`handoff_out_us`, and `boundary_cost_us` (send + after + handoff_in + handoff_out). This is the observed stamped
+boundary cost to investigate, not a removable-time promise. Skew and transit remain separate. Without marks the
+block states that the split is unknown. `aggregation` distinguishes the selected critical CTA/warp population
+from all-event medians, and identifies rank lateness and latency as inferences from the stamped run.
+`ctamap.comm/1.aggregation` exposes those same qualifications. Existing `floor_*` numeric keys are retained for
+readers, but their meaning is an estimate or observed minimum, not a proven physical floor.

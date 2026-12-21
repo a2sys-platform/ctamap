@@ -226,13 +226,18 @@ def test_build_maps_comm_marks_split_the_path():
     assert r1["late"] == 1 and r1["transit"] == pytest.approx((L + 50) / 1000, abs=0.2) and r1["send"] > 0
     assert r1["floor_transit_poll_us"] == pytest.approx((L + 50) / 1000, abs=0.1)
     txt = commq.render(q)
-    assert "skew" in txt and "transit+poll floor" in txt
+    assert "skew" in txt and "transit+poll estimate" in txt
     g = commq.comm_query(m0, by="late")
     assert {x["key"] for x in g["groups"]} == {"1", "2"}
     from ctamap import summary
     st = summary.render_text(summary.summarize(m0))
     assert "skew 3." in st or "skew 2." in st
     assert "transit + poll after the last peer sent" in st
+    report = summary.summarize(m0)["communication"]
+    totals = report["path_us"]
+    assert report["boundary_cost_us"] == pytest.approx(totals["send"] + totals["after"] + totals["handoff_in"] + report["handoff_out_us"], abs=.002)
+    assert "not a guaranteed speedup" in report["interpretation"]
+    assert "different population" in report["aggregation"]["row_med_us"]
 
 
 def test_legacy_lean_headers_parse():

@@ -24,10 +24,11 @@ FIX = {
     "producer-working": "consumer resident, producer still working: speed up the producer {prod} (or overlap more)",
     "slot": "waited for an SM slot: grid larger than one wave or low occupancy in {node}",
     "launch": "time before the first kernel started (launch latency / host)",
-    "skew": "waited at {node} for a GPU that had not sent yet (real lateness of that GPU; ctamap comm {node})",
+    "skew": "inferred wait at {node} for a GPU that had not sent yet in this stamped run; "
+            "verify without stamps before pursuing rank balancing (ctamap comm {node})",
 }
 # a comm launch's handoff after the last peer sent (comm.split_path): what it is, not what to change
-TRANSIT = "transit + poll after the last peer sent at {node} (floor: clock latency; ctamap comm {node})"
+TRANSIT = "transit + poll after the last peer sent at {node} (fitted latency is not a proven floor; ctamap comm {node})"
 # a work segment of a CUPTI-only launch is the kernel's whole interval: its waits are inside it
 FIX_CUPTI = ("CUPTI interval only (no stamps), so any wait inside {node} counts as work here: stamp it (Level 1) to "
              "split them; as work: faster code (or less work) in {node}")
@@ -153,6 +154,25 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
     }
+    from .commq import comm_query
+    communication = comm_query(m, top=0)
+    if communication["has_comm_marks"]:
+        totals = communication["totals"]
+        comm_nodes = {r["name"] for r in communication["rows"]}
+        handoff_out = sum(max(0.0, s["end"] - s["start"]) for s in m.get("path", [])
+                          if s["kind"] == "handoff" and s.get("producer")
+                          and s["producer"][0] in comm_nodes and s["node"] not in comm_nodes)
+        out["communication"] = {
+            "path_us": totals, "handoff_out_us": round(handoff_out, 3),
+            "boundary_cost_us": round(totals["send"] + totals["after"] + totals["handoff_in"] + handoff_out, 3),
+            "interpretation": "send + after + producer handoff + consumer handoff is the measured boundary cost "
+                              "to investigate for fusion, not a guaranteed speedup. Skew and transit are separate; "
+                              "do not call all communication time rank skew or fixed transport cost.",
+            "aggregation": communication["aggregation"],
+            "clock": communication["clock"],
+        }
+    else:
+        out["communication"] = {"interpretation": "No sent/received marks: rank skew versus transport is unknown."}
     out["overlay"] = overlay.summary_block(m, on_span, by_kind[:top], top, hbm_low) if cnt else None  # added last
     if kernel:  # only with --kernel: the rows above are the matching ones (path totals stay the whole map's)
         out["filter"] = {"kernel": kernel, "segments": sum(1 for r in rows if r["kind"] != "producer-working"),
@@ -185,6 +205,14 @@ def render_text(s: Mapping) -> str:
     else:
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
     L.append(f"decision: {s['decision_rule']}")
+    comm = s.get("communication", {})
+    if "boundary_cost_us" in comm:
+        t = comm["path_us"]
+        L.append(f"communication: boundary cost {comm['boundary_cost_us']} µs = send {t['send']} + after "
+                 f"{t['after']} + handoff_in {t['handoff_in']} + handoff_out {comm['handoff_out_us']}; "
+                 f"separately skew {t['skew']}, transit+poll {t['transit']} µs")
+    if comm:
+        L.append("communication_evidence: " + comm["interpretation"])
     if s.get("filter"):
         f = s["filter"]
         L.append(f"filter: --kernel {f['kernel']}: tables below keep only matching rows ({f['segments']} segments, "
