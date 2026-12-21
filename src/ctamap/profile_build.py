@@ -8,7 +8,7 @@ a map: one node per kernel, in issue order, with its CUPTI interval (ctamap fill
 its edges are the CUDA graph's own (graphs-<pid>.json: branches on several streams walk as they ran), else a chain in
 issue order (meta "edges" says which).
 Levels 1-3: every `*.raw.json` in the run directory (ctamap Session.save_raw of the engine's own stamped step, with
-`<name>.edges.json` beside it when the engine knows its edges) is built as ctamap's `build --raw` does; every
+`<name>.edges.json` beside it for a multi-launch step) is built as ctamap's `build --raw` does; every
 engine stamp dump (`<tag>_rank<r>_<key>.layout.json` + `.npz`/`.npy`, `<key>.graph.json`) as `build --engine-dump`
 does: all its ranks together (clocks aligned, comm waits split).
 
@@ -188,7 +188,7 @@ def main(argv):
     ap.add_argument("--gap-us", type=float, default=20.0)
     a = ap.parse_args(argv[1:])
     run = Path(a.run)
-    built, table = 0, []
+    built, failed, table = 0, 0, []
     edges_by_pid = graph_edges(run)
     for dev, rows in sorted(records(run).items()):
         how, steps = steps_of(rows, a.gap_us * 1000)
@@ -221,13 +221,14 @@ def main(argv):
             res = build_engine_dump(str(run), key, str(run), tag)
         except (SystemExit, Exception) as exc:  # noqa: BLE001 - the other maps still build
             print(f"== engine dump {key}: {type(exc).__name__}: {exc}")
+            failed += 1
             continue
         for r, x in sorted(res["ranks"].items()):
             outputs(run, f"{key}_rank{r}", mapjson.load(x["map"]))
             built += 1
     (run / "window.txt").write_text("\n".join(table) + "\n")
     print("\n".join(table))
-    return 0 if built else 1
+    return 0 if built and not failed else 1
 
 
 if __name__ == "__main__":

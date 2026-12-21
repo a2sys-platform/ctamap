@@ -5,7 +5,7 @@ Three ways to state them, from the least to the most work:
 
 1. ``Graph.chain(names)``: one stream, launches in issue order. A kernel on a stream starts after the previous kernel
    on the same stream completes (with programmatic dependent launch, PDL, it may start early and wait in-kernel; the
-   walk sees that from the stamps, the edge is the same). This is what you get from ``Session`` by default.
+   walk sees that from the stamps, the edge is the same). Pass this explicitly for a known serial stream.
 2. ``Graph.from_streams(launches, waits)``: several streams. ``launches`` = [(name, stream), ...] in issue order;
    each launch depends on the previous launch on its stream, plus every ``waits`` edge (src, dst) you add for an
    event recorded after src and waited before dst (``cudaStreamWaitEvent``), or a CUDA graph dependency.
@@ -48,6 +48,8 @@ class Graph:
 
     def index(self, name) -> int:
         if isinstance(name, int):
+            if not 0 <= name < self.n:
+                raise ValueError(f"node index {name} outside [0, {self.n})")
             return name
         if name not in self._idx:
             raise KeyError(f"no node {name!r}")
@@ -113,13 +115,18 @@ class Graph:
 
 
 def infer(names: Sequence[str], edges: Optional[Sequence] = None, streams: Optional[Mapping[str, int]] = None) -> Graph:
-    """The graph a map is walked over: explicit ``edges`` if given, else from ``streams`` (name -> stream), else a
-    chain in issue order."""
+    """Use explicit edges or a complete single-stream declaration; never invent dependencies."""
     if edges is not None:
         return Graph.from_json(names, edges)
-    if streams:
-        return Graph.from_streams([(n, streams.get(n, 0)) for n in names])
-    return Graph.chain(names)
+    if streams is not None:
+        if any(n not in streams for n in names):
+            raise ValueError("stream declaration must include every launch")
+        if len({streams[n] for n in names}) > 1:
+            raise ValueError("multiple streams require explicit dependency edges")
+        return Graph.from_streams([(n, streams[n]) for n in names])
+    if len(names) > 1:
+        raise ValueError("multiple launches require explicit dependency edges or a single-stream declaration")
+    return Graph(names)
 
 
 KERNEL_NODE = 0  # CUgraphNodeType CU_GRAPH_NODE_TYPE_KERNEL

@@ -38,7 +38,7 @@ m = sess.build(graph=Graph.chain(sess.layout.names), cupti=steps[-1], perturbati
 
 The walk needs, per launch, the launches it waits for:
 
-- one stream, launches in issue order: `Graph.chain(names)` (the default). Mark PDL consumers with
+- one stream, launches in issue order: explicitly pass `Graph.chain(names)`. Mark PDL consumers with
   `programmatic=[...]` (informational: the walk reads early residency from the stamps);
 - several streams: `Graph.from_streams([(name, stream), ...], waits=[(src, dst), ...])`: each launch waits for the
   previous launch on its stream, plus every cross-stream event wait you list;
@@ -54,6 +54,9 @@ The walk needs, per launch, the launches it waits for:
 
 Edges matter: on a step with parallel branches a chain gives a different walk (the same span, a different split).
 `tests/test_equivalence.py` shows it on a real map.
+Multiple stamped launches without a graph are refused. For independent launches, pass an explicit graph with
+zero edges; absence of edges is different from absence of dependency information. CLI `--streams` accepts a
+complete single-stream declaration; multiple streams need explicit edges, including cross-stream waits.
 
 ### CUDA graphs
 
@@ -72,8 +75,8 @@ from CUPTI (Level 0), so the walk still crosses them, and the rest of the step i
 `ctamap profile` retains raw records even when collection or map construction fails. Read `profile.json.status`
 before interpreting maps: a missing collector, unfinished collector, collector error, dropped activity records,
 failed command in `--wait` mode, or failed build makes the run fail. A cancelled run exits 130. Partial maps remain
-available for diagnosis, but are not a complete profile. The current automatic launcher attaches through Python
-startup; native-only commands require an explicit collector and must not be described as automatically supported.
+available for diagnosis, but are not a complete profile. The default launcher uses native CUDA injection;
+`--collector python` explicitly selects Python startup injection.
 
 ## Several GPUs
 

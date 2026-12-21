@@ -22,7 +22,7 @@ import numpy as np
 from . import clocks as C
 from . import comm as CC
 from . import info as MI
-from .graph import Graph
+from .graph import Graph, infer
 from .mapjson import build_map as _doc
 from .record import Layout, cupti_offset, fill_unstamped, parse, rebase
 from .walk import walk
@@ -52,7 +52,9 @@ def build_map(layout: Layout, raw: Sequence[int], graph: Optional[Graph] = None,
     launches (not compute for the no-compute bands)."""
     st = parse(raw, layout, offset_ns=offset_ns)
     cinfo = _cupti_fill(st, layout, cupti)
-    g = graph or Graph.chain(layout.names)
+    g = graph if graph is not None else infer(layout.names)
+    if list(g.names) != list(layout.names):
+        raise ValueError("graph nodes must match the stamp layout in order")
     p = walk(g, st.ctas, slot_gap_ns=slot_gap_ns)
     ext = dict(extra or {})
     if perturbation:

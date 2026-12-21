@@ -40,3 +40,50 @@ def test_representative_parallel_step_uses_last_completion_not_last_start():
     chosen, count, repetitions = pick(steps)
     assert chosen is steps[1]
     assert (count, repetitions) == (2, 3)
+
+
+def test_rewalk_preserves_explicitly_independent_kernels(tmp_path):
+    from ctamap import mapjson
+    from ctamap.cli import main
+    rows = [dict(kernel('slow', 7, 1000, 10000), graph_node=1),
+            dict(kernel('short', 7, 2000, 3000), graph_node=2)]
+    doc = level0_map(rows, 'step', {}, graphs=[{'nodes': [[1, 0], [2, 0]], 'edges': []}])
+    before, after = str(tmp_path / 'before.json'), str(tmp_path / 'after.json')
+    mapjson.save(doc, before)
+    assert main(['build', '--rewalk', before, '-o', after]) == 0
+    result = mapjson.load(after)
+    assert result['edges'] == []
+    assert result['path'] == doc['path']
+
+
+def test_missing_stamp_dependencies_cannot_become_a_serial_chain():
+    from ctamap.build import build_map
+    from ctamap.record import Layout, Slot
+    layout = Layout((Slot('a', stamped=False), Slot('b', stamped=False)))
+    with pytest.raises(ValueError, match='explicit dependency edges'):
+        build_map(layout, [])
+
+
+def test_partial_or_multistream_declarations_are_not_dependency_evidence():
+    from ctamap.graph import Graph, infer
+    for streams, message in [({'a': 0}, 'every launch'),
+                             ({'a': 0, 'b': 1}, 'explicit dependency edges')]:
+        with pytest.raises(ValueError, match=message):
+            infer(['a', 'b'], streams=streams)
+    assert len(infer(['a', 'b'], streams={'a': 0, 'b': 0}).edges) == 1
+    for index in (-1, 2):
+        with pytest.raises(ValueError, match='outside'):
+            Graph(['a', 'b']).edge(index, 1)
+
+
+def test_failed_stamp_dump_makes_partial_capture_fail(tmp_path, monkeypatch):
+    import ctamap.profile_build as builder
+    (tmp_path / 's_rank0_broken.layout.json').write_text('{}')
+    monkeypatch.setattr(builder, 'records', lambda run: {0: [dict(kernel('a', 1, 1000, 2000), pid=1)]})
+    monkeypatch.setattr(builder, 'outputs', lambda *args: None)
+
+    def bad_dump(*args):
+        raise ValueError('missing dependency graph')
+
+    monkeypatch.setattr(builder, 'build_engine_dump', bad_dump)
+    assert builder.main(['profile_build', str(tmp_path)]) == 1

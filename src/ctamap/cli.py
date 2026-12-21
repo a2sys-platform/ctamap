@@ -62,7 +62,7 @@ def build_engine_dump(directory: str, key: str, out: str, tag: str = "s") -> dic
 
     from .adapters.legacy import load_engine_dump
     from .build import build_maps, strip_private
-    from .graph import Graph
+    from .graph import Graph, infer
 
     gp = os.path.join(directory, f"{key}.graph.json")
     g, kinds = None, None
@@ -81,7 +81,7 @@ def build_engine_dump(directory: str, key: str, out: str, tag: str = "s") -> dic
         if os.path.exists(cp):
             cupti[r] = {k: tuple(v) for k, v in _load_json(cp).items()}
     lay0 = per[min(per)][0]
-    maps = build_maps({r: (lay, w) for r, (lay, w) in per.items()}, g or Graph.chain(lay0.names),
+    maps = build_maps({r: (lay, w) for r, (lay, w) in per.items()}, g if g is not None else infer(lay0.names),
                       meta={"key": key, "source": "engine stamp dump"}, cupti=cupti)
     os.makedirs(out, exist_ok=True)
     res = {}
@@ -111,7 +111,7 @@ def cmd_build(a) -> int:
 
         m = mapjson.load(a.rewalk)
         names = [n["name"] for n in m["nodes"]]
-        edges = _load_json(a.edges) if a.edges else m.get("edges") or None
+        edges = _load_json(a.edges) if a.edges else m.get("edges")
         if isinstance(edges, dict):
             edges = edges.get("edges")
         g = infer(names, edges)
@@ -120,7 +120,7 @@ def cmd_build(a) -> int:
         out["edges"] = g.to_json()
         mapjson.save(out, a.out)
         print(f"{a.out}: path {out['span_us']} µs, totals {out['totals_us']} (edges: "
-              f"{'given' if edges else 'chain in issue order'})")
+              f"{'given' if edges is not None else 'single launch'})")
         return 0
     from .build import build_map, strip_private
 

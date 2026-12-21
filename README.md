@@ -42,6 +42,8 @@ For a slow-starting engine, use `--arm-when <ready-file>` instead of guessing a 
 contains GPU/process/stream lanes and links to step critical-path and CTA/warp details. `profile.json` records
 collector completion and failures; a partial capture is not reported as complete. In-kernel marks use the installed
 header: no profiler source needs to be copied into the engine.
+For multi-launch stamp dumps, provide dependency edges explicitly. An empty edge list means independent launches;
+missing dependency information is an error, including when rebuilding an existing map.
 
 No GPU needed to look at maps:
 
