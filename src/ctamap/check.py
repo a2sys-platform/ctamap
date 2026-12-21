@@ -15,6 +15,9 @@ Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
   E008  CTAMAP_END() under a lane-divergent condition (it is warp-collective)
   E009  a device function uses marks without CTAMAP_FWD_PARAM
   E010  more than 24 named phases
+  E011  a mark inside a spin / poll loop (a loop that polls memory: ld.volatile / ld.acquire / ld.relaxed.sys /
+        volatile reads / atomics read in its condition, directly or through a device function): the mark slows the
+        polling it measures; mark CTAMAP_RECEIVED() after the loop exits (docs "Communication kernels")
   W101  a dependency wait without CTAMAP_WAITED() (Level 1 incomplete: the map cannot split wait from work)
   W102  CTAMAP_WAITED() without a recognised dependency wait
   W103  a mark under a lane-divergent condition (marks are warp-collective; it records only if lane L takes it)
@@ -39,6 +42,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+POLL_PATTERNS = (r"ld\.volatile", r"ld\.acquire", r"ld\.relaxed", r"\(\s*(?:const\s+)?volatile\s+[\w ]+\*", r"atomic(?:Add|Or|CAS|Max|Min)\w*\s*\(",
+                 r"ld_acquire\w*\s*\(", r"\bcuda::atomic", r"mbarrier\.try_wait", r"__nanosleep")
 WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
 DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|%\s*32\b|&\s*31\b|"
                        r"\bthread_rank\(\)\s*==")  # threadIdx.x < N is the usual (warp-uniform) warpgroup split
@@ -216,6 +221,49 @@ def _loop_spans(s: str, a: int, b: int):
     return spans
 
 
+def _loop_full_spans(s: str, a: int, b: int):
+    """(start, end) of every loop including its header / trailing condition: for / while from the keyword to the
+    body's end, do from ``do`` to the ``;`` after its ``while (...)``."""
+    spans = []
+    for m in re.finditer(r"\b(for|while)\s*\(", s[a:b]):
+        st = a + m.start()
+        if m.group(1) == "while":  # the tail of a do-while belongs to its do
+            j = st - 1
+            while j > a and s[j] in " \t\r\n":
+                j -= 1
+            if s[j] == "}":
+                continue
+        p = a + m.end() - 1
+        q = _match(s, p, "(", ")")
+        k = q + 1
+        while k < b and s[k] in " \t\r\n":
+            k += 1
+        e = _match(s, k, "{", "}") if k < b and s[k] == "{" else s.find(";", k)
+        spans.append((st, e))
+    for m in re.finditer(r"\bdo\s*\{", s[a:b]):
+        k = a + m.end() - 1
+        e = _match(s, k, "{", "}")
+        spans.append((a + m.start(), s.find(";", e)))
+    return spans
+
+
+def _in_poll_loop(s: str, src: str, a: int, b: int, pos: int, poll_re) -> bool:
+    """The innermost loop around ``pos`` polls in its own text (header, condition and body; nested loops
+    excluded)."""
+    loops = _loop_full_spans(s, a, b)
+    inner = [(x, y) for x, y in loops if x <= pos <= y]
+    if not inner:
+        return False
+    x, y = min(inner, key=lambda t: t[1] - t[0])
+    own, k = [], x
+    for nx, ny in sorted(t for t in loops if x < t[0] and t[1] <= y):
+        if nx >= k:
+            own.append(src[k:nx])
+            k = ny + 1
+    own.append(src[k:y + 1])
+    return bool(poll_re.search("".join(own)))
+
+
 def _cond_spans(s: str, a: int, b: int):
     """(condition text, body start, body end) of every if / else-branch."""
     out = []
@@ -293,6 +341,11 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     waiters = {name for kind, name, _, _, a, b in funcs if kind == "device"
                and any(re.search(p, src[a:b]) for p in WAIT_PATTERNS)}
     wait_re = re.compile("|".join(list(WAIT_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(waiters)]))
+    # poll primitives: the patterns, and loop-free device functions that use them (a load wrapper); a device function
+    # that loops itself (a whole wait, e.g. gather_sum) is not one: a mark around its call is outside the spin
+    pollers = {name for kind, name, _, _, a, b in funcs if kind == "device"
+               and any(re.search(p, src[a:b]) for p in POLL_PATTERNS) and not _loop_full_spans(s, a + 1, b)}
+    poll_re = re.compile("|".join(list(POLL_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(pollers)]))
     for kind, name, params, ps, a, b in funcs:
         body = s[a + 1:b]
         marks = _marks(s, a, b)
@@ -361,6 +414,12 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                 nph.add(arg)
                 if arg not in phases:
                     F("E005", m.start(), f"phase {arg!r} is not declared in CTAMAP_PHASES")
+            elif mk in ("CTAMAP_SENT", "CTAMAP_WAIT", "CTAMAP_RECEIVED", "CTAMAP_SENT_IF", "CTAMAP_WAIT_IF",
+                        "CTAMAP_RECEIVED_IF"):
+                ph = mk[len("CTAMAP_"):].replace("_IF", "").lower()
+                nph.add(ph)
+                if ph not in phases:
+                    F("E005", m.start(), f"{mk} needs the phase {ph!r} declared in CTAMAP_PHASES")
             elif mk == "CTAMAP_ROLE" and arg not in roles:
                 F("E005", m.start(), f"role {arg!r} is not declared in CTAMAP_ROLES")
         if len(nph) > 6:
@@ -373,6 +432,9 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                                      "CTAMAP_PHASE_FIRST or CTAMAP_ACC_BEGIN/END")
             if m.group(1) in ("CTAMAP_START", "CTAMAP_END") and any(x <= m.start() <= y for x, y in loops):
                 F("E003" if m.group(1) == "CTAMAP_END" else "E002", m.start(), f"{m.group(1)} inside a loop")
+            if m.group(1) not in ("CTAMAP_START", "CTAMAP_END") and _in_poll_loop(s, src, a + 1, b, m.start(), poll_re):
+                F("E011", m.start(), f"{m.group(1)} inside a spin / poll loop: it slows the polling it measures; "
+                                     "mark CTAMAP_RECEIVED() after the loop")
         acc: dict = {}
         for m in marks:
             if m.group(1) in ("CTAMAP_ACC_BEGIN", "CTAMAP_ACC_END", "CTAMAP_ACC_BEGIN_IF", "CTAMAP_ACC_END_IF"):
@@ -394,7 +456,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                     elif m.group(1) not in ("CTAMAP_START",):
                         F("W103", m.start(), f"{m.group(1)} under a lane-divergent condition ({cond.strip()}): "
                                              "marks are warp-collective")
-        lvl = 1 if names_used & {"CTAMAP_START", "CTAMAP_END"} else 0
+        lvl = 1 if names_used & {"CTAMAP_START", "CTAMAP_END"} else 0  # comm marks (CTAMAP_SENT ...) are Level 1
         if "CTAMAP_ROLE" in names_used:
             lvl = 2
         if any(x.startswith(("CTAMAP_PHASE", "CTAMAP_ACC")) for x in names_used):
@@ -430,7 +492,8 @@ def check_cute(src: str, path: str = "<source>") -> Report:
         if not isinstance(fn, ast.FunctionDef) or not is_kernel(fn):
             continue
         calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                 and n.func.attr in ("start", "waited", "main", "phase", "phase_if", "role", "end")]
+                 and n.func.attr in ("start", "waited", "main", "phase", "phase_if", "role", "end", "sent", "wait",
+                                     "received")]
         if not calls:
             rep.levels[fn.name] = 0
             continue
@@ -454,6 +517,10 @@ def check_cute(src: str, path: str = "<source>") -> Report:
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "phase":
                     F("E006", n.lineno, "st.phase inside a loop stores every iteration: use st.phase_if(gS, name, "
                                         "pred) with a predicate true once (first / last / every Nth)")
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("sent", "wait",
+                                                                                                     "received") \
+                        and isinstance(loop, ast.While):
+                    F("E011", n.lineno, f"st.{n.func.attr} inside a while loop (a poll loop?): mark after the loop")
         for c in calls:
             if c.func.attr in ("phase", "phase_if", "role") and len(c.args) >= 2 and isinstance(c.args[1],
                                                                                               ast.Constant):
@@ -461,6 +528,9 @@ def check_cute(src: str, path: str = "<source>") -> Report:
                 if declared and nm not in declared and nm not in base:
                     F("E005", c.lineno, f"{nm!r} is not in any literal phases/roles list")
         used = {c.func.attr for c in calls}
+        for c in calls:
+            if c.func.attr in ("sent", "wait", "received") and declared and c.func.attr not in declared:
+                F("E005", c.lineno, f"st.{c.func.attr} needs the phase {c.func.attr!r} in the phases list")
         rep.levels[fn.name] = 3 if used & {"phase", "phase_if"} else 2 if "role" in used else 1
     return rep
 

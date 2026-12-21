@@ -149,6 +149,14 @@ def cmd_launches(a) -> int:
     return _emit(a, d, Q.render_launches)
 
 
+def cmd_comm(a) -> int:
+    from . import commq
+
+    m = mapjson.load(a.map)
+    d = _query(a, lambda: commq.comm_query(m, _flt(a), by=a.by, top=a.top))
+    return _emit(a, d, commq.render)
+
+
 def cmd_path(a) -> int:
     from . import query as Q
 
@@ -359,11 +367,16 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_launches)
     p = sub.add_parser("path", help="critical-path segments: filtered list, around a node, or aggregated")
     filters(p)
-    p.add_argument("--seg", help="segment kinds to keep: work,handoff,slot,launch")
+    p.add_argument("--seg", help="segment kinds to keep: work,handoff,skew,slot,launch")
     p.add_argument("--around", help="NAME[:K]: K segments (default 4) before and after the node's segments")
     p.add_argument("--by", choices=("kind", "op", "node", "layer", "pair", "segment"))
     p.add_argument("--sort", choices=("i", "us", "n", "name", "work", "handoff", "prodw"))
     p.set_defaults(fn=cmd_path)
+    p = sub.add_parser("comm", help="communication launches (sent / received marks): send / skew (late GPU) / "
+                                    "transit / after on the path, the late GPU, the floors")
+    filters(p)
+    p.add_argument("--by", choices=("op", "kind", "layer", "late"), help="aggregate (op = name with layer -> *)")
+    p.set_defaults(fn=cmd_comm)
     p = sub.add_parser("ctas", help="CTA distribution of a launch (or of all matching launches); the latest CTAs")
     filters(p, launch=True)
     p.add_argument("--group-by", default="job", help="job (default), sm, node, gx, gy, gz, mod:K, none")

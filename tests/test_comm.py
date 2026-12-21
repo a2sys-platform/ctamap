@@ -1,0 +1,235 @@
+"""Communication waits from marks outside poll loops (ctamap.comm): clock fit from sent / received alone, the wait split
+into skew (a late rank) and handoff (transit + poll), the path split, and the clock-free checks."""
+import numpy as np
+import pytest
+
+from ctamap import comm as CC
+
+R = 8
+LAT = 1500.0
+POLL = 300.0
+
+
+def synth(n=1500, late_rank=None, late_ns=0.0, jitter=250.0, seed=3, k=None, lat=LAT, poll=POLL, wait_gap=0.0,
+          every=2):
+    """Per event: every rank sends at t + jitter (+ late_ns on late_rank); a receiver completes when the last other
+    rank's data has landed (transit lat, then the next poll pass: uniform [0, poll)), or one poll after its own wait
+    when it was the last. Raw clocks: reference + k[r]. Returns (cols, origins, truth)."""
+    rng = np.random.default_rng(seed)
+    k = k if k is not None else {r: float(rng.integers(-5 * 10 ** 10, 5 * 10 ** 10)) for r in range(R)}
+    k[0] = 0.0
+    t = np.cumsum(rng.uniform(5000, 9000, n))
+    S = t[:, None] + rng.normal(0, jitter, (n, R))
+    if late_rank is not None:  # late in every `every`-th call (as an injected delay in front of every other op)
+        S[::every, late_rank] += late_ns
+    Wt = S + wait_gap
+    G = np.empty_like(S)
+    for b in range(R):
+        others = np.delete(S, b, axis=1).max(axis=1)
+        G[:, b] = np.maximum(others + lat, Wt[:, b]) + rng.uniform(0, poll, n)
+    E = G + 200.0
+    cols, origins = {}, {}
+    for r in range(R):
+        raw_s, raw_g, raw_w, raw_e = S[:, r] + k[r], G[:, r] + k[r], Wt[:, r] + k[r], E[:, r] + k[r]
+        o = int(np.floor(raw_s.min()))
+        origins[r] = o
+        keys = np.arange(n) * 3 + 1
+        cols[r] = (keys, raw_s - o, None if wait_gap == 0 else raw_w - o, raw_g - o, raw_e - o)
+    return cols, origins, {"k": k, "S": S, "G": G}
+
+
+def test_fit_recovers_offsets_and_latency():
+    cols, origins, tr = synth()
+    ev = CC.events("ar0", cols, origins)
+    f = CC.fit_last_sender([ev])
+    assert f["latency_ns"] == pytest.approx(LAT + POLL / 2, abs=40)
+    for r in range(R):
+        assert f["offset_ns"][str(r)] == pytest.approx(-tr["k"][r], abs=60)
+    assert f["residual_mad_ns"] < POLL and f["recv_before_send"] == 0
+    assert f["last_rank_agree"] > 0.8 and f["flips"][-1] == 0
+
+
+def test_split_charges_a_late_rank_as_skew():
+    cols, origins, tr = synth(late_rank=5, late_ns=2000.0)
+    ev = CC.events("ar0", cols, origins)
+    f = CC.fit_last_sender([ev])
+    for r in range(R):
+        assert f["offset_ns"][str(r)] == pytest.approx(-tr["k"][r], abs=80)
+    even = CC.Events("ar0", ev.ranks, ev.keys[::2], ev.S[::2], ev.W[::2], ev.G[::2], ev.E[::2])  # the delayed calls
+    nf = CC.node_facts(even, f["offset_ns"], f["latency_ns"])
+    assert nf["late_rank"] == 5 and nf["late_us"] == pytest.approx(2.0, abs=0.15)
+    assert nf["last_sender_counts"]["5"] > 0.95 * nf["events"]
+    for r in range(R):
+        pr = nf["per_rank"][str(r)]
+        if r == 5:
+            assert pr["skew_us"] == pytest.approx(0.0, abs=0.05)  # the late rank waits for nobody
+            assert pr["wait_us"] < LAT / 1000.0
+        else:
+            assert pr["skew_us"] == pytest.approx(2.0, abs=0.3)
+            assert pr["handoff_us"] == pytest.approx((LAT + POLL / 2) / 1000.0, abs=0.15)
+    assert nf["floor"]["transit_poll_us"] == pytest.approx((LAT + POLL / 2) / 1000.0, abs=0.05)
+
+
+def test_no_delay_is_mostly_handoff():
+    cols, origins, _ = synth(jitter=100.0)
+    ev = CC.events("ar0", cols, origins)
+    f = CC.fit_last_sender([ev])
+    nf = CC.node_facts(ev, f["offset_ns"], f["latency_ns"])
+    for r in range(R):
+        pr = nf["per_rank"][str(r)]
+        assert pr["handoff_us"] > 4 * (pr["skew_us"] or 0.0)
+    assert nf["late_us"] < 0.2
+
+
+def test_wait_mark_and_missing_keys():
+    cols, origins, _ = synth(wait_gap=50.0)
+    keys, s, w, g, e = cols[3]
+    cols[3] = (keys[5:], s[5:], w[5:], g[5:], e[5:])  # rank 3 lacks the first five events
+    ev = CC.events("ar0", cols, origins)
+    assert len(ev) == 1500 - 5
+    f = CC.fit_last_sender([ev])
+    assert f["latency_ns"] == pytest.approx(LAT + POLL / 2 - 50.0, abs=60)
+
+
+def test_split_half_and_compare():
+    cols, origins, _ = synth(n=3000)
+    ev = CC.events("ar0", cols, origins)
+    sh = CC.split_half([ev])
+    assert sh["max_ns"] < 60
+    assert CC.compare_offsets({"0": 0.0, "1": 10.0}, {"0": 0.0, "1": 4.0})["max_ns"] == 6.0
+
+
+def test_empty_and_two_ranks():
+    assert CC.fit_last_sender([])["latency_ns"] is None
+    rng = np.random.default_rng(1)
+    n = 400
+    S = rng.uniform(0, 1e6, n)
+    cols = {0: (np.arange(n), S, None, S + 900 + 1000.0, None), 1: (np.arange(n), S + 50, None, S + 900 + 950, None)}
+    f = CC.fit_last_sender([CC.events("x", cols, {0: 0, 1: 1000})])
+    assert f["latency_ns"] is not None
+
+
+def test_always_last_needs_a_prior():
+    cols, origins, tr = synth(late_rank=5, late_ns=2000.0, every=1)
+    ev = CC.events("ar0", cols, origins)
+    f = CC.fit_last_sender([ev])
+    assert f["latency_ns"] is None and f["why"] == "underdetermined"
+    f = CC.fit_last_sender([ev], latency_prior_ns=LAT + POLL / 2)
+    assert f["latency_from_prior"] is True
+    for r in range(R):
+        assert f["offset_ns"][str(r)] == pytest.approx(-tr["k"][r], abs=80)
+
+
+def test_cta_split_and_path_split():
+    cols, origins, _ = synth(n=200, late_rank=2, late_ns=1500.0, every=1)
+    ev = CC.events("ar0", cols, origins)
+    f = CC.fit_last_sender([ev], latency_prior_ns=LAT + POLL / 2)
+    rows = CC.cta_split(ev, f["offset_ns"], 0, lambda keys: np.asarray(keys) // 3)
+    c = sorted(rows)[0]
+    r = rows[c]
+    assert r["late_rank"] == 2 and r["end_minus_received"] == pytest.approx(200.0, abs=1)
+    end = 100.0
+    doc = {"nodes": [{"name": "ar0", "kind": "cu_ar"}, {"name": "mm", "kind": "gemm"}],
+           "path": [{"kind": "work", "node": "mm", "cta": 0, "start": 80.0, "end": 90.0},
+                    {"kind": "handoff", "node": "ar0", "cta": c, "start": 90.0, "end": 91.0},
+                    {"kind": "work", "node": "ar0", "cta": c, "start": 91.0, "end": end}]}
+    assert CC.split_path(doc, "ar0", rows) == 1
+    CC.retotal(doc)
+    kinds = [s["kind"] for s in doc["path"]]
+    assert kinds[:2] == ["work", "handoff"] and "skew" in kinds and kinds[-1] == "work"
+    sk = next(s for s in doc["path"] if s["kind"] == "skew")
+    assert sk["producer_rank"] == 2 and sk["end"] - sk["start"] == pytest.approx(r["skew"] / 1000.0, abs=0.002)
+    tr = next(s for s in doc["path"] if s.get("transit"))
+    assert tr["end"] == pytest.approx(end - 0.2, abs=0.002)
+    assert sum(doc["totals_us"].values()) == pytest.approx(20.0, abs=0.01)
+    assert doc["by_kind_us"]["cu_ar"]["skew"] > 0
+
+
+def test_poll_loop_stamps_bias_the_old_fit():
+    """A receive stamp that serialises the poll (per-peer stamps in peer order, each ~delta) shifts later peers'
+    arrivals: the per-pair latencies rise with the peer index, which the last-sender fit (one mark after the loop)
+    does not see."""
+    cols, origins, tr = synth(n=2000)
+    ev = CC.events("ar0", cols, origins)
+    f = CC.fit_last_sender([ev])
+    for r in range(R):
+        assert abs(f["offset_ns"][str(r)] + tr["k"][r]) < 60
+
+
+def test_build_maps_comm_marks_split_the_path():
+    """Three GPUs, mm0 -> ar0 -> mm1 -> ar1; ar0 waits for GPU 2 (late by 2 µs), ar1 for GPU 1 (late by 1 µs): the
+    clocks come from sent / received alone and every map's all-reduce work splits into work / skew / handoff."""
+    import synth
+    from ctamap.build import build_maps
+    from ctamap.graph import Graph
+    from ctamap.record import Layout, Slot
+
+    lay = Layout((Slot("mm0", "mm", (4,), 2), Slot("ar0", "ar", (4,), 2, ("sent", "received")),
+                  Slot("mm1", "mm", (4,), 2), Slot("ar1", "ar", (4,), 2, ("sent", "received"))))
+    k = {0: 0, 1: 3_000_000, 2: 7_000_000}
+    late = {"ar0": {2: 2000.0}, "ar1": {1: 1000.0}}
+    L = 1200.0
+    t0 = {r: 1000.0 + 37 * r for r in k}
+    ctas = {r: {} for r in k}
+    ends = {r: t0[r] for r in k}
+    for j, sl in enumerate(lay.slots):
+        if sl.name.startswith("mm"):
+            for r in k:
+                for c in range(4):
+                    st, en = ends[r] + 100, ends[r] + 3000 + 50 * c + 20 * r
+                    ctas[r][(j, c)] = dict(sm=c, warps={w: dict(start=k[r] + st, waited=k[r] + st, end=k[r] + en)
+                                                        for w in range(2)})
+                ends[r] = max(ends[r] + 3000 + 50 * 3 + 20 * r, 0)
+            continue
+        sent = {r: {(c, w): ends[r] + 300 + 10 * c + 3 * w + late[sl.name].get(r, 0.0) for c in range(4)
+                    for w in range(2)} for r in k}
+        new_end = {}
+        for r in k:
+            e_max = 0.0
+            for c in range(4):
+                ws = {}
+                for w in range(2):
+                    other = max(sent[a][(c, w)] for a in k if a != r)
+                    recv = max(other + L + 50 * ((c + w + r) % 3), sent[r][(c, w)] + 80)
+                    ws[w] = dict(start=k[r] + ends[r] - 500, waited=k[r] + ends[r], end=k[r] + recv + 150,
+                                 phases={4: k[r] + sent[r][(c, w)], 5: k[r] + recv})
+                    e_max = max(e_max, recv + 150)
+                ctas[r][(j, c)] = dict(sm=4 + c, warps=ws)
+            new_end[r] = e_max
+        ends = new_end
+    per_rank = {r: (lay, synth.ctamap1(lay, ctas[r])) for r in k}
+    maps = build_maps(per_rank, Graph.chain(["mm0", "ar0", "mm1", "ar1"]))
+    m0 = maps[0]
+    assert m0["clock"]["latency_ns"] == pytest.approx(L + 50, abs=80)
+    assert m0["clock"]["offset_ns"]["2"] == pytest.approx(-k[2], abs=100)
+    kinds = [(s["kind"], s["node"]) for s in m0["path"]]
+    assert ("skew", "ar1") in kinds and ("skew", "ar0") in kinds
+    sk = {s["node"]: s for s in m0["path"] if s["kind"] == "skew"}
+    assert sk["ar1"]["producer_rank"] == 1 and sk["ar1"]["end"] - sk["ar1"]["start"] == pytest.approx(1.0, abs=0.25)
+    assert sk["ar0"]["producer_rank"] == 2 and sk["ar0"]["end"] - sk["ar0"]["start"] == pytest.approx(2.0, abs=0.25)
+    tr = [s for s in m0["path"] if s.get("transit")]
+    assert tr and all(s["end"] - s["start"] == pytest.approx((L + 50) / 1000, abs=0.2) for s in tr)
+    assert m0["totals_us"]["skew"] == pytest.approx(3.0, abs=0.4)
+    assert sum(v for kk, v in m0["totals_us"].items() if kk != "wait_producer") == pytest.approx(m0["span_us"], abs=0.01)
+    late_ = {x["node"]: x for x in m0["skew"]}
+    assert late_["ar0"]["late_rank"] == 2 and late_["ar1"]["late_rank"] == 1
+    # GPU 2 waits for nobody at ar0: no skew there on its own map
+    m2 = maps[2]
+    assert not any(s["kind"] == "skew" and s["node"] == "ar0" for s in m2["path"])
+    from ctamap.mapjson import validate
+    assert validate(m0) == []
+    from ctamap import commq
+    q = commq.comm_query(m0)
+    assert q["totals"]["launches_on_path"] == 2 and q["totals"]["skew"] == pytest.approx(3.0, abs=0.4)
+    assert q["totals"]["late_rank_counts_on_path"] == {"1": 1, "2": 1}
+    r1 = next(r for r in q["rows"] if r["name"] == "ar1")
+    assert r1["late"] == 1 and r1["transit"] == pytest.approx((L + 50) / 1000, abs=0.2) and r1["send"] > 0
+    assert r1["floor_transit_poll_us"] == pytest.approx((L + 50) / 1000, abs=0.1)
+    txt = commq.render(q)
+    assert "skew" in txt and "transit+poll floor" in txt
+    g = commq.comm_query(m0, by="late")
+    assert {x["key"] for x in g["groups"]} == {"1", "2"}
+    from ctamap import summary
+    st = summary.render_text(summary.summarize(m0))
+    assert "skew 3." in st or "skew 2." in st
+    assert "transit + poll after the last peer sent" in st

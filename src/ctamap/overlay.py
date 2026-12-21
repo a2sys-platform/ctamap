@@ -339,7 +339,7 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
     low = _intersect(low_intervals(ov.me, "dram_read_pct", thr), [[0.0, span]])
     nc = _union(tuple(g) for g in MI.compute_gaps(m)["gaps"])
     waits_by = [(float(s["start"]), float(s["end"]), s) for s in m.get("path", [])
-                if s["kind"] in ("handoff", "slot", "launch") and s["end"] > s["start"]]
+                if s["kind"] in ("handoff", "slot", "launch", "skew") and s["end"] > s["start"]]
     waits = _union((a, b) for a, b, _ in waits_by)
     idle = _intersect(low, _union([tuple(x) for x in nc] + [tuple(x) for x in waits]))
     nc_part, w_part = _intersect(low, nc), _intersect(low, waits)

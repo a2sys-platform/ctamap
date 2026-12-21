@@ -230,7 +230,7 @@ def validate(m: Mapping) -> list:
                 errs.append(f"nodes[{i}] {n['name']}: CTA {r[0]} ends before it starts")
                 break
     for i, s in enumerate(m["path"]):
-        if s.get("kind") not in ("work", "handoff", "slot", "launch"):
+        if s.get("kind") not in ("work", "handoff", "slot", "launch", "skew"):
             errs.append(f"path[{i}]: kind {s.get('kind')!r}")
         if s.get("node") not in names:
             errs.append(f"path[{i}]: unknown node {s.get('node')!r}")

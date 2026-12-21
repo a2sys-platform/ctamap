@@ -12,6 +12,10 @@ tensor (the kernel's last argument, the launch's slice of ``Session``'s buffer):
     st.phase_if(gS, "mma", pred)      only where ``pred`` (an Int32/Boolean) is true: loop modes
                                       FIRST (pred = i == 0), LAST-once (i == n - 1), every Nth (i % N == 0)
     st.phase_at(gS, "arrive0", i)     phase arrive<i> of consecutively declared names, runtime i
+    st.sent(gS) / st.wait(gS) / st.received(gS)
+                                      communication marks (phases sent / wait / received; never inside a poll
+                                      loop: docs/instrumenting-kernels.md "Communication kernels"); _if forms take
+                                      a predicate (e.g. "this warp moves data")
     st.main(gS)                       after the main loads were consumed (optional)
     st.end(gS)                        last statement of every warp that records (no barrier)
 
@@ -138,6 +142,21 @@ class Stamp:
                 self._mark(gS, self.phases[k])
         else:
             self._mark(gS, name0, index=i)
+
+    def sent(self, gS, pred=None) -> None:
+        """Communication: this warp's data is out (after its last store to the peers)."""
+        if self.on:
+            self._mark(gS, "sent", pred)
+
+    def wait(self, gS, pred=None) -> None:
+        """Communication (optional): right before the first poll."""
+        if self.on:
+            self._mark(gS, "wait", pred)
+
+    def received(self, gS, pred=None) -> None:
+        """Communication: the poll loop has exited for every peer (mark it after the loop, never inside)."""
+        if self.on:
+            self._mark(gS, "received", pred)
 
     def end(self, gS) -> None:
         if self.on:

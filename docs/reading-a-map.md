@@ -28,7 +28,8 @@ much). Decide whether a change is kept on the unstamped step time.
 | thick / thin lane | compute warps / loader warps of the CTA on the path (Level 2 roles); on CTAs with warp records colored by phase (median over the lane's warps, a phase from the previous mark to its own), names inside where they fit |
 | red outline | the critical path; each segment's µs in red above the lane where it fits (labels never overlap: µs first, then names); dashed = opaque: no named phases, or a CUPTI-only launch (its bar is the whole kernel interval, waits included). A work segment narrower than 12 px is a red line on top of the lane (dashed = opaque) |
 | gray hatch | **producer still working**: the CTA was resident and waiting while its producer worked (overlapped: not part of the span); drawn on the lane where at least 3 px wide and the launch is not a narrow block |
-| orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight) |
+| orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight); inside a comm launch (`transit`): after the last peer sent, its data in flight + the poll that sees it |
+| red hatch | **skew**: inside a comm launch, waiting while another GPU had not sent yet (real lateness of that GPU; the segment names it) |
 | purple hatch | **SM slot**: the CTA waited for a CTA of another launch to leave its SM |
 | dark hatch | **launch**: before the first kernel started (wait hatches narrower than 2 px are left to the ribbons) |
 | amber band | no compute warp on the GPU works (communication kernels do not count); over the lanes and strips where at least 3 px wide, every one in the "no compute" ribbon |

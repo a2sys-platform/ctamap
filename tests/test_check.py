@@ -178,3 +178,42 @@ def test_build_without_cuda_python_prints_a_hint(tmp_path, monkeypatch):
     rep = check_file(str(p), build=True, sass=True)
     assert not rep.ok and "cuda-python" in rep.build["error"] and "gpu-cu12" in rep.build["error"]
     assert "No module named" in C.render(rep)
+
+
+def test_comm_marks_and_poll_loops():
+    """E011: a mark inside a spin / poll loop (also through a loop-free load wrapper); marks after the loop and
+    around a call of a whole-wait function are fine; comm marks need their phases declared."""
+    src = r"""
+#include <ctamap/ctamap.cuh>
+CTAMAP_PHASES(sent, received);
+__device__ __forceinline__ unsigned ld_acq(const unsigned* p) {
+  unsigned v; asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory"); return v; }
+__device__ void wait_all(const unsigned* f, unsigned e CTAMAP_FWD_PARAM) { while (ld_acq(f) < e) { } }
+extern "C" __global__ void good(const unsigned* f, unsigned e, int n CTAMAP_PARAM) {
+  CTAMAP_START();
+  CTAMAP_SENT();
+  for (int i = 0; i < n; ++i) {
+    while (ld_acq(f + i) < e) { }
+    CTAMAP_RECEIVED();
+  }
+  CTAMAP_END();
+}
+extern "C" __global__ void bad(const unsigned* f, unsigned e CTAMAP_PARAM) {
+  CTAMAP_START();
+  unsigned v;
+  do { v = ld_acq(f); CTAMAP_PHASE_LAST(sent); } while (v < e);
+  CTAMAP_RECEIVED_IF(v == e);
+  CTAMAP_END();
+}
+extern "C" __global__ void undeclared(int n CTAMAP_PARAM) {
+  CTAMAP_START();
+  CTAMAP_WAIT();
+  CTAMAP_END();
+}
+"""
+    from ctamap.check import check_cuda
+    r = check_cuda(src)
+    codes = {(f.kernel, f.code) for f in r.findings}
+    assert ("bad", "E011") in codes and not any(k == "good" for k, _ in codes), r.findings
+    assert ("undeclared", "E005") in codes
+    assert r.levels["good"] == 1

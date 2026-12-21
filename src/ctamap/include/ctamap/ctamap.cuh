@@ -51,6 +51,10 @@
 //   - Inside loops state the loop mode: CTAMAP_PHASE_LAST (last pass), CTAMAP_PHASE_FIRST (first pass) or
 //     CTAMAP_ACC_BEGIN/END (summed time + count). Plain CTAMAP_PHASE outside loops. CTAMAP_PHASE_AT(name0, i) marks
 //     phase name<i> of consecutively declared names (e.g. arrive0..arrive7) for a runtime index i.
+//   - Communication kernels (docs/instrumenting-kernels.md "Communication kernels"): CTAMAP_SENT() after the warp's
+//     last store to its peers, CTAMAP_WAIT() before its first poll (optional), CTAMAP_RECEIVED() after its poll loop
+//     exits for every peer; NEVER a mark inside a spin / poll loop. Declare the phases sent, wait, received in
+//     CTAMAP_PHASES. The _IF forms take a warp-uniform condition (e.g. "this warp moves data").
 #pragma once
 
 #define CTAMAP_MAGIC 0x43544D4150310000LL  // "CTMAP1\0\0": the CTA header magic of older versions (read by the host)
@@ -297,6 +301,25 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::clk()))
 #define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::clk()))
 #define CTAMAP_END() CTAMAP_ON_(ctamap::finish(ctamap_buf, ctamap_s))
+// communication marks (docs/instrumenting-kernels.md "Communication kernels"): phases sent / wait / received, declared
+// in CTAMAP_PHASES; never inside a spin / poll loop. Level 1 marks (the cross-GPU clock fit and the wait split need
+// them), register-held like every mark. sent / received keep the last pass of a chunk loop, wait the first.
+#define CTAMAP_SENT() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_sent), ctamap::clk()))
+#define CTAMAP_WAIT() CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_wait), ctamap::clk()))
+#define CTAMAP_RECEIVED() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_received), ctamap::clk()))
+// _IF: only where the warp-uniform cond holds (e.g. "this warp moves data": a warp without a chunk records nothing)
+#define CTAMAP_SENT_IF(cond) \
+  do {                       \
+    if (cond) CTAMAP_SENT(); \
+  } while (0)
+#define CTAMAP_WAIT_IF(cond) \
+  do {                       \
+    if (cond) CTAMAP_WAIT(); \
+  } while (0)
+#define CTAMAP_RECEIVED_IF(cond) \
+  do {                           \
+    if (cond) CTAMAP_RECEIVED(); \
+  } while (0)
 
 #if CTAMAP_LEVEL < 2
 #undef CTAMAP_ROLE
@@ -340,5 +363,11 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_ACC_BEGIN_IF(name, cond) ((void)0)
 #define CTAMAP_ACC_END_IF(name, cond) ((void)0)
 #define CTAMAP_END() ((void)0)
+#define CTAMAP_SENT() ((void)0)
+#define CTAMAP_WAIT() ((void)0)
+#define CTAMAP_RECEIVED() ((void)0)
+#define CTAMAP_SENT_IF(cond) ((void)0)
+#define CTAMAP_WAIT_IF(cond) ((void)0)
+#define CTAMAP_RECEIVED_IF(cond) ((void)0)
 
 #endif

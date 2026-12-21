@@ -18,7 +18,7 @@ only added within a major version, never renamed or removed. Times are µs unles
 | `nodes` | list | one per launch, issue order (below) |
 | `edges` | list | `[src, dst, "completion" | "programmatic"]` the walk used |
 | `path` | list | the critical path, time order (below) |
-| `totals_us` | object | µs per segment kind on the path: `work`, `handoff`, `slot`, `launch`; `wait_producer` is overlapped (not part of the span) |
+| `totals_us` | object | µs per segment kind on the path: `work`, `handoff`, `slot`, `launch`, `skew` (comm waits for a late GPU); `wait_producer` is overlapped (not part of the span) |
 | `by_kind_us` | object | kernel kind -> the same split |
 | `note` | str | the perturbation rule |
 | `perturbation` | object | optional, below |
@@ -27,7 +27,8 @@ only added within a major version, never renamed or removed. Times are µs unles
 | `axis` | object | multi-GPU: `ref`, `shift_us` (add to this map's times to get the shared axis) |
 | `ranks` | object | multi-GPU: rank -> `span_us`, `no_compute_us`, `no_compute_pct`, `opaque_hints`, `counters`, `unstamped` |
 | `rank_counters` | object | rank -> counter strips already on this map's axis |
-| `skew` | list | per communication launch: `last_rank`, `first_rank`, `spread_us`, `arrive_us` |
+| `skew` | list | per communication launch. Maps from comm marks (`sent` / `received`): `late_rank` (= `last_rank`), `late_us` (how much later than the median GPU it sent), `spread_us` (last - first send), this GPU's median `skew_us` / `handoff_us` / `wait_us` / `lateness_us`, `floor` (`transit_poll_us`, `clockfree_min_wait_us`), `last_sender_counts`. Older maps (per-peer pairs): `last_rank`, `first_rank`, `spread_us`, `arrive_us` |
+| `comm` | object | maps from comm marks: `model`, `clock` (fit: `latency_ns`, `residual_mad_ns`, `pairs`, `last_rank_agree`, `clockfree_min_wait_ns`), `split_segments` |
 | `cupti` | object | CUPTI placement of unstamped launches: `offset_ns`, `mad_ns`, `matched`, `filled`, `rebased_ns` |
 
 Node:
@@ -44,7 +45,9 @@ Node:
 | `acc` | `{cta: [[warp, phase, total_us, count], ...]}`: accumulated phases (loop mode ACC) |
 | `warp_summary` | role -> `warps` and the median µs after the warp's start of each phase (`<phase>.acc_us`, `<phase>.count`) |
 
-Path segment: `kind` (`work`, `handoff`, `slot`, `launch`), `node`, `cta`, `start`, `end`, optional `producer`
+Path segment: `kind` (`work`, `handoff`, `slot`, `launch`, `skew`), `node`, `cta`, `start`, `end`, optional `producer`
+(a comm launch's `skew` / transit `handoff` also `producer_rank`, the late GPU; the transit handoff `transit: true`; its
+two work parts `part`: `send` / `after_receive`)
 `[node, cta]`, optional `wait_producer` (µs the CTA was resident while its producer still worked). A `work` segment can
 end before it starts when a CTA ended before its binding producer's last CTA (the edge is not a full dependency there);
 `summary` counts them (`inverted_segments`).
@@ -135,6 +138,15 @@ optional `skew` (`n`, `spread_med`, `spread_max`, `last_rank_counts`), optional 
 with `--by` (`kind`, `op`, `node`, `layer`, `pair` = `"<segment kind> <producer op> -> <op>"` or `"work <op>"`,
 `segment`): `n_groups`, `groups` (`key`, `segments`, `launches`, `work`, `handoff`, `slot`, `launch`,
 `producer_working`, `on_span_us`, `pct_of_span`, `per_launch_us`).
+
+`ctamap.comm/1` (`ctamap comm`): `model`, `clock` (`latency_ns` = the transit + poll floor, `residual_mad_ns`, `pairs`,
+`last_rank_agree`, `clockfree_min_wait_ns`), `has_comm_marks`, `totals` (`send`, `skew`, `transit`, `after`,
+`handoff_in`, `prodw`, `launches_on_path`, `pct_of_span`, `late_rank_counts_on_path`), `medians_us`, `rows` (per comm
+launch on the path: `name`, `kind`, `op`, `layer`, `send`, `skew`, `late`, `transit`, `after`, `handoff_in`, `prodw`,
+`producer`, and over all its events `late_rank`, `late_us`, `skew_med_us`, `transit_med_us`, `wait_med_us`,
+`spread_us`, `floor_transit_poll_us`, `floor_clockfree_us`), `n_rows`; with `--by` (`op`, `kind`, `layer`, `late`):
+`groups` (`key`, `n`, `send`, `skew`, `transit`, `after`, `handoff_in`, `prodw`, `late_rank_counts`,
+`per_launch_us`).
 
 `ctamap.ctas/1`: `launch`, `launches` (names, first 50), `n_launches`, `cupti_only`, `ctas`, `group_by`, `n_groups`,
 `ctas_per_sm` (CTAs of one launch on one SM -> number of (launch, SM) pairs), `median` (`start`, `wait`, `work`,

@@ -32,7 +32,7 @@ from . import overlay as OV
 
 LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|blk|block)?(\d+)$")  # main model layers: l10, layers.10, 10
 MTP_TOKEN = re.compile(r"^mtp(\d+)$")  # draft (MTP) stages: mtp0, mtp.0 -> "mtp0", never a main layer index
-SEG_KINDS = ("work", "handoff", "slot", "launch")
+SEG_KINDS = ("work", "handoff", "slot", "launch", "skew")  # skew: comm wait for a late GPU (comm.split_path)
 COUNTER_TEXT = ("dram_read_pct", "sm_active_pct", "tensor_pct")
 SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
 
@@ -369,7 +369,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
              "us_med": pct(us, 50), "us_p90": pct(us, 90), "us_max": _r(max(us)),
              "released_med": pct([r["released_us"] for r in rs], 50),
              "on_path_us": _r(sum(r["on_path_us"] for r in rs)), "on_path_launches": sum(1 for r in rs if r["path"]),
-             "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch"))
+             "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch", "skew"))
                                     for r in rs)),
              "producer_working_us": _r(sum((r["path"] or {}).get("producer_working") or 0 for r in rs)),
              "after_prev_med": pct([r["after_prev_us"] for r in rs if r["after_prev_us"] is not None], 50)}
@@ -440,7 +440,7 @@ def render_launches(d: Mapping) -> str:
     for r in rows:
         g = "x".join(str(x) for x in (r["grid"] or []))
         p = r["path"] or {}
-        wait = sum(p.get(x) or 0 for x in ("handoff", "slot", "launch"))
+        wait = sum(p.get(x) or 0 for x in ("handoff", "slot", "launch", "skew"))
         s = r.get("skew") or {}
         o = r.get("overlap") or {}
         mark = "*" if r.get("perturbed") else ("c" if r["source"] == "cupti" else " ")

@@ -26,6 +26,7 @@ from typing import Optional, Sequence
 from .record import CtaStamp
 
 WORK, HANDOFF, SLOT, LAUNCH, WAIT_PRODUCER = "work", "handoff", "slot", "launch", "wait_producer"
+SKEW = "skew"  # a comm launch's wait for a late GPU (comm.split_path; not produced by the walk itself)
 KINDS = (WORK, HANDOFF, SLOT, LAUNCH)
 
 

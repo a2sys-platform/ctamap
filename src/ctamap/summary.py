@@ -24,7 +24,10 @@ FIX = {
     "producer-working": "consumer resident, producer still working: speed up the producer {prod} (or overlap more)",
     "slot": "waited for an SM slot: grid larger than one wave or low occupancy in {node}",
     "launch": "time before the first kernel started (launch latency / host)",
+    "skew": "waited at {node} for a GPU that had not sent yet (real lateness of that GPU; ctamap comm {node})",
 }
+# a comm launch's handoff after the last peer sent (comm.split_path): what it is, not what to change
+TRANSIT = "transit + poll after the last peer sent at {node} (floor: clock latency; ctamap comm {node})"
 # a work segment of a CUPTI-only launch is the kernel's whole interval: its waits are inside it
 FIX_CUPTI = ("CUPTI interval only (no stamps), so any wait inside {node} counts as work here: stamp it (Level 1) to "
              "split them; as work: faster code (or less work) in {node}")
@@ -81,7 +84,8 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         kind, prod, node = _seg_kind(name)
         nd = byname.get(node) or {}
         cupti = info.is_cupti_only(nd) if nd else False
-        fix = FIX_CUPTI if (kind == "work" and cupti) else FIX.get(kind, "")
+        fix = (FIX_CUPTI if (kind == "work" and cupti) else TRANSIT if (kind == "handoff" and prod and
+                                                                         prod.endswith("@peers")) else FIX.get(kind, ""))
         rows.append({"segment": name, "kind": kind, "us": round(us, 3),
                      "pct_of_path": round(100.0 * us / span, 2) if span else None,
                      "fix": fix.format(node=node, prod=prod),
@@ -123,6 +127,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                 "inverted_segments": inverted_segments(m),
                 "timer_resolution_ns": m.get("timer_resolution_ns")},
         "path": {"span_us": span, "work_us": tot.get("work", 0.0), "handoff_us": tot.get("handoff", 0.0),
+                 "skew_us": tot.get("skew", 0.0),
                  "slot_us": tot.get("slot", 0.0), "launch_us": tot.get("launch", 0.0),
                  "producer_working_us": tot.get("wait_producer", 0.0), "segments": len(m.get("path", []))},
         "top_segments": on_span,
@@ -167,7 +172,8 @@ def render_text(s: Mapping) -> str:
              f"{mp['unseen_nodes']}); missing records {mp['missing_records']}; timer step {mp['timer_resolution_ns']} ns"
              + (f"; {mp['inverted_segments']} path segments end before they start (edge not a full dependency)"
                 if mp["inverted_segments"] else ""))
-    L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + slot "
+    L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + "
+             + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + "slot "
              f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
              f"{p['producer_working_us']:.1f}")
     pt = s.get("perturbation")
@@ -191,10 +197,11 @@ def render_text(s: Mapping) -> str:
         L.append("overlapped_waits (consumer resident while producer worked; not on the span):")
         for r in s["overlapped_waits"]:
             L.append(f"  {r['us']:9.2f} µs  {r['segment']}")
-    L.append("by_kind (µs on path: work / handoff / producer-working):")
+    sk = any(r.get("skew") for r in s["by_kind"])
+    L.append("by_kind (µs on path: work / handoff / producer-working" + (" / skew" if sk else "") + "):")
     for r in s["by_kind"]:
         L.append(f"  {r['kind']:<28} {r['on_path_us']:9.1f}  ({r.get('work', 0):.1f} / {r.get('handoff', 0):.1f} / "
-                 f"{r.get('wait_producer', 0):.1f})")
+                 f"{r.get('wait_producer', 0):.1f}" + (f" / {r.get('skew', 0):.1f}" if sk else "") + ")")
     nc = s["no_compute"]
     L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
              f"{nc['longest_us']:.1f} µs")

@@ -66,7 +66,7 @@ def kind_colors(m: Mapping, whole: Optional[Mapping] = None) -> dict:
 
     def path_us(k):
         v = bk.get(k) or {}
-        return sum(float(v.get(x) or 0.0) for x in ("work", "handoff", "slot", "launch"))
+        return sum(float(v.get(x) or 0.0) for x in ("work", "handoff", "slot", "launch", "skew"))
 
     order = sorted(kt, key=lambda k: (-path_us(k), -kt[k], k))
     return {k: KIND_PALETTE[i % len(KIND_PALETTE)] for i, k in enumerate(order)}
@@ -267,7 +267,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         v = bk.get(k) or {}
         kinds.append({"kind": k, "color": colors.get(k, _color(k)), "launches": agg.get(k, [0, 0.0])[0],
                       "kernel_us": round(agg.get(k, [0, 0.0])[1], 3),
-                      **{c: round(float(v.get(c) or 0.0), 3) for c in ("work", "handoff", "slot", "launch",
+                      **{c: round(float(v.get(c) or 0.0), 3) for c in ("work", "handoff", "skew", "slot", "launch",
                                                                         "wait_producer")}})
     gaps = MI.compute_gaps(m)
     pert = whole.get("perturbation") or None
@@ -481,18 +481,18 @@ function pat(col){const c=document.createElement("canvas");c.width=c.height=6;co
  return ctx.createPattern(c,"repeat");}
 const WNAME={producer:"producer still working",handoff:"handoff (producer done)",slot:"SM slot",launch:"launch"};
 function setTheme(t,store){theme=THEMES[t]?t:"light";T=THEMES[theme];RED=T.red;
- WAITC={producer:T.prod,handoff:"#f28e2b",slot:T.slot,launch:T.launch};
- P={producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch)};
+ WAITC={producer:T.prod,handoff:"#f28e2b",slot:T.slot,launch:T.launch,skew:"#d62728"};
+ P={producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew)};
  document.documentElement.setAttribute("data-theme",theme);miniCache=null;
  if(store)try{localStorage.setItem("ctamap-theme",theme);}catch(e){}
  if(ready){summary();legendBar();if($("pop").style.display==="block")info(true);drawAll();}}
 // ---------------------------------------------------------------- summary bar, notes, tables
-const SEGC=()=>({work:RED,handoff:WAITC.handoff,slot:WAITC.slot,launch:WAITC.launch});
+const SEGC=()=>({work:RED,handoff:WAITC.handoff,slot:WAITC.slot,launch:WAITC.launch,skew:WAITC.skew});
 function summary(){
  $("title").textContent=D.title;document.title=D.title;
  const me=Object.entries(D.meta);$("meta").textContent=me.map(([k,v])=>k+": "+v).join("  ·  ");
  $("meta").title=me.map(([k,v])=>k+": "+v).join("\n");
- const t=D.totals,ks=["work","handoff","slot","launch"],tot=ks.reduce((a,k)=>a+(+t[k]||0),0)||1,C=SEGC();
+ const t=D.totals,ks=["work","handoff","skew","slot","launch"],tot=ks.reduce((a,k)=>a+(+t[k]||0),0)||1,C=SEGC();
  let h="<div class='kpi'><span class='k'>critical path"+(D.window?" (whole step)":"")+"</span><span class='v'>"+f1(D.whole_span)+
   "<small>µs</small></span></div>";
  h+="<div class='split'><div class='sbar' title='walked path split: work / handoff / slot / launch'>"+
@@ -522,7 +522,7 @@ function summary(){
   k.color+"'></span><span class='kn'>"+esc(k.kind)+"</span> <span class='muted'>"+f1(k.work+k.handoff+k.slot+k.launch)+"</span></span>").join(""):"";
 }
 function notesHTML(){
- const t=D.totals,parts=["work","handoff","slot","launch"].filter(k=>t[k]!=null).map(k=>k+" "+f1(t[k]));
+ const t=D.totals,parts=["work","handoff","skew","slot","launch"].filter(k=>t[k]!=null).map(k=>k+" "+f1(t[k]));
  let h="<h4>Legend</h4><canvas id='leg'></canvas><h4>This map</h4>";
  h+="<p>"+Object.entries(D.meta).map(([k,v])=>esc(k)+": "+esc(v)).join(", ")+"</p>";
  h+="<p>"+(D.window?"Window of "+f1(D.span)+" µs; totals and tables are the whole step's. ":"")+
@@ -569,7 +569,7 @@ function tables(){
   " launches unseen)</i>":"")+"</td><td>"+f1(r.span)+"</td><td>"+f1(r.nc)+"</td><td>"+f1(r.pct)+"%</td><td>"+
   (r.counters?"yes":"no")+"</td><td>"+esc(r.opaque.join(", "))+"</td></tr>").join("")+"</table></div>";}
  if(D.kinds.length){const cols=[["kind","kind"],["launches","launches"],["kernel_us","kernel µs"],["path","path µs"],["work","work"],
-  ["handoff","handoff"],["slot","slot"],["launch","launch"],["wait_producer","producer working"]];
+  ["handoff","handoff"],["skew","skew (late GPU)"],["slot","slot"],["launch","launch"],["wait_producer","producer working"]];
   const val=(k,c)=>c==="path"?k.work+k.handoff+k.slot+k.launch:k[c];
   const rows=D.kinds.map((k,i)=>[k,i]).sort((a,b)=>{const x=val(a[0],sortK.col),y=val(b[0],sortK.col);
    return (typeof x==="string"?String(x).localeCompare(y):x-y)*sortK.dir||a[1]-b[1];});
@@ -577,7 +577,7 @@ function tables(){
    cols.map(([c,l])=>"<th class='s' data-col='"+c+"'>"+l+(sortK.col===c?(sortK.dir>0?" ▲":" ▼"):"")+"</th>").join("")+"</tr>"+
    rows.map(([k,i])=>"<tr class='k"+(hl&&hl.kind===k.kind?" on":"")+"' data-kind='"+i+"'><td><span class='sw' style='background:"+
    k.color+"'></span>"+esc(k.kind)+"</td><td>"+k.launches+"</td><td>"+f1(k.kernel_us)+"</td><td>"+f1(val(k,"path"))+"</td>"+
-   ["work","handoff","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
+   ["work","handoff","skew","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
  const p=D.pert;
  if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Perturbation per kernel<span class='sub'>CUPTI, median</span></h3>"+
   "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>delta %</th>"+
@@ -597,7 +597,7 @@ function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,lab
  item((g,x,y)=>{g.fillStyle=K0;g.globalAlpha=.85;g.fillRect(x,y+2,22,12);g.globalAlpha=1;g.fillStyle=RED;g.fillRect(x,y,22,2)},
   "narrow launch (kind color; red top = on the path)");
  item((g,x,y)=>{g.strokeStyle=RED;g.lineWidth=1.5;g.strokeRect(x+.5,y+.5,21,13);},"critical path (µs per segment)");
- for(const k of ["producer","handoff","slot","launch"])item((g,x,y)=>{g.fillStyle=P[k];g.fillRect(x,y,22,14);
+ for(const k of ["producer","handoff","skew","slot","launch"])item((g,x,y)=>{g.fillStyle=P[k];g.fillRect(x,y,22,14);
   g.strokeStyle=RED;g.lineWidth=.6;g.strokeRect(x,y,22,14)},WNAME[k]);
  item((g,x,y)=>{g.fillStyle=T.amber;g.globalAlpha=.45;g.fillRect(x,y,22,14);g.globalAlpha=1},"no compute");
  item((g,x,y)=>{g.setLineDash([3,2]);g.strokeStyle=RED;g.lineWidth=1;g.strokeRect(x+.5,y+.5,21,13);g.setLineDash([])},"opaque");
@@ -965,7 +965,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  h+=sec("Launch","","<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+D.shift),"µs")+met("end",f2(n.e+D.shift),"µs")+
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
  h+=sec("Critical path time",segs.length?fu(onp)+" µs · "+pc(onp,D.whole_span)+" of path":"",segs.length?
-  "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+["work","handoff","slot","launch"].map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
+  "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+["work","handoff","skew","slot","launch"].map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
   barRows([["work",sp.work,C.work],["handoff",sp.handoff,C.handoff,"producer done, consumer not yet released"],["SM slot",sp.slot,C.slot],
    ["launch",sp.launch,C.launch],["producer working",wp,WAITC.producer,"overlapped, not added: the CTA was resident while its producer worked"]],Math.max(onp,wp)," µs")+
   "<p class='muted' style='margin:5px 0 0 0'>"+segs.length+" segment"+(segs.length===1?"":"s")+
@@ -1047,7 +1047,7 @@ function fit(){t0=tmin();t1=tmax();req();}
 function setRange(a,b){rangeSel=b-a>1e-6?[Math.min(a,b),Math.max(a,b)]:null;rangeInfo();req();}
 function rangeInfo(){const el=$("rsel");if(!rangeSel){el.innerHTML="";return;}const [a,b]=rangeSel,tot={work:0,handoff:0,slot:0,launch:0};
  for(const s of D.path){const o=Math.min(b,s.e)-Math.max(a,s.s);if(o>0)tot[s.k]=(tot[s.k]||0)+o;}let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
- el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+D.shift)+", "+f2(b+D.shift)+"] · path: "+["work","handoff","slot","launch"].filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
+ el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+D.shift)+", "+f2(b+D.shift)+"] · path: "+["work","handoff","skew","slot","launch"].filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
   (nc>0?" · no compute "+fu(nc):"")+" &nbsp;";}
 cv.addEventListener("mousedown",e=>{if(e.button!==0)return;const r=cv.getBoundingClientRect(),x=e.clientX-r.left;
  drag={mode:e.shiftKey&&x>=LEFT?"range":"pan",x0:e.clientX,a:t0,b:t1,moved:false,ts:tAt(x),r};e.preventDefault();});

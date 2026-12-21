@@ -90,6 +90,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_PHASE_AFTER(name, dep)` | a phase whose read cannot be hoisted above the computation of `dep` |
 | `CTAMAP_PHASE_AT(name0, i)` | phase `name0 + i` of consecutively declared names (`arrive0..arrive7`) for a runtime `i` |
 | `CTAMAP_END()` | the warp's end; writes the warp's record (every lane its own word, one 256-byte store) |
+| `CTAMAP_SENT()` / `CTAMAP_WAIT()` / `CTAMAP_RECEIVED()` | communication kernels, Level 1: this warp's data is out / it starts polling (optional) / everything it waits for has arrived; phases `sent`, `wait`, `received`; `_IF(cond)` forms; see [Communication kernels](#communication-kernels) |
 
 Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per CTA>` (warps beyond it record
 nothing; the host `Slot(warps=...)` must match), optionally:
@@ -126,9 +127,51 @@ list, so the host `Slot` of each kernel gives the whole list, in the same order.
   lane store its own word, so a lane that skips it loses that word (lane 0's word identifies the record).
 - **Phases are coarse.** 3-5 per kernel, at the boundaries you would draw on a whiteboard: pipeline fill, main loop,
   epilogue, a handshake. Not one per inner-loop iteration; inside a loop state the loop mode (LAST, FIRST, ACC).
-- **Cross-GPU kernels**: stamp `sent` right before the push and `arrive<src>` when the data from GPU `src` is seen, but
-  only if the warp had to wait (the first poll failed): a receive stamped after the data was already there measures
-  when the receiver came to look, not when the data arrived, and biases the clock fit.
+- **Cross-GPU kernels**: the three communication marks below, never a mark inside a spin / poll loop.
+
+## Communication kernels
+
+A kernel that sends to other GPUs and waits for their data (all-reduce, all-gather, send / receive, a fused kernel
+that polls a peer buffer) marks three points of each warp that moves data, all **outside** its poll loop:
+
+| Mark | Where | Phase |
+|---|---|---|
+| `CTAMAP_SENT()` | right after the warp's last store to its peers (data and flags issued); in a chunk loop the last pass is kept | `sent` |
+| `CTAMAP_WAIT()` | optional: right before its first poll, when that is not right after `sent` (first pass kept) | `wait` |
+| `CTAMAP_RECEIVED()` | right after the poll loop has exited for every peer (in a chunk loop: after each gather, last kept) | `received` |
+
+Declare them in `CTAMAP_PHASES(sent, received, ...)` (`wait` when used). Use the `_IF(cond)` forms with a warp-uniform
+condition when some warps move no data (a warp without a chunk must not record: its "receive" would not wait). They
+are Level 1 marks (kept with `-DCTAMAP_LEVEL=1`): the cross-GPU clocks and the wait split need them.
+
+**Why outside the loop.** Marks per poll pass, per peer, turn a parallel poll into a serial one: the stamped kernel
+waits longer than the unstamped one, and the stamps describe the slower kernel (an 8-GPU all-reduce whose per-peer
+arrival stamps inflated its wait made a map report transit + poll as rank skew). `ctamap check-kernel` reports a mark
+inside a loop that polls memory as E011.
+
+**What the map gets from them.**
+
+- **Clocks of all GPUs on one axis** (`comm.fit_last_sender`): a receiver completes when the *last* other GPU's data
+  has landed, so on the common axis `received_b = max over a != b of sent_a + L` (L: one-way transit plus the poll pass
+  that sees it). One L and one offset per GPU are fitted over every (launch, CTA, warp) event, choosing the last
+  sender with the current offsets and iterating to a fixed point. Receivers that started waiting after the data could
+  have landed are left out (they measure their own poll). The map's `clock` reports L (`latency_ns`), the median
+  |residual| and the share of events where the GPU with the smallest `received - wait` on its own clock is the last
+  sender on the aligned axis (`last_rank_agree`, a clock-free check). If one GPU is the last sender of every launch,
+  its offset and L are not separable: pass `latency_prior_ns` (a measured floor) or stamp more launches.
+- **Each wait split** (`comm.split_path`, on every GPU's path): the launch's work becomes `work` (release -> sent),
+  `skew` (waiting while the last peer had not sent: real lateness of that GPU, `producer_rank` names it), `handoff`
+  with `transit: true` (after the last peer sent: transit + poll) and `work` (received -> end).
+- **Facts per launch** (`m["skew"]`): how late each GPU sent versus the median GPU, this GPU's median skew and
+  transit, the floors (`transit_poll_us` = L; `clockfree_min_wait_us` = the smallest `received - wait` over GPUs on
+  their own clocks, a lower bound of L). `ctamap comm MAP` lists them.
+
+**Matching.** Warp (cta, w) of a launch on GPU b must wait for the data that warp (cta, w) of the same launch sends on
+every other GPU (striped one-shot all-reduce, all-gather). For another pattern pass explicit pairs
+(`build_maps(pairs=...)`, the older per-peer model).
+
+**Older instrumentation.** Per-peer `arrive<src>` marks (a phase per peer when its data was seen) are still read
+(`clocks.pairs_from_phases`), but they sit inside or between poll passes; prefer the three marks.
 
 ## Templates
 

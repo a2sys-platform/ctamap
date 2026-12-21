@@ -62,6 +62,11 @@ layer index replaced by `*` (`l*.wo_a`, `layers.*.ffn.moe.w13`, `mtp*.wo_a`), to
 | Gap between the end of A and the release of the next launch | `launches MAP --name 'attn_ar\|mhc'` (column `aft_prev`) |
 | Counters (DRAM / SM / tensor %) during the launches of X | `launches MAP --kernel RE --counters [--by op]` |
 | Per-rank skew at the collectives: spread, which rank arrived last | `launches MAP --kernel ar --by op` (or rows: `spread`, `last`) |
+| Which share of this all-reduce is a late producer on this GPU, transit + poll, or a late GPU? | `comm MAP --name NAME` (columns `prodw` / `handoff_in`, `transit`, `skew` + `late`) |
+| Is a collective's time mostly transit + poll or waiting for late GPUs, over all launches / per op? | `comm MAP [--by op]` (totals: `skew` vs `transit`) |
+| Which GPU was late, how often, by how much | `comm MAP --by late` (`late_rank_counts`), rows: `late`, `late_us` |
+| What is the transit floor (one-way transit + poll) of the comm kernels? | `comm MAP` (header: `transit+poll floor`, `clock-free floor`) |
+| Why was the late GPU late (its producer or its own push)? | that GPU's map: `launches MAP_r --name NAME` (release vs the other GPUs' on the shared axis) |
 | What else ran while X ran; which launches shared its SMs | `launches MAP --during NAME` |
 | Path time per kernel kind x segment kind (work / handoff / slot / producer-working) | `path MAP --by kind [--kernel RE]` |
 | Path time of one op over all layers; per layer; per node | `path MAP --by op\|layer\|node` |
