@@ -9,7 +9,7 @@ path), ``clocks`` (multi-GPU alignment), ``mapjson`` (the map document), ``info`
 from .graph import Graph  # noqa: F401
 from .record import Layout, Slot, parse  # noqa: F401
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 
 
 def __getattr__(name):  # GPU-side classes import torch / cuda-python lazily

@@ -118,7 +118,7 @@ docs/                  documentation
 
 ## Status
 
-0.2.2. Tested on H100 SXM with CUDA 13.0 and CUDA 12.8 (NGC PyTorch 25.01), driver 580. The core needs
+0.2.3. Tested on H100 SXM with CUDA 13.0 and CUDA 12.8 (NGC PyTorch 25.01), driver 580. The core needs
 only numpy; GPU features need torch, cuda-python and cupti-python of the same CUDA major version (the `gpu-cu12` /
 `gpu-cu13` extras); PM sampling needs CUPTI's headers (12.6 or later) and a C++ compiler.
 Overhead ([docs/overhead.md](docs/overhead.md), per kernel, v0.2): about 0.06-0.2 µs per stamped launch at Level 1

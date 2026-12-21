@@ -30,6 +30,11 @@ All notable changes are listed here. Versions follow semantic versioning; schema
   `view.counter_means`); `kinds` (per-kind rows), `opaque_us`, `opaque_cupti_us`; kind colors from
   `view.kind_colors`. `render_html` / `view_model` signatures and the CLI are unchanged.
 
+- **Perfetto export** (`ctamap export --perfetto`): path segments that overlap in time (a walk over parallel
+  branches) go to a second "critical path #2" track instead of failing the export; no flow arrow that would end
+  before it starts; the trace is shifted so no event is negative (Perfetto dropped 11 slices of the DSV TP8 decode
+  map); `metadata.trace_zero_us` says where map time 0 is.
+
 ## 0.2.2
 
 - **CUDA graph edges** (`cupti.GraphEdgeRecorder`, `graph.from_cuda_graphs`): the edges of every CUDA graph a
