@@ -118,18 +118,21 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
 
 def render(d: Mapping) -> str:
     c = d.get("clock") or {}
-    L = [f"schema: {d['schema']}   map: {Q.map_text(d['map'])}",
+    L = [f"schema: {d['schema']}   {Q.map_text(d['map'])}",
          "units: µs on this GPU's critical path. send = release -> sent; skew = waiting while the last peer had not "
          "sent (late = that GPU); transit = handoff after the last peer sent (transit + poll); after = received -> "
          "end; handoff_in / prodw = the wait in front (producer done / producer still working, overlapped)."]
     if not d.get("has_comm_marks"):
         L.append("no comm marks (sent / received) in this map: its waits inside communication kernels are work; "
                  "an older map's skew list is the arrival spread of the per-peer fit")
-    L.append(f"clock: transit+poll floor {_r((c.get('latency_ns') or 0) / 1000.0)} µs (fitted; residual MAD "
+    us = lambda ns: "-" if ns is None else f"{ns / 1000.0:.3f}"  # noqa: E731
+    L.append(f"clock: transit+poll floor {us(c.get('latency_ns'))} µs (fitted; residual MAD "
              f"{c.get('residual_mad_ns')} ns, {c.get('pairs')} pairs"
              + (", from a prior" if c.get("latency_from_prior") else "") + "); clock-free floor "
-             f"{_r((c.get('clockfree_min_wait_ns') or 0) / 1000.0)} µs (smallest received - wait over GPUs, own "
-             f"clocks); last-GPU agreement {c.get('last_rank_agree')}")
+             f"{us(c.get('clockfree_min_wait_ns'))} µs (smallest received - wait over GPUs, own clocks); last-GPU "
+             f"agreement {c.get('last_rank_agree')}" if d.get("has_comm_marks") else
+             f"clock: {us(c.get('latency_ns'))} µs latency of the older per-peer fit (residual MAD "
+             f"{c.get('residual_mad_ns')} ns): not a transit floor")
     t = d["totals"]
     L.append(f"totals: {t['launches_on_path']} comm launches on the path ({t['pct_of_span']}% of the span): send "
              f"{t['send']} + skew {t['skew']} + transit {t['transit']} + after {t['after']}; handoff_in "
