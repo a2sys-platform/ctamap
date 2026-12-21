@@ -52,3 +52,53 @@ def layout_from_stamp_layout(sl) -> Layout:
             raise ValueError(f"{name}: record of {rec} words, the stamp2 layout gives {s.rec_words}")
         slots.append(s)
     return Layout(tuple(slots), 1, tuple(sl.word_offsets))
+
+
+# ------------------------------------------------------------------------------------- the engine's stamp dumps
+
+
+class EngineLayout:
+    """The engine's stamp layout as it dumps it (``<tag>_rank<r>_<key>.layout.json``: nodes, offsets, ctas, grids,
+    rec_words, phases, roles, warps, align_words), with the word offsets it computes."""
+
+    def __init__(self, d: Mapping):
+        self.nodes = tuple(d["nodes"])
+        self.ctas = tuple(int(x) for x in d["ctas"])
+        self.grids = tuple(tuple(g) for g in d["grids"])
+        self.rec_words = tuple(int(x) for x in d.get("rec_words", ()))
+        self.phases = tuple(tuple(p) for p in d.get("phases", ()))
+        self.roles = tuple(tuple(r) for r in d.get("roles", ()))
+        self.warps = tuple(int(x) for x in d.get("warps", ()))
+        a = max(1, int(d.get("align_words", 1)))
+        offs, off = [], 0
+        for j, k in enumerate(self.ctas):
+            offs.append(off)
+            rec = self.rec_words[j] if self.rec_words else HDR_WORDS
+            off += -(-k * rec // a) * a
+        self.word_offsets = tuple(offs)
+
+
+def load_engine_dump(directory: str, key: str, tag: str = "s", kinds: Optional[Mapping[str, str]] = None) -> dict:
+    """rank -> (Layout, raw words) of one key from an engine's stamp dump directory: ``<tag>_rank<r>_<key>.layout.json``
+    with ``.npy`` (or ``.npz``, array ``words``) beside it. ``kinds``: node -> kernel kind for the slots."""
+    import glob
+    import json
+    import os
+    import re
+
+    import numpy as np
+
+    out = {}
+    for p in sorted(glob.glob(os.path.join(directory, f"{tag}_rank*_{key}.layout.json"))):
+        m = re.search(rf"{re.escape(tag)}_rank(\d+)_{re.escape(key)}\.layout\.json$", os.path.basename(p))
+        if not m:
+            continue
+        with open(p) as f:
+            lay = layout_from_stamp_layout(EngineLayout(json.load(f)))
+        if kinds:
+            lay = Layout(tuple(Slot(s.name, kinds.get(s.name, s.kind), s.grid, s.warps, s.phases, s.roles, s.stamped,
+                                    s.fmt) for s in lay.slots), lay.align_words, lay.fixed_offsets)
+        base = p[: -len(".layout.json")]
+        words = np.load(base + ".npy") if os.path.exists(base + ".npy") else np.load(base + ".npz")["words"]
+        out[int(m.group(1))] = (lay, words)
+    return out

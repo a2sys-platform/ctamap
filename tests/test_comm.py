@@ -261,3 +261,65 @@ def test_legacy_lean_headers_parse():
     assert (a0.s, a0.w, a0.e) == pytest.approx((55_000, 56_000, 64_000), abs=2)
     assert a0.warps[0].t[4] == pytest.approx(ga, abs=2) and a0.warps[0].t[5] == pytest.approx(ga + 2500, abs=2)
     assert a1.w == pytest.approx(56_500, abs=2) and a1.e == pytest.approx(63_000, abs=2)
+
+
+def test_build_engine_dump(tmp_path):
+    """An engine's stamp dump (stamp2 records, its own layout JSON, .npy words) of two GPUs -> ctamap maps with the
+    comm split (``ctamap build --engine-dump``)."""
+    import json as _json
+
+    import numpy as np
+
+    from ctamap.cli import build_engine_dump
+    from ctamap.record import STAMP2_MAGIC
+
+    G, Cc, ghz = 1_700_000_000_000_000_000, 10 ** 12, 2.0
+    ph = ("start", "waited", "main", "end", "sent", "received")
+    k = {0: 0, 1: 4_000_000}
+    L = 1500.0
+    names = ["mm0", "ar0", "mm1", "ar1"]
+    late = {"ar0": {1: 2000.0}, "ar1": {0: 1000.0}}
+    for r in (0, 1):
+        recs, nodes = [], []
+        t = 1000.0
+        sends = {}
+        for nm in names:
+            if nm.startswith("mm"):
+                st, en = t + 100, t + 3000
+                rec = [G + k[r] + int(st), G + k[r] + int(st), 0, G + k[r] + int(en), Cc + int(st * ghz),
+                       Cc + int(st * ghz), 0, Cc + int(en * ghz), 1, 0, 0, 0, 0, 0, 0, 0]
+                recs.append(rec)
+                nodes.append((nm, 16, (), 0))
+                t = en
+            else:
+                ww = 1 + len(ph)
+                rec = [0] * (16 + 1 * ww)
+                s_me = t + 300 + late[nm].get(r, 0.0)
+                s_other = t + 300 + late[nm].get(1 - r, 0.0)
+                recv = max(s_other + L, s_me + 50)
+                en = recv + 200
+                rec[:16] = [G + k[r] + int(t), G + k[r] + int(t + 10), 0, G + k[r] + int(en), Cc + int(t * ghz),
+                            Cc + int((t + 10) * ghz), 0, Cc + int(en * ghz), 2, 0, 1, ww, STAMP2_MAGIC, 0, 0, 0]
+                w = rec[16:]
+                w[1 + 4] = Cc + int(s_me * ghz)
+                w[1 + 5] = Cc + int(recv * ghz)
+                w[1] = Cc + int(t * ghz)
+                rec[16:] = w
+                recs.append(rec)
+                nodes.append((nm, 16 + ww, ph, 1))
+                t = max(en, s_other + L + 200)
+        words = np.concatenate([np.asarray(x, dtype=np.int64) for x in recs])
+        lay = {"nodes": names, "offsets": [0, 1, 2, 3], "ctas": [1, 1, 1, 1], "grids": [[1, 1, 1]] * 4,
+               "rec_words": [n[1] for n in nodes], "phases": [list(n[2]) for n in nodes], "roles": [[]] * 4,
+               "warps": [n[3] for n in nodes], "align_words": 1}
+        (tmp_path / f"s_rank{r}_spec1.layout.json").write_text(_json.dumps(lay))
+        np.save(tmp_path / f"s_rank{r}_spec1.npy", words)
+    (tmp_path / "spec1.graph.json").write_text(_json.dumps({"nodes": names, "kernels": ["mm__a", "cu_ar_lam__x",
+                                                                                         "mm__a", "cu_ar_lam__x"],
+                                                            "edges": [[0, 1], [1, 2], [2, 3]]}))
+    res = build_engine_dump(str(tmp_path), "spec1", str(tmp_path / "maps"))
+    assert set(res["ranks"]) == {0, 1}
+    from ctamap import mapjson
+    m0 = mapjson.load(res["ranks"][0]["map"])
+    assert m0["nodes"][1]["kind"] == "cu_ar_lam"
+    assert any(s["kind"] == "skew" and s["node"] == "ar0" for s in m0["path"])

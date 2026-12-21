@@ -53,10 +53,59 @@ def _window(m, launch, window, pad=5.0):
     return None
 
 
+def build_engine_dump(directory: str, key: str, out: str, tag: str = "s") -> dict:
+    """All ranks of one key of an engine stamp dump -> one map per rank (``<out>/<key>_rank<r>.map.json.gz``), clocks
+    aligned and comm waits split when the comm launches stamp sent / received. Beside the dump: ``<key>.graph.json``
+    ({nodes, kernels, edges: [[src, dst(, type)]]}, names or indices), ``<key>.cupti_rank<r>.json`` ({node: [start,
+    end]} ns of the same replay, CUPTI clock) for the launches without records."""
+    import os
+
+    from .adapters.legacy import load_engine_dump
+    from .build import build_maps, strip_private
+    from .graph import Graph
+
+    gp = os.path.join(directory, f"{key}.graph.json")
+    g, kinds = None, None
+    if os.path.exists(gp):
+        d = _load_json(gp)
+        names, kn = d["nodes"], d.get("kernels") or d["nodes"]
+        kinds = {n: str(k).split("__", 1)[0] for n, k in zip(names, kn)}
+        edges = [[names[e[0]], names[e[1]], *e[2:]] if isinstance(e[0], int) else e for e in d.get("edges", [])]
+        g = Graph.from_json(names, edges)
+    per = load_engine_dump(directory, key, tag, kinds)
+    if not per:
+        raise SystemExit(f"build: no {tag}_rank*_{key}.layout.json in {directory}")
+    cupti = {}
+    for r in per:
+        cp = os.path.join(directory, f"{key}.cupti_rank{r}.json")
+        if os.path.exists(cp):
+            cupti[r] = {k: tuple(v) for k, v in _load_json(cp).items()}
+    lay0 = per[min(per)][0]
+    maps = build_maps({r: (lay, w) for r, (lay, w) in per.items()}, g or Graph.chain(lay0.names),
+                      meta={"key": key, "source": "engine stamp dump"}, cupti=cupti)
+    os.makedirs(out, exist_ok=True)
+    res = {}
+    for r, m in maps.items():
+        m = strip_private(m)
+        p = os.path.join(out, f"{key}_rank{r}.map.json.gz")
+        mapjson.save(m, p)
+        res[r] = {"map": p, "span_us": m["span_us"], "missing": m["missing_records"],
+                  "totals_us": m["totals_us"]}
+    return {"key": key, "clock": maps[min(maps)].get("clock"), "ranks": res}
+
+
 def cmd_build(a) -> int:
     from .graph import Graph, infer
     from .record import Layout
 
+    if a.engine_dump:
+        res = build_engine_dump(a.engine_dump, a.key, a.out, a.tag)
+        c = res["clock"] or {}
+        print(json.dumps({"key": res["key"], "clock": {k: c.get(k) for k in ("model", "latency_ns",
+                                                                             "residual_mad_ns", "pairs")},
+                          "ranks": {r: {k: v for k, v in x.items() if k != "totals_us"} for r, x in
+                                    res["ranks"].items()}}, default=str))
+        return 0
     if a.rewalk:
         from .walk import ctas_from_map, walk
 
@@ -318,6 +367,10 @@ def main(argv=None) -> int:
     p.add_argument("--perturbation")
     p.add_argument("--meta", nargs="*")
     p.add_argument("--slot-gap-ns", type=float, default=2000.0)
+    p.add_argument("--engine-dump", help="DIR: an engine's stamp dump (<tag>_rank<r>_<key>.layout.json + .npy/.npz); "
+                                         "all ranks of --key, -o is then a directory")
+    p.add_argument("--key")
+    p.add_argument("--tag", default="s")
     p.add_argument("-o", "--out", required=True)
     p.set_defaults(fn=cmd_build)
     p = sub.add_parser("summary", help="compact text / JSON report of a map")
