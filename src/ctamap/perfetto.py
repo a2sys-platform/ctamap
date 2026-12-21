@@ -1,6 +1,7 @@
 """Export a map to the Chrome trace-event JSON format, which ui.perfetto.dev and chrome://tracing open: the map for a
 person (agents read the text commands). Times are µs (``ts`` / ``dur``) on the map's axis, the times ``ctamap
-launches`` / ``path`` / ``summary`` print (``metadata.axis_shift_us``: add it for the shared multi-GPU axis).
+launches`` / ``path`` / ``summary`` print (``metadata.axis_shift_us``: add it for the shared multi-GPU axis), moved
+so that no event is negative (Perfetto drops those): trace time 0 is map time ``metadata.trace_zero_us``.
 
 One process per GPU (``GPU <rank>``, sorted by rank). The map's own GPU has, top to bottom:
 
@@ -268,9 +269,19 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
                 if v != last:  # a counter track holds its value until the next event: repeats add nothing
                     T.ev.append({"ph": "C", "pid": p, "name": nm, "ts": _ns(smp[0] + sh) / 1000.0, "args": {UNIT: v}})
                     last = v
+    # Perfetto drops events with a negative time (a launch that started before the map's first stamp, e.g. one known
+    # only from CUPTI): shift the whole trace to start at 0 and say so in the metadata
+    t_min = min((e["ts"] for e in T.ev if "ts" in e), default=0.0)
+    zero_us = 0.0
+    if t_min < 0:
+        zero_us = -t_min
+        for e in T.ev:
+            if "ts" in e:
+                e["ts"] = round(e["ts"] + zero_us, 3)
     return {"traceEvents": T.ev, "displayTimeUnit": "ns",
             "metadata": {"source": "ctamap", "schema": m.get("schema"), "note": m.get("note", ""), "units": "µs",
-                         "axis_shift_us": sh_axis, "window_us": list(W) if W else None, "rank": rank}}
+                         "axis_shift_us": sh_axis, "window_us": list(W) if W else None, "rank": rank,
+                         "trace_zero_us": -zero_us}}
 
 
 def check(t: Mapping) -> dict:
