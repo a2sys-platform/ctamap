@@ -457,3 +457,32 @@ def test_pm_windows_reject_invalid_data_before_publishing(tmp_path, bad):
     with pytest.raises(ValueError, match="PM"):
         combine_windows(tmp_path, windows, [0])
     assert not (tmp_path/name).exists()
+
+
+def test_same_process_clock_probes_do_not_cross_windows(tmp_path, monkeypatch):
+    import os
+    import sys
+    from types import SimpleNamespace
+    from ctamap.nvrtc import ClockProbe, Kernel
+    from ctamap.profile_build import attach_sampled_counters
+
+    stamps = SimpleNamespace(device=SimpleNamespace(index=0), cpu=lambda: SimpleNamespace(tolist=lambda: [100]))
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(int64=int, zeros=lambda *a, **kw: stamps))
+
+    def build(source, name):
+        assert f'void {name}(' in source
+        return SimpleNamespace(name=name)
+
+    monkeypatch.setattr(Kernel, 'build', staticmethod(build))
+    probes = [ClockProbe(1, window=i).collect() for i in range(2)]
+    rows = [dict(pid=os.getpid(), name=p['kernel'], start=100+i*5000, end=120+i*5000)
+            for i, p in enumerate(probes)]
+    timeline = counters.Timeline(['m'], ['M'], [200, 5200], [300, 5300], [[1], [2]],
+                                 meta={'pass': 'same', 'device': 0})
+    counters.save(timeline, str(tmp_path/'counters-device-0.json'))
+    for i, p in enumerate(probes):
+        doc = {'_origin_ns': 190, 'span_us': .1}
+        attach_sampled_counters(tmp_path, doc, p, {0: rows})
+        assert doc['counters']['samples'] == [[0, .1, i+1]]
+        with pytest.raises(ValueError, match='activity records'):
+            attach_sampled_counters(tmp_path, {}, p, {0: [rows[1-i]]})

@@ -30,7 +30,7 @@ def main(device=0, ready=None, paired=False):
     normal = Kernel.build(source, 'pc_kernel')
     session = Session([Slot('pc', grid=(264,), warps=5,
                             phases=('load', 'compute', 'first_full', 'mainloop'), roles=('loader', 'consumer'))])
-    probe = ClockProbe(32)
+    probes = [ClockProbe(32, window=i) for i in range(2)] if paired else [ClockProbe(32)]
     rows = 264*8*16
     x = torch.randn(rows*256, device='cuda')
     weights = torch.randn(256, device='cuda')
@@ -57,28 +57,28 @@ def main(device=0, ready=None, paired=False):
     if paired:
         (run/'arm').touch()
     wait(run/f'armed-{os.getpid()}')
-    if paired:
-        first, second = run/'pm-0', run/'pm-1'
-        wait(first/'pm-ready')
-        (first/'arm').touch()
-        wait(first/'pm-started')
-        step(False)
+    for index, probe in enumerate(probes):
+        if paired:
+            path = run/f'pm-{index}'
+            wait(path/'pm-ready')
+            (path/'arm').touch()
+            wait(path/'pm-started')
+        probe.enqueue(stream, 0, 16)
+        step(True)
+        probe.enqueue(stream, 16, 16)
         torch.cuda.synchronize()
-        (first/'disarm').touch()
-        wait(first/'pm-saved')
-        wait(second/'pm-ready')
-        (second/'arm').touch()
-        wait(second/'pm-started')
-    probe.enqueue(stream, 0, 16)
-    step(True)
-    probe.enqueue(stream, 16, 16)
-    torch.cuda.synchronize()
-    if paired:
-        (second/'disarm').touch()
-        (run/'disarm').touch()
-    name = 'focused.raw.json' if ready is None else f'focused.gpu{device}.raw.json'
-    session.save_raw(str(run/name), extra={
-        'clock_probes': probe.collect(), 'meta': {'device': device, 'target': 'pc_kernel', 'level': 3}})
+        if paired:
+            (path/'disarm').touch()
+            if index + 1 == len(probes):
+                (run/'disarm').touch()
+        name = 'focused.raw.json' if ready is None else f'focused.gpu{device}.raw.json'
+        if index + 1 < len(probes):
+            name = f'window{index}.raw.json'
+        session.save_raw(str(run/name), extra={
+            'clock_probes': probe.collect(), 'meta': {'device': device, 'target': 'pc_kernel', 'level': 3}})
+        if index + 1 < len(probes):
+            session.zero()
+            torch.cuda.synchronize()
     wait(run/'disarm')
     wait(run/f'done-{os.getpid()}')
     print('SELECTIVE_STAMP_WORKLOAD_PASS')
