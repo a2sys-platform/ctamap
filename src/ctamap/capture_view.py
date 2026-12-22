@@ -232,9 +232,10 @@ def write_capture(run, title="ctamap capture", out=None):
     with TemporaryDirectory(dir=target.parent) as tmp:
         staging = Path(tmp)
         (staging / "index.html").write_text(page, encoding="utf-8")
+        del page  # Release the larger HTML before encoding the JSON snapshot.
         if target.absolute() == (run / "index.html").absolute():
             with (staging / "capture.json").open("w") as f:
-                json.dump(model, f)
+                f.write(json.dumps(model, separators=(",", ":")))
             (staging / "capture.json").replace(run / "capture.json")
         (staging / "index.html").replace(target)
     return target
