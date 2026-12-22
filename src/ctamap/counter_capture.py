@@ -109,7 +109,7 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
                 start = clock()
             active = []
             ready = clock()
-            _write(run / 'pm-ready', {'devices': devices})
+            _write(run / 'pm-ready', {'devices': devices, 'setup_start_monotonic_ns': start})
             trigger = 'arm' if manual else 'pm-start'
             while not (run / trigger).exists():
                 if (run / 'disarm').exists():

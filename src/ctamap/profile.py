@@ -234,6 +234,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 for folder in windows:
                     folder.mkdir()
                 capacity = [str(counter_image_samples or ""), *map(str, windows[1:])]
+            spawn_ns = time.monotonic_ns()
             pm_proc = subprocess.Popen(
                 [sys.executable, "-m", "ctamap.counter_capture", str(windows[0]),
                  ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus, *capacity],
@@ -246,6 +247,12 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         if pm_proc is not None:
             pm_wait("pm-ready", 120, windows[0])
             elapsed("pm_ready_wait")
+            # Same host monotonic clock. This precedes CUDA setup and overlaps
+            # collector_env; older workers may only publish a readiness marker.
+            ready = json.loads((windows[0] / "pm-ready").read_text() or "{}")
+            setup_ns = ready.get("setup_start_monotonic_ns")
+            if type(setup_ns) is int and spawn_ns <= setup_ns <= checkpoint:
+                report["pm_worker_startup_ns"] = setup_ns - spawn_ns
         remaining()
         command_start = time.monotonic()
         proc = subprocess.Popen(list(cmd), env=env, stdout=None if wait else log,

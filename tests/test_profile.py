@@ -245,7 +245,7 @@ def test_manual_pm_windows_share_worker_and_keep_clock_gaps(tmp_path, monkeypatc
 for i, folder in enumerate([sys.argv[1], sys.argv[7]]):
     d = pathlib.Path(folder)
     while not (d.parent.parent/'env-ready').exists(): time.sleep(.002)
-    (d/'pm-ready').touch()
+    (d/'pm-ready').write_text(json.dumps(dict(setup_start_monotonic_ns=time.monotonic_ns())))
     while not (d/'arm').exists(): time.sleep(.002)
     if i and sys.argv[8]=='True':
         (d/'pm-error').write_text(json.dumps(dict(error='second failed')))
@@ -292,6 +292,7 @@ for i in range(2):
     else:
         assert rc == 0 and len(report['counters']['windows']) == 2
         stages = report['parent_wall_ns']
+        assert 0 < report['pm_worker_startup_ns'] <= sum(stages.values())
         assert all(stages[k] > 0 for k in ('collector_env', 'pm_ready_wait', 'pm_drain', 'pm_combine', 'command_exit'))
         assert 'map_build' not in stages
         t = counters.load_capture(run/'counters-device-0.json', 0)
