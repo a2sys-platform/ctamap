@@ -373,6 +373,9 @@ def test_original_audit_path_reopens_boundary_fusion_without_promising_speedup()
     assert c['path_us']['transit'] == pytest.approx(380.529, abs=.001)
     assert c['boundary_cost_us'] == pytest.approx(251.855, abs=.001)
     assert c['boundary_cost_us'] > 4*c['path_us']['skew']
+    assert sum(g['launches'] for g in c['boundaries_us']) == 83
+    assert sum(g['boundary'] for g in c['boundaries_us']) == pytest.approx(c['boundary_cost_us'], abs=.001)
+    assert 'fusion' not in c['interpretation']
     assert 'not a guaranteed speedup' in c['interpretation']
     assert 'not evidence of unstamped rank imbalance' in c['aggregation']['late_rank']
     assert 'not proven physical limits' in c['aggregation']['floor_fields']

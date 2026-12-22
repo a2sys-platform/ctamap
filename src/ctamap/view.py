@@ -272,7 +272,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         ns = _r(min((r[2] for r in cs), default=0.0))
         ne = _r(max((r[5] for r in cs), default=0.0))
         coverage = []
-        nodes.append({"name": n["name"], "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
+        nodes.append({"name": n["name"], "worker": n.get("worker") or n["name"],
+                      "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
                       "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
@@ -729,7 +730,7 @@ function launchRows(ids,cap){
 }
 function laneText(n){const l=D.lanes[n.lane];return l.label+(l.pid==null?"":" · PID "+l.pid);}
 let showGpus=false,showWarps=D.warps.length<=24,ready=false;
-const COLL={path:false,launches:false,counters:false};
+const COLL={rank:false,worker:false,path:false,launches:false,counters:false};
 const SUCC={};D.nodes.forEach((n,i)=>(n.preds||[]).forEach(p=>(SUCC[p]=SUCC[p]||[]).push(i)));
 // counter strips that stay below 1 % over the whole step are drawn as thin rows (no empty 0-100 % boxes)
 const FLAT=new Set();if(D.counters)D.counters.labels.forEach((l,i)=>{let mx=0;for(const s of D.counters.samples)
@@ -750,9 +751,9 @@ function groupHead(y,W,key,title,sub,open){ctx.fillStyle=T.grp;ctx.fillRect(0,y,
  if(sub){const w=ctx.measureText(tt).width;ctx.font=fnt(10);ctx.fillStyle=T.muted;ctx.fillText(sub,16+w,y+GH/2-1);}
  ctx.textBaseline="alphabetic";hits.push({x:0,y,w:W,h:GH-2,z:6,group:key,tip:"click: "+(open?"collapse":"expand")+" "+title});}
 // Single invocation: keep all timestamps in step coordinates until drawing the axis.
-function drawLaunch(n,W,ys,top,bottom){
+function drawLaunch(n,W,ys,header,top,bottom){
  const right=W-RPAD,lo=a=>Math.max(LEFT,X(a)),hi=b=>Math.min(right,X(b));
- const lane=D.lanes[n.lane],header=top-56,rank=D.meta.rank==null?"GPU activity":"rank "+D.meta.rank;
+ const lane=D.lanes[n.lane],rank=D.meta.rank==null?"GPU activity":"rank "+D.meta.rank;
  const gaps=D.gaps.map(([a,b])=>[Math.max(a,n.s),Math.min(b,n.e)]).filter(([a,b])=>b>a);
  const idle=gaps.reduce((v,[a,b])=>v+b-a,0);
  const text=(s,x,y,w,c=T.fg,size=11,bold=false)=>{
@@ -766,26 +767,37 @@ function drawLaunch(n,W,ys,top,bottom){
     f2(a-n.s)+" .. "+f2(b-n.s)+" µs from first CTA"});
  };
  ctx.fillStyle=T.grp;ctx.fillRect(0,header,W,29);
+ const fold=(key,label,x,y,h,tip)=>{
+  text((COLL[key]?"▸ ":"▾ ")+label,x,y+h/2+4,key==="rank"?100:LEFT-x-4,T.fg,12,true);
+  hits.push({x:0,y,w:LEFT,h,z:6,group:key,tip:(COLL[key]?"Expand ":"Collapse ")+tip});
+ };
+ const worker=/^worker\b/i.test(n.worker)?n.worker:"worker "+n.worker;
+ const detail=n.name+" · "+n.nt+" · "+laneText(n);
+ fold("rank",rank,8,header,29,rank+" · no compute in recorded scope");
+ text("no compute "+f2(idle)+" µs ("+pc(idle,n.e-n.s)+")",109,header+18,LEFT-114,RED,10);
+ const fg=dark(n.color)?"#fff":"#111";
+ bar(n.s,n.e,header+5,15,n.color,worker,detail,fg);
+ for(const [a,b] of gaps)bar(a,b,header+21,5,T.amber,null,"No compute in recorded scope");
+ if(COLL.rank)return;
  ctx.fillStyle=T.strip;ctx.fillRect(0,header+29,W,25);
- text(rank,10,header+18,97,T.fg,12,true);
- text("no compute "+f2(idle)+" µs ("+pc(idle,n.e-n.s)+")",101,header+18,LEFT-106,RED,10);
- text(n.name,16,header+45,LEFT-22,T.fg,11,true);
- bar(n.s,n.e,header+5,15,n.color,n.name+" · "+n.nt,n.name,dark(n.color)?"#fff":"#111");
- const context=lane.device==null&&lane.stream==null?"":laneText(n)+" · ";
- bar(n.s,n.e,header+33,15,T.res,context+n.jobs.length+" CTA job"+(n.jobs.length===1?"":"s")+(n.jobs.some(j=>j.note)?" · * sampled roles":""),laneText(n));
+ fold("worker",worker,20,header+29,25,worker+" · "+detail);
+ const context=lane.device==null&&lane.stream==null?"":" · "+laneText(n);
+ bar(n.s,n.e,header+34,14,n.color,worker+" · "+n.nt+context+(n.jobs.some(j=>j.note)?" · * sampled roles":""),detail,fg);
+ if(COLL.worker)return;
  for(const [a,b] of gaps){
-  bar(a,b,header+21,5,T.amber,null,"No compute");
   ctx.globalAlpha=T.amberA;bar(a,b,top,bottom-top,T.amber,null,null);ctx.globalAlpha=1;
  }
  const row=new Map();
  n.jobs.forEach((j,k)=>{
-  const y=ys[k],cy=y+6,ly=y+31;
+  const y=ys[k],cy=y+22,ly=y+44;
   ctx.fillStyle=T.rule;ctx.fillRect(0,y,W,1);
-  text(j.role,18,y+19,LEFT-87,T.fg,12,true);
-  text(j.ctaLabel,18,y+36,LEFT-87,T.muted,10);
-  hits.push({x:0,y,w:LEFT,h:51,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
+  ctx.font=fnt(11,true);
+  text(j.role,32,y+25,LEFT-95,T.fg,ctx.measureText(j.role).width>LEFT-95?10:11,true);
+  text(j.ctaLabel,32,y+43,LEFT-95,T.muted,10);
+  hits.push({x:0,y,w:LEFT,h:59,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
     (j.note?"\n"+j.note:"")+"\n"+laneText(n)});
-  for(const c of j.path_ctas)row.set(c,cy);
+  if(j.path_ctas.length)text("path",LEFT-55,y+15,53,RED,10,true);
+  for(const c of j.path_ctas)row.set(c,y+4);
   const rep=j.reps.find(r=>r.cs!=null||r.ls!=null)||j.reps[0];
   if(!rep)return;
   const desc=n.name+" · CTA "+rep.cta;
@@ -813,16 +825,16 @@ function drawLaunch(n,W,ys,top,bottom){
   const x=X(s.s),end=X(s.e);
   if(prev&&x>=LEFT&&x<=right){
    ctx.strokeStyle=RED;ctx.lineWidth=1.6;ctx.beginPath();ctx.moveTo(prev.x,prev.y);
-   ctx.lineTo(x,prev.y);ctx.lineTo(x,y+9);ctx.stroke();
+   ctx.lineTo(x,prev.y);ctx.lineTo(x,y+7);ctx.stroke();
   }
-  prev={x:end,y:y+9};
-  if(s.wp>0)bar(s.s-s.wp,s.s,y,19,P.producer,"waiting","Producer still working");
+  prev={x:end,y:y+7};
+  if(s.wp>0)bar(s.s-s.wp,s.s,y,15,P.producer,"waiting","Producer still working");
   const work=s.k==="work",color=work?RED:P[s.k]||T.res;
   const detail=work?"work":WNAME[s.k]||s.k;
   const label=f2(s.e-s.s)+(hi(s.e)-lo(s.s)>135?" · "+(work?"work":s.k):"");
-  bar(s.s,s.e,y,work?15:19,color,label,"CTA "+s.c+" · "+detail,work?"#fff":T.fg,k);
+  bar(s.s,s.e,y,15,color,label,"CTA "+s.c+" · "+detail,work?"#fff":T.fg,k);
   if(!work&&hi(s.e)>lo(s.s)){
-   ctx.strokeStyle=RED;ctx.lineWidth=1.4;ctx.strokeRect(lo(s.s),y,hi(s.e)-lo(s.s),19);
+   ctx.strokeStyle=RED;ctx.lineWidth=1.4;ctx.strokeRect(lo(s.s),y,hi(s.e)-lo(s.s),15);
   }
  });
 }
@@ -836,10 +848,10 @@ function draw(){
  let y=2;const L={};
  const hasPath=!one&&D.path.length>0;
  if(hasPath){L.path=y;y+=GH;if(!COLL.path){L.rib=y;y+=10+3+14+3+7+8;}}
- L.launches=y;y+=one?56:GH;const rowY=[];
- if(one){for(const j of focus.jobs){rowY.push(y);y+=52;}}
+ L.launches=y;y+=one?(COLL.rank?29:56):GH;const rowY=[],lanesTop=y;
+ if(one){if(!COLL.rank&&!COLL.worker)for(const j of focus.jobs){rowY.push(y);y+=60;}}
  else if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){rowY.push(y);y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
- const lanesTop=L.launches+(one?56:GH),lanesBottom=y;
+ const lanesBottom=y;
  const cn=D.counters,rc=D.rank_counters;
  const sh=l=>FLAT.has(l)?FLATH:(l==="dram_read_pct"?36:STRIPH);
  if(cn){L.counters=y;y+=GH;if(!COLL.counters){L.sy0=y+3;y=L.sy0+cn.labels.reduce((a,l)=>a+sh(l)+(FLAT.has(l)?2:STRIPGAP),0)+2;}}
@@ -889,7 +901,7 @@ function draw(){
    ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
     hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
  // ---- launches group
- if(one)drawLaunch(focus,W,rowY,lanesTop,lanesBottom);
+ if(one)drawLaunch(focus,W,rowY,L.launches,lanesTop,lanesBottom);
  else{
  groupHead(L.launches,W,"launches","Launches · CTA jobs",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
   " · thick: compute · thin: loader"+(PK.rows.some(g=>g.cta.endsWith(" *"))?" · * roles sampled":""),!COLL.launches);
@@ -1239,7 +1251,7 @@ function jump(dir){if(!qm.length){search();if(!qm.length)return;}qi=(qi+dir+qm.l
 function openLaunch(i){
  const n=D.nodes[i];if(!n||!n.jobs.length)return;
  if(focusId<0)priorWindow=[t0,t1];
- focusId=i;closePanel();chain=hl=null;rangeSel=null;$("sel").textContent="";$("rsel").textContent="";
+ COLL.rank=COLL.worker=false;focusId=i;closePanel();chain=hl=null;rangeSel=null;$("sel").textContent="";$("rsel").textContent="";
  $("b-back").hidden=false;
  const pad=Math.max((n.e-n.s)*.025,.001);t0=n.s-pad;t1=n.e+pad;req();
 }

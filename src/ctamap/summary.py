@@ -70,6 +70,36 @@ def segment_matcher(m: Mapping, kernel: Optional[str]):
     return ok
 
 
+def _boundaries(m, rows):
+    """Join measured handoffs by launch name, never by adjacency in a stream."""
+    kinds = {n["name"]: n.get("kind", n["name"]) for n in m["nodes"]}
+    by_name = {r["name"]: r for r in rows}
+    exits = {}
+    for seg in m.get("path", []):
+        src = (seg.get("producer") or [None])[0]
+        if seg["kind"] == "handoff" and src in by_name and seg["node"] not in by_name:
+            exits.setdefault(src, []).append((kinds.get(seg["node"], seg["node"]),
+                                              max(0., seg["end"] - seg["start"])))
+    groups = {}
+    fields = ("handoff_in", "send", "after", "skew", "transit")
+    for name, r in by_name.items():
+        targets = exits.get(name, [])
+        consumers = tuple(sorted({kind for kind, _ in targets}))
+        producer = kinds.get(r.get("producer"), r.get("producer"))
+        key = (producer, r["kind"], consumers)
+        g = groups.setdefault(key, dict(producer=producer, collective=r["kind"], consumers=list(consumers),
+                                        launches=0, handoff_out=0., **dict.fromkeys(fields, 0.)))
+        g["launches"] += 1
+        for field in fields:
+            g[field] += r[field]
+        g["handoff_out"] += sum(t for _, t in targets)
+    for g in groups.values():
+        for field in (*fields, "handoff_out"):
+            g[field] = round(g[field], 3)
+        g["boundary"] = round(sum(g[k] for k in ("handoff_in", "send", "after", "handoff_out")), 3)
+    return sorted(groups.values(), key=lambda g: -g["boundary"])
+
+
 def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, kernel: Optional[str] = None) -> dict:
     span = float(m.get("span_us") or 0.0)
     tot = dict(m.get("totals_us", {}))
@@ -155,16 +185,14 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     communication = comm_query(m, top=0)
     if communication["has_comm_marks"]:
         totals = communication["totals"]
-        comm_nodes = {r["name"] for r in communication["rows"]}
-        handoff_out = sum(max(0.0, s["end"] - s["start"]) for s in m.get("path", [])
-                          if s["kind"] == "handoff" and s.get("producer")
-                          and s["producer"][0] in comm_nodes and s["node"] not in comm_nodes)
+        boundaries = _boundaries(m, communication["rows"])
+        handoff_out = sum(g["handoff_out"] for g in boundaries)
         out["communication"] = {
             "path_us": totals, "handoff_out_us": round(handoff_out, 3),
             "boundary_cost_us": round(totals["send"] + totals["after"] + totals["handoff_in"] + handoff_out, 3),
-            "interpretation": "send + after + producer handoff + consumer handoff is the measured boundary cost "
-                              "to investigate for fusion, not a guaranteed speedup. Skew and transit are separate; "
-                              "do not call all communication time rank skew or fixed transport cost.",
+            "boundaries_us": boundaries,
+            "interpretation": "Boundary = send + after + producer and consumer handoffs, not a guaranteed speedup. "
+                              "Skew and transit are separate. Missing endpoints mean no recorded handoff.",
             "aggregation": communication["aggregation"],
             "clock": communication["clock"],
         }
