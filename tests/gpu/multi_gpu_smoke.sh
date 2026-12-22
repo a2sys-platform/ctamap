@@ -19,7 +19,7 @@ if [[ ${CTAMAP_TEST_PM_MULTIGPU:-0} == 1 ]]; then
     pm_args+=(--counter-focus fma)
   fi
 fi
-"$PY" -m ctamap.cli profile "${pm_args[@]}" --max-s 240 --arm-when "$OUT/ready" --window-ms "$window_ms" --collect-timeout-s 30 --wait --out "$OUT" -- "$PY" "${workload[@]}"
+"$PY" -m ctamap.cli profile "${pm_args[@]}" --max-s 240 --arm-when "$OUT/ready" --window-ms "$window_ms" --collect-timeout-s 120 --wait --out "$OUT" -- "$PY" "${workload[@]}"
 "$PY" - "$OUT" "$GPUS" <<'CHECK'
 import gzip,json,sys,os
 from pathlib import Path

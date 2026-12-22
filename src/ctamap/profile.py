@@ -148,8 +148,11 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             if os.path.exists(error):
                 with open(error) as f:
                     raise RuntimeError(json.load(f)["error"])
-            if pm_proc.poll() is not None or time.monotonic() >= until:
-                raise RuntimeError(f"counter worker did not produce {name}")
+            code = pm_proc.poll()
+            if code is not None:
+                raise RuntimeError(f"counter worker exited {code} before producing {name}")
+            if time.monotonic() >= until:
+                raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for {name}")
             pause(0.02)
     previous_term = signal.getsignal(signal.SIGTERM)
 
@@ -236,7 +239,14 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             stop(proc)
         signal.signal(signal.SIGTERM, previous_term)
         log.close()
-    hook = report.get("hook", {"seen": [], "done": [], "errors": []})
+    # A PM failure may occur before wait_collected; retain the actual collector
+    # receipts instead of claiming no collector attached.
+    hook = report["hook"] = {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
+                             "errors": sorted(_pids(run, "error"))}
+    if counter_devices and "counters" not in report:
+        report["counters"] = {"files": sorted(n for n in os.listdir(run)
+                                             if n.startswith("counters-device-") and n.endswith(".json")),
+                              "errors": ["PM completion receipt missing"], "complete": False}
     report["collection_errors"] = collection_errors(run, hook)
     rc = 0
     if build:
