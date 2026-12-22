@@ -566,11 +566,11 @@ function summary(){
   "<small>"+(D.opaque_cupti_us?"CUPTI only "+pc(D.opaque_cupti_us,D.whole_span):"")+"</small></span></div>";
  h+="<div class='kpi'><span class='k'>launches</span><span class='v'>"+D.nodes.length+"<small>"+D.path.length+" path segments</small></span></div>";
  const p=D.pert;let chips="";
- if(p&&p.step){const s=p.step;chips+="<span class='chip' title='the unstamped step time is the decision number; stamped µs explain only'>unstamped step <b>"+
+ if(p&&p.step){const s=p.step;chips+="<span class='chip' title='Step durations before and after instrumentation'>unstamped step <b>"+
   f2(s.unstamped_us)+" µs</b> · stamped "+f2(s.stamped_us)+" ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+esc(s.delta_pct)+"%")+")</span>";
   if(p.flagged&&p.flagged.length)chips+="<span class='chip warn' title='Kernels perturbed over "+esc(p.threshold_pct)+
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
- else chips+="<span class='chip warn' title='Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.'>&#9888; perturbation not measured: decide on an unstamped measurement</span>";
+ else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
@@ -597,10 +597,10 @@ function notesHTML(){
   esc(D.missing)+" records missing.</p>";
  const p=D.pert;
  if(p&&p.step){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
-  " µs</b> (the decision number), stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
+  " µs</b>, stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
   esc(s.delta_pct)+"%")+"). "+(p.flagged&&p.flagged.length?"<span class='warn'>Kernels perturbed over "+esc(p.threshold_pct)+
   "%: "+esc(p.flagged.join(", "))+"</span> (outlined purple).":"No kernel perturbed over "+esc(p.threshold_pct)+"%.")+"</p>";}
- else h+="<p class='warn'>Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.</p>";
+ else h+="<p class='warn'>No paired step measurements.</p>";
  if(D.note)h+="<p class='muted'>"+esc(D.note)+"</p>";
  let ax=D.axis_ref?"Time axis: 0 = "+esc(D.axis_ref)+"'s first stamp; this view starts at "+f2(D.shift)+" µs":
   "Time axis: 0 = this GPU's first stamp";
@@ -644,11 +644,11 @@ function tables(){
    k.color+"'></span>"+esc(k.kind)+"</td><td>"+k.launches+"</td><td>"+f1(k.kernel_us)+"</td><td>"+f1(val(k,"path"))+"</td>"+
    ["work","handoff","skew","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
  const p=D.pert;
- if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Perturbation per kernel<span class='sub'>CUPTI, median</span></h3>"+
-  "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>delta %</th>"+
+ if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Kernel overhead<span class='sub'>CUPTI, median</span></h3>"+
+  "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>Δ µs</th><th>Δ %</th>"+
   "<th>own delta %</th><th>regs</th><th>occupancy</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
-  " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+f2(v.unstamped_us)+"</td><td>"+
-  f2(v.stamped_us)+"</td><td>"+(v.delta_pct==null?"-":esc(v.delta_pct))+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
+  " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+(v.unstamped_us?.toFixed(3)??"—")+"</td><td>"+
+  (v.stamped_us?.toFixed(3)??"—")+"</td><td>"+signed(v.delta_us,3)+"</td><td>"+signed(v.delta_pct,2)+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
   "</td><td>"+(cg.regs?esc(cg.regs.join(" → ")):"-")+
   "</td><td>"+(cg.occupancy?esc(cg.occupancy.join(" → ")):"-")+"</td></tr>";}).join("")+"</table></div>";}
  $("tables").innerHTML=tb;}
@@ -1131,6 +1131,19 @@ function hist(h,col,lab){if(!h)return "";const c=h.c,mx=Math.max(1,...c),W=380,H
   fu(h.lo)+" µs</text><text x='"+W+"' y='"+(H+11)+"' font-size='10' text-anchor='end' fill='currentColor' opacity='.6'>"+fu(h.hi)+" µs</text>"+
   "<text x='"+W/2+"' y='"+(H+11)+"' font-size='10' text-anchor='middle' fill='currentColor' opacity='.6'>"+lab+"</text></svg>";return s;}
 const nlink=i=>"<a class='lnk' data-node='"+i+"'>"+esc(D.nodes[i].name)+"</a>";
+const signed=(v,d)=>Number.isFinite(v)?(v>0?"+":"")+v.toFixed(d):"—";
+function kernelTiming(n){
+ const ks=D.pert?.kernels||{};
+ const key=[n.name,n.kernel,n.kind].find(k=>k!=null&&Object.hasOwn(ks,k));
+ const v=key==null?null:ks[key],a=v?.unstamped_us,b=v?.stamped_us;
+ if(!Number.isFinite(a)||!Number.isFinite(b))
+  return "<p class='muted'>Kernel overhead · "+(!v?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
+ const delta=v.delta_us??(b-a),pct=a>0?(v.delta_pct??100*delta/a):null;
+ const hint="Median CUPTI duration · "+key+(v.n?" · samples "+v.n.join(" → "):"");
+ return '<p title="'+esc(hint)+'"><b>'+(v.stamped===false?"Control":"Kernel overhead")+"</b> · "+
+  a.toFixed(3)+" → "+b.toFixed(3)+" µs · "+signed(delta,3)+" µs ("+
+  (pct==null?"zero baseline":signed(pct,2)+"%")+")</p>";
+}
 function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  const segs=[];D.path.forEach((s,j)=>{if(s.n===i)segs.push(j);});
  const sp=Object.fromEntries(pathKinds.map(k=>[k,0]));let wp=0;const prods=new Map();
@@ -1145,6 +1158,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   (segs.length?"<span class='chip' style='color:"+RED+"'>on the critical path</span>":"<span class='chip'>not on the path</span>")+
   (n.opaque?"<span class='chip' title='no named phases: the map cannot see inside'>opaque</span>":"")+(n.comm?"<span class='chip'>communication</span>":"")+
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
+ h+=kernelTiming(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
   esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}
@@ -1181,9 +1195,6 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  if(D.counters&&!n.ctr)h+=sec("Counters during the launch","No overlapping samples","");
  if(D.counters&&n.ctr)h+=sec("Counters during the launch","Device mean · max, % of peak"+((n.e-n.s)*1000<D.counters.interval_ns?" · shorter than one sample, includes other work":""),
   barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+" · "+f1(n.counter_coverage_pct[q])+"% covered</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
- const pk=D.pert&&D.pert.kernels?(D.pert.kernels[n.name]||D.pert.kernels[n.kernel]||D.pert.kernels[n.kind]):null;
- if(pk)h+=sec("Perturbation","CUPTI, median","<div class='grid'>"+met("unstamped",f2(pk.unstamped_us),"µs")+met("stamped",f2(pk.stamped_us),"µs")+
-  met("delta",pk.delta_pct==null?"-":esc(pk.delta_pct),"%")+"</div>");
  const deps=n.preds||[],succ=SUCC[i]||[];
  h+=sec("Dependencies (edges)","",(deps.length?"<p style='margin:2px 0'>depends on: "+deps.slice(0,12).map(nlink).join(", ")+(deps.length>12?" …":"")+"</p>":"<p class='muted' style='margin:2px 0'>no incoming edges in the map</p>")+
   (succ.length?"<p style='margin:2px 0'>used by: "+succ.slice(0,12).map(nlink).join(", ")+(succ.length>12?" …":"")+"</p>":""));
