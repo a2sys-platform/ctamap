@@ -176,11 +176,8 @@ def compute_intervals(m: Mapping) -> list[tuple[float, float]]:
     return _union(ivs)
 
 
-def compute_gaps(m: Mapping, min_us: float = 0.0) -> dict:
-    """Times in [0, span] when no compute CTA works: {"gaps": [[t0, t1], ...] (>= ``min_us`` each), "no_compute_us",
-    "pct" of the span}."""
-    span = float(m.get("span_us") or 0.0)
-    busy = compute_intervals(m)
+def interval_gaps(busy, span):
+    """Uncovered intervals within [0, span] for a sorted union of intervals, in µs."""
     gaps, t = [], 0.0
     for a, b in busy:
         if a > t:
@@ -190,7 +187,14 @@ def compute_gaps(m: Mapping, min_us: float = 0.0) -> dict:
             break
     if t < span:
         gaps.append((t, span))
-    gaps = [(round(a, 3), round(b, 3)) for a, b in gaps if b - a > 0]
+    return [(round(a, 3), round(b, 3)) for a, b in gaps if b - a > 0]
+
+
+def compute_gaps(m: Mapping, min_us: float = 0.0) -> dict:
+    """Times in [0, span] when no compute CTA works: {"gaps": [[t0, t1], ...] (>= ``min_us`` each), "no_compute_us",
+    "pct" of the span}."""
+    span = float(m.get("span_us") or 0.0)
+    gaps = interval_gaps(compute_intervals(m), span)
     tot = sum(b - a for a, b in gaps)
     shown = [[a, b] for a, b in gaps if b - a >= min_us]
     return {"gaps": shown, "n_gaps": len(gaps), "no_compute_us": round(tot, 3),

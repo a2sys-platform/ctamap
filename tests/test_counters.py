@@ -42,6 +42,11 @@ def test_viewer_strips_preserve_overflow_and_measurement_provenance():
     assert strips['meta'] == timeline.meta
 
 
+def test_counter_gaps_clip_padding_and_distinguish_zero_from_missing():
+    c = {"labels": ["a", "b"], "samples": [[4, 7, 0, None], [-1, 1, 0, 0], [1, 3, None, 0], [2, 4, None, 0]]}
+    assert counters.evidence(c, 5)["unmeasured_us"] == {"a": [[1, 4]], "b": [[4, 5]]}
+
+
 def test_summary_overlay_and_view_share_counter_provenance():
     from common import small_map
     from ctamap import overlay, summary, view
@@ -51,11 +56,11 @@ def test_summary_overlay_and_view_share_counter_provenance():
                      'interval_ns': 2000, 'overflow': True,
                      'meta': {'missing_metrics': {'tensor_pct': {'reason': 'unavailable'}}}}
     m['counters']['meta'].update(dropped_samples=2, excluded_samples=[{'index': 0}])
-    expected = counters.evidence(m['counters'])
+    expected = counters.evidence(m['counters'], m['span_us'])
     assert expected['dropped_samples'] == 2 and expected['excluded_sample_count'] == 1
     assert any('2 invalid timestamps' in msg for msg in expected['warnings'])
     assert expected['pass'] == 'unknown'
-    assert len(expected['warnings']) == 5
+    assert expected['unmeasured_us'] == {'sm_active_pct': [[10, 1000]]}
     for result in (summary.summarize(m)['counters'], overlay.Overlay(m).meta(),
                    view.view_model(m)['counters']['evidence']):
         assert all(result[k] == v for k, v in expected.items())
@@ -252,6 +257,8 @@ def test_touching_samples_and_missing_metrics_are_not_observations(tmp_path):
     result = summary.summarize(m)
     json.dumps(result, allow_nan=False)
     assert result["counters"]["coverage_pct"]["dram_read_pct"] == 0.1
+    gaps = {"dram_read_pct": [[0, 1], [2, 1000]], "dram_write_pct": [[1, 1000]]}
+    assert result["counters"]["unmeasured_us"] == view.view_model(m)["counters"]["evidence"]["unmeasured_us"] == gaps
     assert result["overlay"]["hbm_idle"] is None
     low = result["overlay"]["dram_low"]
     assert low["covered_us_by_metric"]["read_and_write"] == 0

@@ -65,7 +65,7 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # ------------------------------------------------------------------------------------------- timeline (CPU)
 
 
-def evidence(c: Mapping) -> dict:
+def evidence(c: Mapping, span_us=None) -> dict:
     """Shared provenance for summaries and viewers; missing provenance is not same-pass proof."""
     meta = c.get("meta") or {}
     capture_pass = c.get("pass", meta.get("pass", "unknown"))
@@ -96,7 +96,18 @@ def evidence(c: Mapping) -> dict:
                         "removed before slicing.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
-    return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+    gaps = {}
+    if span_us and c.get("labels"):
+        from .info import _union, interval_gaps
+        for i, label in enumerate(c["labels"], 2):
+            valid = _union([(r[0], r[1]) for r in c.get("samples", [])
+                            if len(r) > i and r[0] is not None and r[1] is not None and _finite(r[i]) is not None])
+            missing_us = interval_gaps(valid, span_us)
+            if missing_us:
+                gaps[label] = [list(pair) for pair in missing_us]
+        if gaps:
+            warnings.append("PM coverage is partial. Hatched counter intervals are unmeasured, not zero.")
+    return {"unmeasured_us": gaps, "metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "dropped_samples": dropped, "excluded_sample_count": excluded,
             "missing_metrics": missing, "warnings": warnings}

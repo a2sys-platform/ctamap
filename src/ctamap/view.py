@@ -153,7 +153,7 @@ def _merge_unrecorded(node: Mapping, jobs: list) -> list:
              "note": f"roles from the {rec['n']} CTAs with warp records"}]
 
 
-def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
+def _strip_order(c: Optional[Mapping], span_us=None) -> Optional[dict]:
     """Counter strips with DRAM read first (Figure 5: the HBM strip right under the kernels)."""
     if not c or not c.get("labels"):
         return c or None
@@ -162,7 +162,7 @@ def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     order = [labs.index(x) for x in first] + [i for i, x in enumerate(labs) if x not in first]
     out = dict(c)
     from .counters import evidence
-    out["evidence"] = evidence(c)
+    out["evidence"] = evidence(c, span_us)
     out["labels"] = [labs[i] for i in order]
     if c.get("metrics") and len(c["metrics"]) == len(labs):
         out["metrics"] = [c["metrics"][i] for i in order]
@@ -227,7 +227,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         if e[0] in idx and e[1] in idx:
             preds.setdefault(idx[e[1]], []).append(idx[e[0]])
     colors = kind_colors(m, whole)
-    ctr = _strip_order(m.get("counters"))
+    ctr = _strip_order(m.get("counters"), m.get("span_us"))
     starts = None
     if ctr and ctr.get("samples"):
         ctr = dict(ctr)
@@ -341,7 +341,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "by_kind": whole.get("by_kind_us", {}), "nodes": nodes, "lanes": lanes, "path": path, "warps": warps,
         "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
-        "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
+        "rank_counters": {r: _strip_order(c, m.get("span_us")) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
         "rank": me, "device": identity["device"],
         "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert,
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
@@ -541,7 +541,7 @@ function pat(col){const c=document.createElement("canvas");c.width=c.height=6;co
 const WNAME={producer:"producer still working",handoff:"handoff (producer done)",skew:"skew (late GPU)",slot:"SM slot",launch:"launch"};
 function setTheme(t,store){theme=THEMES[t]?t:"light";T=THEMES[theme];RED=T.red;
  WAITC={producer:T.prod,handoff:"#f28e2b",skew:T.skew,slot:T.slot,launch:T.launch};
- P={producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew)};
+ P={unmeasured:pat(T.faint),producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew)};
  document.documentElement.setAttribute("data-theme",theme);miniCache=null;
  if(store)try{localStorage.setItem("ctamap-theme",theme);}catch(e){}
  if(ready){summary();legendBar();if($("pop").style.display==="block")info(true);drawAll();}}
@@ -1033,8 +1033,16 @@ function draw(){
  }
  }
  // ---- counter strips of this GPU, right under the lanes
+ function counterGaps(c,li,y,h,name){
+  for(const [a,b] of c.evidence?.unmeasured_us?.[c.labels[li]]||[]){
+   const x=clipL(X(a)),w=clipR(X(b))-x;if(w<=0)continue;
+   ctx.fillStyle=P.unmeasured;ctx.fillRect(x,y,w,h);
+   hits.push({x,y,w,h,z:1,tip:name+" · unmeasured ["+f2(a+axisShift())+", "+f2(b+axisShift())+"] µs"});
+  }
+ }
  function strip(c,li,y,h,col,name,small){ctx.fillStyle=T.strip;ctx.fillRect(LEFT,y,W-LEFT-RPAD,h);
   ctx.strokeStyle=T.stripMid;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(LEFT,Math.round(y+h/2)+.5);ctx.lineTo(W-RPAD,Math.round(y+h/2)+.5);ctx.stroke();
+  counterGaps(c,li,y,h,name);
   ctx.fillStyle=col;
   for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;const a=clipL(X(s[0])),b=clipR(X(s[1]));
    if(b<=a)continue;const hh=Math.max(0,Math.min(100,v))/100*h;ctx.fillRect(a,y+h-hh,Math.max(b-a,.5),hh);
@@ -1059,6 +1067,7 @@ function draw(){
   let gy=L.gy0;
   for(const r of ranks){const c=rc[r],me=r===D.rank;
    if(!showGpus){const li=c.labels.indexOf("dram_read_pct");ctx.fillStyle=T.strip;ctx.fillRect(LEFT,gy,W-LEFT-RPAD,10);
+    if(li>=0)counterGaps(c,li,gy,10,"GPU "+r+" DRAM read");
     if(li>=0)for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;
      const a=clipL(X(s[0])),b=clipR(X(s[1]));if(b<=a)continue;ctx.fillStyle=(theme==="dark"?"rgba(88,166,255,":"rgba(47,109,181,")+(.05+.95*Math.max(0,Math.min(100,v))/100)+")";
      ctx.fillRect(a,gy,Math.max(b-a,.5),10);hits.push({x:a,y:gy,w:Math.max(b-a,1),h:10,z:1,tip:"GPU "+r+" DRAM read "+(+v).toFixed(1)+
