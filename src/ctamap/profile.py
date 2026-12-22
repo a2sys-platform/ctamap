@@ -112,7 +112,11 @@ def stop(proc, grace_s: float = 30.0) -> int:
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
-                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
+                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor",
+                window_activity: bool = False) -> int:
+    if window_activity and (collector != "native" or not manual):
+        print("ctamap profile: --window-activity requires --manual and native collection", file=sys.stderr)
+        return 2
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
         return 2
@@ -170,6 +174,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     signal.signal(signal.SIGTERM, cancelled)
     try:
         report["collector"] = collector
+        if window_activity:
+            report["window_activity"] = True
+            open(os.path.join(run, "window-activity"), "x").close()
         if collector == "native":
             from .native_inject import child_env as injected_env
         elif collector == "python":
@@ -205,6 +212,11 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 report["disarm_ns"] = time.time_ns()
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
+                if pm_proc is not None:
+                    if pm_proc.poll() is not None or os.path.exists(os.path.join(run, "pm-error")):
+                        break  # pm_wait below propagates the worker error even if the engine is waiting
+                    if os.path.exists(os.path.join(run, "arm")):
+                        pm_wait("pm-started", 30)
                 pause(0.2)
         if pm_proc is not None:
             open(os.path.join(run, "disarm"), "w").close()

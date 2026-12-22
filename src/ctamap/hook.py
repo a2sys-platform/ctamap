@@ -115,8 +115,15 @@ def _start():
         arm, disarm = os.path.join(_DIR, "arm"), os.path.join(_DIR, "disarm")
         while not os.path.exists(arm):
             time.sleep(_POLL_S)
+        if os.path.exists(os.path.join(_DIR, "pm-ready")):
+            while not os.path.exists(os.path.join(_DIR, "pm-started")):
+                if os.path.exists(os.path.join(_DIR, "pm-error")) or os.path.exists(disarm):
+                    _write(f"error-{pid}", {"error": "PM did not start before disarm"})
+                    return
+                time.sleep(.001)
         with lock:
             state["t0"] = int(cupti.get_timestamp())
+        _write(f"armed-{pid}", {"begin_ns": state["t0"]})
         while not os.path.exists(disarm):
             time.sleep(_POLL_S)
         with lock:
