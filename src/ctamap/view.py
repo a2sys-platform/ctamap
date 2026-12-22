@@ -575,6 +575,7 @@ function summary(){
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
+ if(D.meta.pm_warning)chips+="<span class='chip warn'>"+esc(D.meta.pm_warning)+"</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
  h+="<div style='display:flex;flex-wrap:wrap;gap:6px'>"+chips+"</div>";

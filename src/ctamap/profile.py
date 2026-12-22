@@ -261,7 +261,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
 
         argv = ["ctamap.profile_build", run, "--key", key]
         try:
-            rc = profile_build.main(argv)
+            rc = profile_build.main(argv, report=report)
         except SystemExit as e:  # noqa: PERF203
             rc = int(e.code or 0)
         except Exception as exc:  # retain raw data and a machine-readable failure

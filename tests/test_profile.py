@@ -72,7 +72,8 @@ def test_existing_output_cannot_masquerade_as_a_new_profile(tmp_path):
 def test_build_failure_is_recorded_with_raw_evidence(tmp_path, monkeypatch):
     from ctamap import profile_build
 
-    def refuse(argv):
+    def refuse(argv, *, report):
+        assert report["collector"] == "python" and "collection_errors" in report
         raise ValueError("missing stream dependencies")
 
     monkeypatch.setattr(profile_build, "main", refuse)
