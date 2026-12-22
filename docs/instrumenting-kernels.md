@@ -230,8 +230,8 @@ How the stamped build is kept cheap (CUDA C++):
    id mod 2^16 and `%smid`). The address and that identity word are computed at `CTAMAP_START()` (`CTAMAP_EARLY`).
    No `__syncthreads()`: warps that exit early just call `CTAMAP_END()` first. In v0.1 the end of each warp also
    gathered a CTA header with a shuffle and a lane-divergent chain and stored it: that was most of Level 1's cost.
-3. **`%globaltimer` only where it is needed** (start, waited, end of each warp): it is the only clock comparable across
-   SMs and GPUs. Everything else is `%clock64`, placed on the timer axis through the warp's own start.
+3. **`%globaltimer` only where it is needed** (start, waited, end of each warp): it is comparable across SMs on one GPU. Cross-GPU comparisons require the measured clock offsets
+   fitted from matched communication events (`ctamap.clocks` / `ctamap.comm`), not raw timer subtraction. Everything else is `%clock64`, placed on the timer axis through the warp's own start.
 4. **Loop modes instead of per-iteration stores.** LAST / FIRST / ACC keep the information of a mark inside a loop in
    the register. What remains is the marks' effect on how the compiler schedules the loop (measured: it does not go
    away when the guarded forms `CTAMAP_PHASE_IF` / `CTAMAP_ACC_*_IF` run them on fewer passes), so place loop marks
@@ -245,6 +245,28 @@ SM; a change of occupancy or of shared memory is an error. Every map's `perturba
 kernel, the CUPTI duration with and without stamps (and the time after its producer finished, for PDL consumers), the
 whole-step delta, and the code-generation delta; kernels moved by more than 5 % are flagged in `summary` and outlined
 in the viewer.
+
+### Installed-package check (H100, CUPTI 13, 2026-12-22)
+
+Pinned package `374c457`, job `j-fdf3c9ddc1f3`: native CUDA and multi-process Python injection passed,
+as did one process on each of eight GPUs (eight maps and eight collector receipts). The capture viewer was
+checked with those eight GPU lanes, kernel interval inspection and switching the selected GPU map.
+
+`tests/gpu/overhead.py` interleaves variants over 200 samples each. These are **synthetic producer-consumer**
+results, not DSV measurements; `scale_kernel` stays at Level 0 even in the paired variants.
+[Raw measurements and code-generation deltas](measurements/h100-20261222.json):
+
+| Instrumentation | Step delta, 200 loop iterations | Step delta, 20 loop iterations |
+| --- | ---: | ---: |
+| Target only, Level 1 | +1.12% | +1.06% |
+| Target only, Level 3 | +3.20% | +5.92% |
+| Target and reduce, Level 1 | +1.63% | +1.47% |
+| Target and reduce, Level 3 | +3.43% | +6.66% |
+
+CUPTI-only CUDA-event time rose 0.24% in each case. The target kernel's own Level 3 time rose 5.00% and
+13.40%, respectively: a small whole-step change does not prove its internal timing is unperturbed.
+These results support measuring the selected target against its unstamped build. They do not establish that
+a whole-step CTA map is necessary, nor replace the full-engine decision/overhead acceptance.
 
 ### Measured (H100 SXM, CUDA 12.8, `tests/gpu/overhead_before_after.py`)
 

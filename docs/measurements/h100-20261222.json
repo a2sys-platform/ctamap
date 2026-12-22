@@ -1,0 +1,842 @@
+{
+  "job": "j-fdf3c9ddc1f3",
+  "package_commit": "374c45704c0969b229bd17243a90b9817e8b4b65",
+  "cupti_sdk": "13.0.85",
+  "cupti_python": "13.0.1",
+  "model_accuracy_evaluated": false,
+  "full_engine_profile": false,
+  "multi_gpu_capture": {
+    "status": "complete",
+    "devices": 8,
+    "collector_receipts": 8,
+    "maps": 8
+  },
+  "overhead": [
+    {
+      "iters": 20,
+      "table": {
+        "normal|normal": {
+          "pc_own_us": 24.352,
+          "pc_own_delta_pct": 0.0,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 63.201,
+          "step_delta_pct": 0.0,
+          "n": 200
+        },
+        "L1|normal": {
+          "pc_own_us": 24.512,
+          "pc_own_delta_pct": 0.66,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 63.873,
+          "step_delta_pct": 1.06,
+          "n": 200
+        },
+        "L1-t1|normal": {
+          "pc_own_us": 24.512,
+          "pc_own_delta_pct": 0.66,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 63.744,
+          "step_delta_pct": 0.86,
+          "n": 200
+        },
+        "L2|normal": {
+          "pc_own_us": 24.576,
+          "pc_own_delta_pct": 0.92,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 64.064,
+          "step_delta_pct": 1.37,
+          "n": 200
+        },
+        "L3|normal": {
+          "pc_own_us": 27.616,
+          "pc_own_delta_pct": 13.4,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 66.945,
+          "step_delta_pct": 5.92,
+          "n": 200
+        },
+        "L3-t1|normal": {
+          "pc_own_us": 27.616,
+          "pc_own_delta_pct": 13.4,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 67.089,
+          "step_delta_pct": 6.15,
+          "n": 200
+        },
+        "L3-noacc|normal": {
+          "pc_own_us": 24.64,
+          "pc_own_delta_pct": 1.18,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 64.049,
+          "step_delta_pct": 1.34,
+          "n": 200
+        },
+        "L3-if|normal": {
+          "pc_own_us": 27.68,
+          "pc_own_delta_pct": 13.67,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 67.104,
+          "step_delta_pct": 6.18,
+          "n": 200
+        },
+        "L3-direct|normal": {
+          "pc_own_us": 27.985,
+          "pc_own_delta_pct": 14.92,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 67.249,
+          "step_delta_pct": 6.4,
+          "n": 200
+        },
+        "normal|L1": {
+          "pc_own_us": 24.352,
+          "pc_own_delta_pct": 0.0,
+          "reduce_own_us": 1.696,
+          "reduce_own_delta_pct": 6.0,
+          "step_us": 63.521,
+          "step_delta_pct": 0.51,
+          "n": 200
+        },
+        "normal|L1-t1": {
+          "pc_own_us": 24.4,
+          "pc_own_delta_pct": 0.2,
+          "reduce_own_us": 1.696,
+          "reduce_own_delta_pct": 6.0,
+          "step_us": 63.424,
+          "step_delta_pct": 0.35,
+          "n": 200
+        },
+        "normal|L1-w1": {
+          "pc_own_us": 24.352,
+          "pc_own_delta_pct": 0.0,
+          "reduce_own_us": 1.728,
+          "reduce_own_delta_pct": 8.0,
+          "step_us": 63.296,
+          "step_delta_pct": 0.15,
+          "n": 200
+        },
+        "L1|L1": {
+          "pc_own_us": 24.544,
+          "pc_own_delta_pct": 0.79,
+          "reduce_own_us": 1.696,
+          "reduce_own_delta_pct": 6.0,
+          "step_us": 64.128,
+          "step_delta_pct": 1.47,
+          "n": 200
+        },
+        "L3|L3": {
+          "pc_own_us": 27.665,
+          "pc_own_delta_pct": 13.6,
+          "reduce_own_us": 1.696,
+          "reduce_own_delta_pct": 6.0,
+          "step_us": 67.408,
+          "step_delta_pct": 6.66,
+          "n": 200
+        }
+      },
+      "codegen": {
+        "L1": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L1-t1": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L2": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3": {
+          "regs": [
+            60,
+            58
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": -2,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-t1": {
+          "regs": [
+            60,
+            58
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": -2,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-noacc": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-if": {
+          "regs": [
+            60,
+            58
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": -2,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-direct": {
+          "regs": [
+            60,
+            60
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 0,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "reduce L1": {
+          "regs": [
+            26,
+            32
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            32,
+            32
+          ],
+          "occupancy": [
+            8,
+            8
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 6,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "reduce L1-t1": {
+          "regs": [
+            26,
+            32
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            32,
+            32
+          ],
+          "occupancy": [
+            8,
+            8
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 6,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "reduce L1-w1": {
+          "regs": [
+            26,
+            32
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            32,
+            32
+          ],
+          "occupancy": [
+            8,
+            8
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 6,
+          "over_reg_budget": false,
+          "ok": true
+        }
+      },
+      "scope": {
+        "workload": "synthetic producer-consumer",
+        "always_level0": [
+          "scale_kernel"
+        ],
+        "instrumented": [
+          "pc_kernel",
+          "reduce_kernel"
+        ],
+        "full_engine": false
+      },
+      "tools": {
+        "step_us_events_no_cupti": 64.523,
+        "step_us_events_with_cupti": 64.676,
+        "cupti_tracing_delta_pct": 0.24
+      }
+    },
+    {
+      "iters": 200,
+      "table": {
+        "normal|normal": {
+          "pc_own_us": 29.792,
+          "pc_own_delta_pct": 0.0,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 68.512,
+          "step_delta_pct": 0.0,
+          "n": 200
+        },
+        "L1|normal": {
+          "pc_own_us": 30.112,
+          "pc_own_delta_pct": 1.07,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 69.28,
+          "step_delta_pct": 1.12,
+          "n": 200
+        },
+        "L1-t1|normal": {
+          "pc_own_us": 30.144,
+          "pc_own_delta_pct": 1.18,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 69.36,
+          "step_delta_pct": 1.24,
+          "n": 200
+        },
+        "L2|normal": {
+          "pc_own_us": 30.944,
+          "pc_own_delta_pct": 3.87,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 70.129,
+          "step_delta_pct": 2.36,
+          "n": 200
+        },
+        "L3|normal": {
+          "pc_own_us": 31.28,
+          "pc_own_delta_pct": 5.0,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 70.704,
+          "step_delta_pct": 3.2,
+          "n": 200
+        },
+        "L3-t1|normal": {
+          "pc_own_us": 31.296,
+          "pc_own_delta_pct": 5.05,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 70.624,
+          "step_delta_pct": 3.08,
+          "n": 200
+        },
+        "L3-noacc|normal": {
+          "pc_own_us": 30.592,
+          "pc_own_delta_pct": 2.69,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 69.841,
+          "step_delta_pct": 1.94,
+          "n": 200
+        },
+        "L3-if|normal": {
+          "pc_own_us": 31.456,
+          "pc_own_delta_pct": 5.59,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 70.672,
+          "step_delta_pct": 3.15,
+          "n": 200
+        },
+        "L3-direct|normal": {
+          "pc_own_us": 31.552,
+          "pc_own_delta_pct": 5.91,
+          "reduce_own_us": 1.6,
+          "reduce_own_delta_pct": 0.0,
+          "step_us": 70.688,
+          "step_delta_pct": 3.18,
+          "n": 200
+        },
+        "normal|L1": {
+          "pc_own_us": 29.808,
+          "pc_own_delta_pct": 0.06,
+          "reduce_own_us": 1.728,
+          "reduce_own_delta_pct": 8.0,
+          "step_us": 68.737,
+          "step_delta_pct": 0.33,
+          "n": 200
+        },
+        "normal|L1-t1": {
+          "pc_own_us": 29.792,
+          "pc_own_delta_pct": 0.0,
+          "reduce_own_us": 1.728,
+          "reduce_own_delta_pct": 8.0,
+          "step_us": 68.672,
+          "step_delta_pct": 0.23,
+          "n": 200
+        },
+        "normal|L1-w1": {
+          "pc_own_us": 29.792,
+          "pc_own_delta_pct": 0.0,
+          "reduce_own_us": 1.728,
+          "reduce_own_delta_pct": 8.0,
+          "step_us": 68.641,
+          "step_delta_pct": 0.19,
+          "n": 200
+        },
+        "L1|L1": {
+          "pc_own_us": 30.144,
+          "pc_own_delta_pct": 1.18,
+          "reduce_own_us": 1.728,
+          "reduce_own_delta_pct": 8.0,
+          "step_us": 69.632,
+          "step_delta_pct": 1.63,
+          "n": 200
+        },
+        "L3|L3": {
+          "pc_own_us": 31.328,
+          "pc_own_delta_pct": 5.16,
+          "reduce_own_us": 1.728,
+          "reduce_own_delta_pct": 8.0,
+          "step_us": 70.865,
+          "step_delta_pct": 3.43,
+          "n": 200
+        }
+      },
+      "codegen": {
+        "L1": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L1-t1": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L2": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3": {
+          "regs": [
+            60,
+            58
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": -2,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-t1": {
+          "regs": [
+            60,
+            58
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": -2,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-noacc": {
+          "regs": [
+            60,
+            64
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 4,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-if": {
+          "regs": [
+            60,
+            58
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": -2,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "L3-direct": {
+          "regs": [
+            60,
+            60
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            33792,
+            33792
+          ],
+          "occupancy": [
+            4,
+            4
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 0,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "reduce L1": {
+          "regs": [
+            26,
+            32
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            32,
+            32
+          ],
+          "occupancy": [
+            8,
+            8
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 6,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "reduce L1-t1": {
+          "regs": [
+            26,
+            32
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            32,
+            32
+          ],
+          "occupancy": [
+            8,
+            8
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 6,
+          "over_reg_budget": false,
+          "ok": true
+        },
+        "reduce L1-w1": {
+          "regs": [
+            26,
+            32
+          ],
+          "local_bytes": [
+            0,
+            0
+          ],
+          "static_smem": [
+            32,
+            32
+          ],
+          "occupancy": [
+            8,
+            8
+          ],
+          "occupancy_changed": false,
+          "spills_added": false,
+          "smem_changed": false,
+          "regs_added": 6,
+          "over_reg_budget": false,
+          "ok": true
+        }
+      },
+      "scope": {
+        "workload": "synthetic producer-consumer",
+        "always_level0": [
+          "scale_kernel"
+        ],
+        "instrumented": [
+          "pc_kernel",
+          "reduce_kernel"
+        ],
+        "full_engine": false
+      },
+      "tools": {
+        "step_us_events_no_cupti": 69.966,
+        "step_us_events_with_cupti": 70.133,
+        "cupti_tracing_delta_pct": 0.24
+      }
+    }
+  ]
+}
