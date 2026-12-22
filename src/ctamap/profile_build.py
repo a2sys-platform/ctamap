@@ -195,6 +195,40 @@ def outputs(run, key, doc):
     print(f"== {key}: {target.name}\n{text}")
 
 
+def attach_sampled_counters(run, doc, probes, activity):
+    """Put same-capture PM samples on a stamp map using enclosing probe intervals, never correlation."""
+    from .clocks import bound_stamp_offset
+    from .counters import load
+
+    device, pid = int(probes["device"]), int(probes["pid"])
+    rows = sorted((r for r in activity.get(device, [])
+                   if r["pid"] == pid and r["name"] == probes["kernel"]), key=lambda r: r["start"])
+    stamps = probes["stamps"]
+    if not stamps or len(rows) != len(stamps):
+        raise ValueError(f"clock probes: {len(rows)} activity records for {len(stamps)} stamps")
+    fit = bound_stamp_offset([(stamp, r["start"], r["end"]) for stamp, r in zip(stamps, rows)])
+    if not fit["consistent"]:
+        raise ValueError("clock probes have no consistent offset; refusing counter overlay")
+    origin = int(doc["_origin_ns"]) + fit["offset_ns"]
+    doc["capture_axis"] = {"origin_ns": origin, "device": device, "pid": pid, "stamp_clock": fit}
+    path = run / f"counters-device-{device}.json"
+    if not path.exists():
+        return
+    if doc.get("counters"):
+        raise ValueError("raw map already has counters; refusing to replace their provenance")
+    timeline = load(str(path))
+    if timeline.offset_ns != 0 or timeline.meta.get("pass") != "same":
+        raise ValueError("capture PM samples must retain unmodified same-execution timestamps")
+    strips = timeline.strips(origin, doc["span_us"] * 1000)
+    if not strips["samples"]:
+        raise ValueError("PM samples do not overlap the calibrated stamp map")
+    strips["meta"]["alignment"] = {"method": "enclosing same-capture stamp probes",
+                                   "verified": False, "stamp_clock": fit,
+                                   "pm_clock": timeline.meta.get("alignment"),
+                                   "note": "Stamp bound does not certify PM sampling latency."}
+    doc["counters"] = strips
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
@@ -204,7 +238,8 @@ def main(argv):
     run = Path(a.run)
     built, failed, table = 0, 0, []
     edges_by_pid = graph_edges(run)
-    for dev, rows in sorted(records(run).items()):
+    activity = records(run)
+    for dev, rows in sorted(activity.items()):
         how, steps = steps_of(rows, a.gap_us * 1000)
         table += window_table(dev, rows, how, steps)
         if not steps:
@@ -223,9 +258,12 @@ def main(argv):
         if edges.is_file():
             e = json.loads(edges.read_text())
             graph = Graph.from_json(layout.names, e.get("edges", e) if isinstance(e, dict) else e)
-        doc = strip_private(build_map(layout, d["words"], graph, meta=d.get("meta", {}), cupti=d.get("cupti"),
+        doc = build_map(layout, d["words"], graph, meta=d.get("meta", {}), cupti=d.get("cupti"),
                                       perturbation=d.get("perturbation"), comm=d.get("comm", ()),
-                                      counters=d.get("counters")))
+                                       counters=d.get("counters"))
+        if d.get("clock_probes"):
+            attach_sampled_counters(run, doc, d["clock_probes"], activity)
+        doc = strip_private(doc)
         outputs(run, raw.name[: -len(".raw.json")], doc)
         built += 1
     dumps = sorted({(m.group(1), m.group(2)) for p in run.glob("*_rank*_*.layout.json")

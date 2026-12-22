@@ -114,3 +114,23 @@ def test_stale_first_pm_sample_is_excluded_not_clipped_or_hidden():
     assert rejected == [{'index': 0, 'start_ns': 1000, 'end_ns': 2200002000, 'values': [99],
                          'reason': 'outside acquisition bounds'}]
     assert counters.Timeline.from_json(timeline.to_json()).meta['excluded_samples'] == rejected
+
+
+def test_stamp_overlay_uses_matching_process_device_and_bounded_offset(tmp_path):
+    import pytest
+    from ctamap.profile_build import attach_sampled_counters
+    base = 1_700_000_000_000_000_000
+    timeline = counters.Timeline(['m'], ['tensor_pct'], [base+1100], [base+2100], [[75]],
+                                meta={'pass': 'same', 'device': 1})
+    counters.save(timeline, str(tmp_path/'counters-device-1.json'))
+    probes = {'device': 1, 'pid': 7, 'kernel': 'probe', 'stamps': [100]}
+    activity = {1: [{'pid': 7, 'name': 'probe', 'start': base, 'end': base+200},
+                    {'pid': 8, 'name': 'probe', 'start': base+9000, 'end': base+9200}]}
+    doc = {'_origin_ns': 1000, 'span_us': 2}
+    attach_sampled_counters(tmp_path, doc, probes, activity)
+    assert doc['counters']['samples'] == [[.1, 1.1, 75]]
+    assert doc['capture_axis']['origin_ns'] == base+1000
+    assert doc['capture_axis']['stamp_clock']['error_bound_ns'] == 100
+    probes['pid'] = 99
+    with pytest.raises(ValueError, match='activity records'):
+        attach_sampled_counters(tmp_path, {}, probes, activity)
