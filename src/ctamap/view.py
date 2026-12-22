@@ -515,6 +515,8 @@ function summary(){
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.'>&#9888; perturbation not measured: decide on an unstamped measurement</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
+ for(const message of (D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[])
+  chips+="<span class='chip warn'>"+esc(message)+"</span>";
  h+="<div style='display:flex;flex-wrap:wrap;gap:6px'>"+chips+"</div>";
  $("summary").innerHTML=h;
  const top=D.kinds.filter(k=>k.work+k.handoff+k.slot+k.launch>0).sort((a,b)=>(b.work+b.handoff+b.slot+b.launch)-
