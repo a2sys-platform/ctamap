@@ -69,11 +69,13 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
             image_samples: int | None = None, following=()):
     """Reuse the device sessions across ordered windows. Only pm-done signals release."""
     windows = (run, *following)
+    if len(windows) == 1 and (run / 'pm-stopped').exists():
+        raise ValueError("PM window already stopped")
     if len(windows) > 1:
         if len({p.resolve() for p in windows}) != len(windows):
             raise ValueError("PM windows require distinct directories")
         for path in windows:
-            stale = ('pm-ready', 'pm-started', 'pm-done', 'pm-error', 'pm-saved')
+            stale = ('pm-ready', 'pm-started', 'pm-stopped', 'pm-done', 'pm-error', 'pm-saved')
             if not path.is_dir() or any((path / k).exists() for k in stale) or any(path.glob('counters-device-*.json')):
                 raise ValueError(f"PM window requires a fresh directory: {path}")
     samplers, contexts = [], {}
@@ -133,6 +135,8 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
                 sampler.stop_sampling()
                 stopped.append((sampler, begin, sampler.timestamp()))
             stopped_at = clock()
+            # Safe to copy stamp buffers now. Decode can still fail; wait for saved/done before publishing.
+            _write(run / 'pm-stopped', {'devices': devices, 'stopped_monotonic_ns': stopped_at})
             decode_ns = save_ns = 0
             for sampler, begin, end in stopped:
                 check(driver.cuCtxSetCurrent(contexts[sampler.device]))
