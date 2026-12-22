@@ -238,6 +238,17 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     assert (tmp_path/'counters-device-1.json').exists()
 
 
+def test_acquisition_preserves_sparse_samples_and_raw_rejection_indices():
+    t = 150_000_000_000
+    tl = counters.Timeline(["m"], ["read"], [0, 1, 100, t, t+5], [1, 20, 110, t+1, t+4],
+                           [[None], [90], [35], [70], [25]])
+    tl.trim_to_acquisition(100, t+10)
+    assert tl.t0 == [100, t] and tl.values == [[35], [70]]
+    assert tl.meta["dropped_samples"] == 2
+    assert [r["index"] for r in tl.meta["invalid_samples"]] == [0, 4]
+    assert [r["index"] for r in tl.meta["excluded_samples"]] == [1]
+
+
 def test_stale_first_pm_sample_is_excluded_not_clipped_or_hidden():
     # Observed H100/CUPTI13: first sample starts at the previous capture's end,
     # spans a 2.2-second decode gap, then ordinary 2us samples follow.
@@ -377,14 +388,3 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
-
-
-def test_acquisition_preserves_sparse_samples_and_raw_rejection_indices():
-    t = 150_000_000_000
-    tl = counters.Timeline(["m"], ["read"], [0, 1, 100, t, t+5], [1, 20, 110, t+1, t+4],
-                           [[None], [90], [35], [70], [25]])
-    tl.trim_to_acquisition(100, t+10)
-    assert tl.t0 == [100, t] and tl.values == [[35], [70]]
-    assert tl.meta["dropped_samples"] == 2
-    assert [r["index"] for r in tl.meta["invalid_samples"]] == [0, 4]
-    assert [r["index"] for r in tl.meta["excluded_samples"]] == [1]

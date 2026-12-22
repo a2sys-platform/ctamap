@@ -150,13 +150,13 @@ assert not (r/'arm').exists()
 (r/'pm-started').write_text('{}')
 while not (r/'disarm').exists(): time.sleep(.005)
 (r/'counters-device-0.json').write_text('{}')
-(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))
+(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[], 'worker_wall_ns':{'decode':65536}}))
 ''')
     if failure == "after":
         worker.write_text(worker.read_text() + "time.sleep(.15)\nsys.exit(3)\n")
     elif failure == "before":
         worker.write_text(worker.read_text().replace(
-            "(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))",
+            "(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[], 'worker_wall_ns':{'decode':65536}}))",
             "while not list(r.glob('done-*')): time.sleep(.005)\nsys.exit(3)"))
     engine = tmp_path / 'engine.py'
     engine.write_text('''import os, pathlib, time
@@ -192,6 +192,7 @@ time.sleep(.1)
         assert 'counter worker exited 3' in result['error']
         if failure == "after":
             assert result['counters']['errors'] == [result['error']]
+            assert result['counters']['worker_wall_ns'] == {'decode': 65536}
 
 
 def test_invalid_counter_devices_never_start_workload(tmp_path):
