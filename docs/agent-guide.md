@@ -138,20 +138,27 @@ Two DRAM-idle figures answer two different questions; pick the one that matches 
 
 | Question | Read | Example 1 |
 |---|---|---|
-| How much of the step does HBM sit nearly idle, whatever runs? (is the step bandwidth-bound at all?) | `dram_low` (whole step), `rd<10%` column per segment / kind | 61.0 µs = 91 % of the step: HBM is not what bounds this step |
+| How much of the step does HBM sit nearly idle, whatever runs? (is the step bandwidth-bound at all?) | `dram_low` (whole step), `rd<10%` column per segment / kind | 61.0 µs = 91 % of the step has low read bandwidth; check writes and individual phases before inferring a bottleneck |
 | How much HBM time is wasted while nothing computes or the path waits? (prefetch / overlap the next weights) | `hbm_idle_on_waits` (JSON key `hbm_idle`, `scope` says so) and its largest intervals | 1.1 µs: there is almost no such gap to fill |
 
 A small `hbm_idle_on_waits` does not mean HBM is busy: in example 1 it is 1.1 µs while DRAM read stays below 10 % for
 91 % of the step.
 
-- A kernel on the path with low `dram_rd` and low `tensor` in its main phase is bound by neither HBM nor tensor pipes:
-  latency, synchronization or too little parallelism (check `warps`).
-- `dram_rd` near the HBM roofline (~80-90 % on H100) in a phase: that phase is bandwidth-bound; fewer bytes win.
+- Check counter provenance, alignment error, overflow and missing metrics before using an overlay. Separate-run
+  counters cannot prove that a sampled resource was busy during a particular warp phase in this execution.
+- Low Tensor activity does not mean low compute utilization: an FMA/ALU kernel may not use Tensor cores at all.
+  Select `profile --counter-focus fma` for full FMA activity or `--counter-focus tensor` for Tensor activity.
+  H100 cannot sample both together in the tested configuration. `fmalite_pct` measures only FMA-lite, not all FMA
+  pipes; `sm_active_pct` counts active SM cycles, not useful arithmetic throughput. Missing counters are unknown.
+- Consider both DRAM reads and writes. Low reads alone do not mean idle HBM. High measured bandwidth supports a
+  bandwidth-limit hypothesis; compare against an appropriate measured roofline and verify with an unstamped A/B.
+  Low activity in the relevant compute pipes and HBM suggests checking dependency waits, instruction latency and
+  parallelism, but cannot establish the cause without phase and dependency evidence.
 - `dram_low` and the `rd<10%` column: the share of the step (or of one segment / kind) with DRAM read below the
   threshold, whatever ran. `hbm_idle_on_waits`: only the no-compute and path-wait times with DRAM read low, the time
   the HBM could be streaming the next weights; its largest intervals name the path work around them (prefetch /
   overlap candidates). `--hbm-low PCT` changes the threshold of both (default 10 %).
-- A wide `GPUs` range on one item: the GPUs do not do the same thing then (skew; compare `rank_counters` in the viewer).
+- A wide `GPUs` range shows different measured activity. Check clock alignment, workload differences and phase marks before calling it rank skew; compare `rank_counters` in the viewer.
 - Phases shorter than one sample (2 µs) read their neighbours too; trust phases of several samples.
 
 ## Proposing
