@@ -764,10 +764,10 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
         ids = set(j["ids"])
         cs = [c for c in node.get("ctas", []) if c[0] in ids]
         spans = {"wait": [(c[2], c[3]) for c in cs if c[3] is not None and c[3] > c[2]],
-                 "work": [(c[3] if c[3] is not None else c[2], c[4] if c[4] is not None else c[5]) for c in cs],
+                 "work": [(c[3], c[4] if c[4] is not None else c[5]) for c in cs],
                  "tail": [(c[4], c[5]) for c in cs if c[4] is not None and c[5] > c[4]]}
         cta_rows = []
-        for ph, ivs in spans.items():
+        for ph, ivs in (() if MI.is_cupti_only(node) else spans.items()):
             ivs = [(a, b) for a, b in ivs if b is not None and a is not None and b >= a]
             if not ivs:
                 continue
@@ -784,7 +784,8 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
                                         "warp_intervals": len(d["warp_intervals"][ph]), **over(d["warp_intervals"][ph])}
                                        for ph, a, b in d["spans"]]})
         jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "first_start": round(j["first_start"], 3),
-                     "first_waited": round(j["first_waited"], 3), "last_end": round(j["last_end"], 3),
+                     "first_waited": None if j["first_waited"] is None or MI.is_cupti_only(node)
+                     else round(j["first_waited"], 3), "last_end": round(j["last_end"], 3),
                      "path_ctas": sorted(ids & on_path), "cta_spans": cta_rows, "warp_ctas": len(warp_ctas),
                      "lanes": lanes})
     sname = lambda s: None if s is None else f"{s['kind']} {s['node']}"  # noqa: E731
@@ -828,8 +829,9 @@ def render_launch(d: Mapping) -> str:
             continue
         pc = f"; on the path: CTA {','.join(map(str, j['path_ctas']))}" if j["path_ctas"] else ""
         jn = j["job"] + (" (CTAs without warp records)" if j["job"] == "unrecorded" else "")
+        release = "-" if j["first_waited"] is None else f"{j['first_waited']:.2f}"
         L.append(f"  job {jn} [CTAs {_cut(j['ctas'], 60)}] ({j['n']}): first start {j['first_start']:.2f}, first released "
-                 f"{j['first_waited']:.2f}, last end {j['last_end']:.2f}{pc}")
+                 f"{release}, last end {j['last_end']:.2f}{pc}")
         L.append(table_header(ov, "  cta span", 28, f"{'µs':>15}"))
         for r in j["cta_spans"]:
             L.append(table_row(ov, f"  {r['phase']} ({r['ctas']} CTAs)", 28, r,

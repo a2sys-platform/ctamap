@@ -257,7 +257,7 @@ def _job_rows(groups: Mapping) -> list:
     for job, cs in groups.items():
         ws = [c[3] for c in cs if c[3] is not None]
         out.append({"job": job, "ctas": _ranges([c[0] for c in cs]), "n": len(cs),
-                    "first_start": min(c[2] for c in cs), "first_waited": min(ws) if ws else min(c[2] for c in cs),
+                    "first_start": min(c[2] for c in cs), "first_waited": min(ws, default=None),
                     "last_end": max(c[5] for c in cs), "ids": [c[0] for c in cs]})
     out.sort(key=lambda g: g["first_start"])
     return out

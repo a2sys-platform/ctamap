@@ -306,15 +306,18 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
             continue
         cs = [c for c in n["ctas"] if c[2] is not None and c[5] is not None]
         ends = sorted(c[5] for c in cs)
-        works = [c[5] - (c[3] if c[3] is not None else c[2]) for c in cs]
+        works = [c[5] - c[3] for c in cs if c[3] is not None] if not MI.is_cupti_only(n) else []
+        if not works:
+            w0 = w1 = None
         row = {"i": i, "name": n["name"], "kind": kind, "layer": layer_of(n["name"]), "op": op_of(n["name"]),
                "n": k_idx, "grid": n.get("grid"),
                # a CUPTI-only launch has no CTA records: its CTA count is the grid's (when known)
                "ctas": (MI.grid_ctas(n) or len(cs)) if MI.is_cupti_only(n) else len(cs),
                "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
                "start": _r(s0), "waited_first": _r(w0), "waited_last": _r(w1), "end": _r(e1), "us": _r(e1 - s0),
-               "released_us": _r(e1 - w0), "cta_work_med_us": _r(median(works)), "tail_us": _r(e1 - median(ends)),
-               "after_prev_us": None if my_prev_end is None else _r(w0 - my_prev_end), "prev": my_prev,
+               "released_us": _r(e1 - w0) if works else None, "cta_work_n": len(works),
+               "cta_work_med_us": _r(median(works)) if works else None, "tail_us": _r(e1 - median(ends)),
+               "after_prev_us": None if my_prev_end is None or w0 is None else _r(w0 - my_prev_end), "prev": my_prev,
                "on_path_us": _r(sum(p[k] for k in SEG_KINDS)) if p else 0.0,
                "path": ({k: _r(p[k]) for k in SEG_KINDS} | {"producer_working": _r(p["producer_working"])})
                if p else None,
@@ -409,7 +412,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
         us = [r["us"] for r in rs]
         d = {"key": k, "launches": len(rs), "ctas_med": median(r["ctas"] for r in rs), "us_sum": _r(sum(us)),
              "us_med": pct(us, 50), "us_p90": pct(us, 90), "us_max": _r(max(us)),
-             "released_med": pct([r["released_us"] for r in rs], 50),
+             "released_med": pct([r["released_us"] for r in rs if r["released_us"] is not None], 50),
              "on_path_us": _r(sum(r["on_path_us"] for r in rs)), "on_path_launches": sum(1 for r in rs if r["path"]),
              "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch", "skew"))
                                     for r in rs)),
@@ -494,8 +497,8 @@ def render_launches(d: Mapping) -> str:
         mark = "*" if r.get("perturbed") else ("c" if r["source"] == "cupti" else " ")
         L.append(f" {mark}{r['i']:>4} {_cut(r['name'], W):<{W}} {_cut(r['kind'], K):<{K}} "
                  f"{'-' if r['layer'] is None else r['layer']:>3} {r['n']:>3} {_cut(g, 12):<12} {r['ctas']:>6} "
-                 f"{r['start']:>9.1f} {r['waited_first']:>9.1f} {r['end']:>9.1f} {r['us']:>8.2f} "
-                 f"{r['released_us']:>8.2f} {r['cta_work_med_us']:>7.2f} {r['tail_us']:>7.2f} "
+                 f"{r['start']:>9.1f} {_f(r['waited_first'], '9.1f', 9)} {r['end']:>9.1f} {r['us']:>8.2f} "
+                 f"{_f(r['released_us'], '8.2f', 8)} {_f(r['cta_work_med_us'], '7.2f', 7)} {r['tail_us']:>7.2f} "
                  f"{_f(r['after_prev_us'], '8.2f', 8)} {r['on_path_us']:>8.2f} {wait:>7.2f}"
                  + (f" {_f(s.get('spread_us'), '8.2f', 8)} {'-' if s.get('last_rank') is None else s['last_rank']:>4}"
                     if sk else "")

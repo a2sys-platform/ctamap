@@ -407,3 +407,26 @@ def test_missing_cta_release_is_not_zero_wait_or_full_work():
         assert d["median"]["work"] == (29 if n == 1 else None)
         assert "Missing release" in Q.render_ctas(d)
         assert len(Q.ctas_query(m, Q.Filter(), launch="l1.late", late_by="wait")["late"]) == 2 - n
+
+
+@pytest.mark.parametrize("cupti", [False, True])
+def test_launch_without_release_keeps_duration_only(cupti):
+    from ctamap import overlay
+
+    m = small_map()
+    node = m["nodes"][0]
+    node.pop("warps", None)
+    if cupti:
+        node["source"] = "cupti"
+        node["ctas"] = [[-1, -1, 0., 0., None, 310.]]
+    else:
+        for c in node["ctas"]:
+            c[3] = None
+    d = Q.launches(m, Q.Filter())
+    row = d["rows"][0]
+    assert row["us"] == 310 and row["cta_work_n"] == 0
+    assert row["cta_work_med_us"] is row["released_us"] is row["waited_first"] is None
+    assert node["name"] in Q.render_launches(d)
+    job = overlay.launch_detail(m, node["name"])["jobs"][0]
+    assert job["first_waited"] is None
+    assert not any(r["phase"] == "work" for r in job["cta_spans"])

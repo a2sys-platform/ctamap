@@ -201,10 +201,11 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
         yy = row_top[r] + NAME_H
         pcs = list(dict.fromkeys(on_path.get(name, [])))
         ids = set(j["ids"])
-        if j["first_waited"] > j["first_start"]:
-            ax.add_patch(Rectangle((j["first_start"], yy), j["first_waited"] - j["first_start"], 1.0,
+        release = j["first_waited"] if j["first_waited"] is not None else j["first_start"]
+        if release > j["first_start"]:
+            ax.add_patch(Rectangle((j["first_start"], yy), release - j["first_start"], 1.0,
                                    color="#e3e3e3", lw=0, zorder=1))
-        ax.add_patch(Rectangle((j["first_waited"], yy), j["last_end"] - j["first_waited"], 1.0, color=col,
+        ax.add_patch(Rectangle((release, yy), j["last_end"] - release, 1.0, color=col,
                                alpha=0.3, lw=0, zorder=1))
         for c in pcs:
             if c in ids:

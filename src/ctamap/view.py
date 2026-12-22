@@ -160,7 +160,7 @@ def _merge_unrecorded(node: Mapping, jobs: list) -> list:
     rec = next(j for j in jobs if j["job"] != "unrecorded")
     ids = sorted(jobs[0]["ids"] + jobs[1]["ids"])
     return [{"job": rec["job"], "ctas": MI._ranges(ids), "n": len(ids),
-             "first_start": min(j["first_start"] for j in jobs), "first_waited": min(j["first_waited"] for j in jobs),
+             "first_start": min(j["first_start"] for j in jobs), "first_waited": min((j["first_waited"] for j in jobs if j["first_waited"] is not None), default=None),
              "last_end": max(j["last_end"] for j in jobs), "ids": ids,
              "note": f"roles from the {rec['n']} CTAs with warp records"}]
 
@@ -991,8 +991,8 @@ function draw(){
     if(!vis(j.s,j.e))continue;const xa=clipL(X(j.s)),xb=clipR(X(j.e));ctx.fillStyle=n.color;ctx.globalAlpha=A*.9;
     ctx.fillRect(xa,y,Math.max(xb-xa,.8),THICK+THIN+1);ctx.globalAlpha=A;
     hits.push({x:xa-1,y,w:Math.max(xb-xa,1)+2,h:THICK+THIN,z:1,node:i,tip:nodeTip(n)+"\njob "+j.job+": CTAs "+j.ctas+" ("+j.n+")"});}else if(vis(j.s,j.e)){
-    if(j.w>j.s){ctx.fillStyle=T.wait;ctx.fillRect(clipL(X(j.s)),y,Math.max(clipR(X(j.w))-clipL(X(j.s)),0),THICK);}
-    ctx.fillStyle=n.color;ctx.globalAlpha=A*.3;const xa=clipL(X(j.w));
+    if(j.w!=null&&j.w>j.s){ctx.fillStyle=T.wait;ctx.fillRect(clipL(X(j.s)),y,Math.max(clipR(X(j.w))-clipL(X(j.s)),0),THICK);}
+    ctx.fillStyle=n.color;ctx.globalAlpha=A*.3;const xa=clipL(X(j.w??j.s));
     ctx.fillRect(xa,y,Math.max(clipR(X(j.e))-xa,.5),THICK+THIN+1);ctx.globalAlpha=A;
     hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:THICK+THIN,z:1,node:i,tip:laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+
      "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+(j.note?" - "+j.note:"")+"\nfirst start "+axisTime(j.s)+", first released "+
@@ -1025,8 +1025,8 @@ function draw(){
     if(n.flag){ctx.strokeStyle=T.perturb;ctx.lineWidth=1.5;ctx.strokeRect(X(rp.s),y-.5,Math.max(X(rp.e)-X(rp.s),1),THICK+1);}
     hits.push({x:X(rp.s),y,w:Math.max(X(rp.e)-X(rp.s),2),h:THICK,z:2,node:i,tip:laneText(n)+"\n"+j.role+" · "+(rp.cta<0?n.name+": CUPTI interval "+
      axisTime(rp.s)+" .. "+axisTime(rp.e)+" µs ("+n.nt+"; no CTA records)\nclick: details":n.name+" CTA "+rp.cta+" (SM "+rp.sm+")\n"+
-     "start "+axisTime(rp.s)+", released "+axisTime(rp.w)+", main "+axisTime(rp.m)+", end "+axisTime(rp.e)+" µs\nwait "+f2((rp.w||rp.s)-rp.s)+
-     " µs, work "+f2(rp.e-(rp.w||rp.s))+" µs"+(rp.ce!=null?"\ncompute lane "+axisTime(rp.cs)+" .. "+axisTime(rp.ce)+" ("+
+     "start "+axisTime(rp.s)+", released "+axisTime(rp.w)+", main "+axisTime(rp.m)+", end "+axisTime(rp.e)+" µs\n"+(rp.w==null?"release not recorded":"wait "+f2(rp.w-rp.s)+
+     " µs, work "+f2(rp.e-rp.w)+" µs")+(rp.ce!=null?"\ncompute lane "+axisTime(rp.cs)+" .. "+axisTime(rp.ce)+" ("+
      rp.croles.join(", ")+")":"")+(cph?"\nphases: "+cph.map(([p,a,b])=>p+" "+f2(b-a)).join(", ")+" µs":"")+"\nclick: details")});}
   const hy=y0-1,hh=JOBH-JGAP+2,hx=X(j.s)-1,hw=Math.max(X(j.e)-X(j.s),2)+2;ctx.globalAlpha=1;
   if(hl&&hl.set.has(i)){ctx.strokeStyle=T.sel;ctx.lineWidth=2;ctx.strokeRect(hx,hy,hw,hh);}
@@ -1264,7 +1264,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   const rows=[];
   if(!cph.length&&!lph.length&&rp.cta>=0){
    if(rp.w!=null)rows.push(["wait (start → released)",rp.w-rp.s,T.res]);
-   rows.push(["work (released → end)",rp.e-(rp.w!=null?rp.w:rp.s),n.color]);
+   rows.push(rp.w==null?["CTA duration (release not recorded)",rp.e-rp.s,n.color]:["released → end",rp.e-rp.w,n.color]);
   }
   for(const [lane,spans] of [["compute",cph],["loader",lph]])for(const [p,a,b] of spans){
    const note=partialPM(rp,lane,p);
