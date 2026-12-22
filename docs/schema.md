@@ -181,7 +181,8 @@ accumulated loop phases), `samples` (warps), `ctas`, `launches`, `us_med`, `us_p
 the warp's start), optional `count_med`, optional `counters`); with `--vs`: `vs` (`map`, `launches`,
 `ctas_with_warps`) and per row `prev_us_med`, `prev_samples`, `delta_us_med`. With `--vs --counters`, `vs.counters`
 and each row's `prev_pm` retain baseline evidence. `vs.different_metrics` and `vs.unknown_metrics` identify shared
-labels whose underlying hardware metrics differ or cannot be compared.
+labels whose underlying hardware metrics differ or cannot be compared. `vs.counter_differences` records differing
+scope, execution pass, interval and clock alignment fields as `current` / `previous` pairs; null means unreported.
 
 ## `ctamap.diff/1` - `ctamap diff --json`
 

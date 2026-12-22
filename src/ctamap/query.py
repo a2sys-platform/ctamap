@@ -238,7 +238,8 @@ def _counter_cells(row: Mapping, labels: Sequence[str]) -> str:
 def _counter_notes(meta):
     interval = meta.get("interval_ns")
     rate = f" every {interval / 1000:g} µs" if interval else ""
-    return [f"  counters: device mean (% of peak) / % of time in full bins (after stamp margin, rounded down) / full-bin mean (% of peak) × distinct bins per row; device samples{rate}.",
+    scope = meta.get("scope") or "unknown"
+    return [f"  counters: {scope} mean (% of peak) / % of time in full bins (after stamp margin, rounded down) / full-bin mean (% of peak) × distinct bins per row; {scope} samples{rate}.",
             "  - = unmeasured; 0 = reported zero; <1 = positive below 1%.",
             *OV.sample_notes(meta)]
 
@@ -920,6 +921,19 @@ def compare_phases(cur: Mapping, prev: Mapping) -> dict:
         common = set(a.get("labels", ())) & set(b.get("labels", ()))
         vs["different_metrics"] = sorted(k for k in common if ma.get(k) and mb.get(k) and ma[k] != mb[k])
         vs["unknown_metrics"] = sorted(k for k in common if not ma.get(k) or not mb.get(k))
+        if a and b:
+            def conditions(meta):
+                alignment = meta.get("alignment")
+                fields = {k: meta.get(k) for k in ("scope", "pass", "interval_ns", "sample_margin_ns")}
+                if isinstance(alignment, Mapping):
+                    fields.update(alignment_method=alignment.get("method"), alignment_verified=alignment.get("verified"))
+                return fields
+
+            left, right = conditions(a), conditions(b)
+            vs["counter_differences"] = {
+                k: {"current": left.get(k), "previous": right.get(k)}
+                for k in sorted(left.keys() | right.keys()) if left.get(k) != right.get(k)
+            }
     return {**cur, "vs": vs, "rows": rows}
 
 
@@ -958,6 +972,10 @@ def render_phases(d: Mapping) -> str:
                 L.extend("vs " + line for line in _counter_notes(previous))
             if not previous or not labs:
                 L.append("  Missing counters: " + ("vs" if not previous else "current"))
+            for field, values in vs.get("counter_differences", {}).items():
+                current, prior = values["current"], values["previous"]
+                L.append(f"  PM {field}: {current if current is not None else 'unknown'} vs "
+                         f"{prior if prior is not None else 'unknown'}")
             for key, reason in (("different_metrics", "different metrics"), ("unknown_metrics", "unknown metric source")):
                 if vs.get(key):
                     L.append(f"  {reason} for same label: " + ", ".join(vs[key]))

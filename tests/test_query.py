@@ -358,3 +358,22 @@ def test_phase_comparison_distinguishes_missing_zero_and_subpercent():
     i = next(i for i, line in enumerate(lines) if "big_gemm" in line and "compute main" in line)
     assert "0/1" in lines[i] and "0/0/-" in lines[i]
     assert lines[i+1].split()[-5:] == ["1/1", "0/5/0×1", "-", "<1/5/<1×1", "?"]
+
+
+def test_pm_comparison_keeps_zero_margin_distinct_from_unknown():
+    m = small_map()
+    m["counters"] = {"labels": ["tensor_pct"], "metrics": ["tensor"], "samples": [[12, 14, 0]],
+                     "interval_ns": 2000, "meta": {"scope": "sm", "pass": "separate"}}
+    old = Q.phase_table(m, Q.Filter(), counters=True)
+    m["counters"].update(interval_ns=4000, meta={"scope": "device", "pass": "same",
+                         "alignment": {"verified": False, "stamp_clock": {"consistent": True, "error_bound_ns": 0}}})
+    current = Q.phase_table(m, Q.Filter(), counters=True)
+    comparison = Q.compare_phases(current, old)
+    diff = comparison["vs"]["counter_differences"]
+    assert diff["sample_margin_ns"] == {"current": 0, "previous": None}
+    assert diff["alignment_verified"] == {"current": False, "previous": None}
+    assert diff["interval_ns"] == {"current": 4000, "previous": 2000}
+    text = Q.render_phases(comparison)
+    assert "PM scope: device vs sm" in text and "PM pass: same vs separate" in text
+    assert "PM sample_margin_ns: 0 vs unknown" in text
+    assert not Q.compare_phases(current, current)["vs"]["counter_differences"]
