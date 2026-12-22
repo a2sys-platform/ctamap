@@ -2,6 +2,15 @@
 from ctamap import counters
 
 
+def test_invalid_pm_timestamps_retain_original_indices_and_values():
+    tl = counters.Timeline(["m"], ["read"], [0, 10, 20, 30, 40], [10, 20, 19, 40, 50],
+                           [[float("nan")], [1], [2], [3], [4]])
+    assert tl.clean() == 2 and tl.clean() == 0
+    assert tl.t0 == [10, 30, 40] and tl.meta["dropped_samples"] == 2
+    assert [(r["index"], r["start_ns"], r["end_ns"], r["values"]) for r in tl.meta["invalid_samples"]] == [
+        (0, 0, 10, [None]), (2, 20, 19, [2])]
+
+
 def test_missing_and_incompatible_metrics_remain_explained(monkeypatch):
     def accepts(metrics, device):
         assert device == 3
