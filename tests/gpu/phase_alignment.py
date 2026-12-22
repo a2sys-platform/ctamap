@@ -23,7 +23,7 @@ occupancy=kernel.attrs(threads)['occupancy']
 assert occupancy >= 1
 blocks *= occupancy
 session=Session([Slot('phase_alignment',grid=(blocks,),warps=8,
-    phases=('compute0','memory0','compute1','memory1'),roles=('worker',))])
+    phases=('sync0','compute0','sync1','memory0','sync2','compute1','sync3','memory1'),roles=('worker',))])
 x=torch.ones(32*1024*1024,device='cuda');y=torch.empty_like(x)
 bounds=torch.zeros((blocks,8),dtype=torch.int64,device='cuda')
 probe=ClockProbe(32)
@@ -63,7 +63,7 @@ try:
     for cta in stamps.ctas[0]:
       warp=next(w for w in cta.warps if w.warp==0)
       for phase in range(4):
-        errors.append(stamps.origin_ns+round(warp.t[4+phase])-raw_bounds[cta.cta][2*phase+1])
+        errors.append(stamps.origin_ns+round(warp.t[5+2*phase])-raw_bounds[cta.cta][2*phase+1])
     row['warp_boundary_max_error_ns']=max(abs(e) for e in errors)
     for phase in range(4):
       lo=max(b[2*phase] for b in raw_bounds)+fit['offset_ns']+2000

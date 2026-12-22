@@ -1,7 +1,7 @@
 // Deliberately distinct resource phases in one cooperatively launched kernel.
 #include <cooperative_groups.h>
 #include <ctamap/ctamap.cuh>
-CTAMAP_PHASES(compute0, memory0, compute1, memory1);
+CTAMAP_PHASES(sync0, compute0, sync1, memory0, sync2, compute1, sync3, memory1);
 CTAMAP_ROLES(worker);
 __device__ __forceinline__ unsigned long long timer() {
   unsigned long long t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); return t;
@@ -13,6 +13,7 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
   float a=threadIdx.x+1, b=a+1, c=a+2, d=a+3;
   for (int phase=0; phase<4; ++phase) {
     grid.sync();
+    CTAMAP_PHASE_AT(sync0, phase*2);
     if (threadIdx.x==0) bounds[blockIdx.x*8+phase*2]=timer();
     if (!(phase&1)) {
       #pragma unroll 1
