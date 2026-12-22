@@ -161,3 +161,21 @@ def test_level0_counter_window_keeps_raw_clock_and_provenance(tmp_path):
     attach_pm_window(tmp_path, doc, 2, base)
     assert doc['counters']['samples'] == [[1, 3, 72]]
     assert doc['counters']['meta']['alignment'] == tl.meta['alignment']
+
+
+def test_stamped_target_identity_requires_unique_enclosing_activity(tmp_path):
+    from ctamap.profile_build import attach_sampled_counters
+    probes = {'device': 0, 'pid': 7, 'kernel': 'probe', 'stamps': [100]}
+    rows = [{'pid': 7, 'name': 'probe', 'start': 1000, 'end': 1200},
+            {'pid': 7, 'name': 'target', 'start': 1900, 'end': 4100, 'correlation': 42},
+            {'pid': 8, 'name': 'target', 'start': 1900, 'end': 4100, 'correlation': 99}]
+    def doc():
+        return {'_origin_ns': 1000, 'span_us': 2, 'meta': {'target': 'target'}}
+    m = doc()
+    attach_sampled_counters(tmp_path, m, probes, {0: rows})
+    assert m['capture_axis']['correlations'] == [42]
+    rows.append(dict(rows[1], correlation=43))
+    m = doc()
+    attach_sampled_counters(tmp_path, m, probes, {0: rows})
+    assert 'correlations' not in m['capture_axis']
+    assert '2 matching' in m['capture_axis']['invocation_warning']

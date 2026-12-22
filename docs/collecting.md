@@ -122,7 +122,9 @@ Pitfalls, measured on H100:
   probes before and after the target kernel on its stream, and pass `extra={"clock_probes": probe.collect()}` to
   `Session.save_raw`. The builder matches process/device/probe records and intersects their enclosing activity
   intervals to bound the stamp offset. Inconsistent probes are rejected. The bound excludes CUPTI systematic
-  error and PM sampling latency; neither is silently treated as zero.
+  error and PM sampling latency; neither is silently treated as zero. For a single-kernel stamp dump, set
+  `meta.target` to its exact CUPTI kernel name. Automatic drill-down requires one matching enclosing invocation
+  on the same GPU and process; ambiguous or unidentified maps remain available through the manual selector.
 
 ### Same-execution phases and counters
 
