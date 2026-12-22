@@ -233,6 +233,11 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         ctr = dict(ctr)
         ctr["samples"] = sorted(ctr["samples"], key=lambda r: r[0])
         starts = [r[0] for r in ctr["samples"]]
+    from .commq import comm_query
+    comm = comm_query(whole, top=0)
+    comm_coverage = comm["path_coverage"]
+    splits = {row["name"]: {field: row[field] for field in ("send", "skew", "transit", "after", "handoff_in")}
+              for row in comm["rows"]}
     lanes, lane_of = launch_lanes(m, whole)
     nodes = []
     for i, n in enumerate(m["nodes"]):
@@ -277,6 +282,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
                       "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
+                      "comm_split": splits.get(n["name"]), "comm_excluded": comm_coverage["excluded"].get(n["name"]),
                       "comm": MI.is_comm(n), "opaque": MI.is_opaque(n), "hint": MI.kernel_of(n) in hinted,
                       "flag": n["name"] in flagged,
                       "flow": n.get("phase_flow"), "jobs": jobs, "preds": preds.get(i, []),
@@ -347,6 +353,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
         "window": whole is not m, "note": whole.get("note") or "",
+        "comm_coverage": comm_coverage,
         "warp_clock": MI.phase_clock_evidence(whole),
     }
 
@@ -573,6 +580,8 @@ function summary(){
   if(p.flagged&&p.flagged.length)chips+="<span class='chip warn' title='Kernels perturbed over "+esc(p.threshold_pct)+
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
+ const cov=D.comm_coverage;
+ if(cov&&cov.complete<cov.candidates)chips+="<span class='chip warn'>Communication: "+cov.complete+"/"+cov.candidates+" complete path splits · incomplete excluded from comm totals</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
@@ -1158,6 +1167,14 @@ function kernelTiming(n){
   a.toFixed(3)+" → "+b.toFixed(3)+" µs · "+signed(delta,3)+" µs ("+
   (pct==null?"zero baseline":signed(pct,2)+"%")+")</p>";
 }
+function commDetail(n){
+ const r=n.comm_split;
+ if(n.comm_excluded)return sec("Communication","whole path","<p class='warn'>Excluded from communication totals: "+esc(n.comm_excluded)+". Skew and transit are unknown.</p>");
+ if(!r)return n.comm?"<p class='muted'>No measured communication split on this path.</p>":"";
+ return sec("Communication","whole path · µs","<div class='grid'>"+
+  met("input handoff",fu(r.handoff_in))+met("send",fu(r.send))+met("rank skew",fu(r.skew))+
+  met("transit + poll",fu(r.transit))+met("after receive",fu(r.after))+"</div>");
+}
 function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  const segs=[];D.path.forEach((s,j)=>{if(s.n===i)segs.push(j);});
  const sp=Object.fromEntries(pathKinds.map(k=>[k,0]));let wp=0;const prods=new Map();
@@ -1172,7 +1189,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   (segs.length?"<span class='chip' style='color:"+RED+"'>on the critical path</span>":"<span class='chip'>not on the path</span>")+
   (n.opaque?"<span class='chip' title='no named phases: the map cannot see inside'>opaque</span>":"")+(n.comm?"<span class='chip'>communication</span>":"")+
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
- h+=kernelTiming(n);
+ h+=kernelTiming(n)+commDetail(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
   esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}

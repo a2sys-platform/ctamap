@@ -153,8 +153,7 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
         out["groups"] = groups[:top] if top else groups
         out["rows"] = []
     else:
-        out_rows.sort(key=lambda r: [x["node"] for x in path].index(r["name"]) if r["name"] in
-                      {x["node"] for x in path} else 0)
+        # rows preserves first appearance on the forward path.
         out["rows"] = out_rows[:top] if top else out_rows
         out["n_rows"] = len(out_rows)
     if out_rows:

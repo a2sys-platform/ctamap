@@ -238,6 +238,11 @@ def test_build_maps_comm_marks_split_the_path():
     assert q["totals"]["late_rank_counts_on_path"] == {"1": 1, "2": 1}
     r1 = next(r for r in q["rows"] if r["name"] == "ar1")
     assert r1["late"] == 1 and r1["transit"] == pytest.approx((L + 50) / 1000, abs=0.2) and r1["send"] > 0
+    from ctamap.view import view_model
+    vm = view_model(m0)
+    assert vm["comm_coverage"] == q["path_coverage"]
+    detail = next(n for n in vm["nodes"] if n["name"] == "ar1")
+    assert detail["comm_split"] == {k: r1[k] for k in ("send", "skew", "transit", "after", "handoff_in")}
     assert r1["floor_transit_poll_us"] == pytest.approx((L + 50) / 1000, abs=0.1)
     txt = commq.render(q)
     assert "skew" in txt and "transit+poll estimate" in txt
@@ -402,6 +407,11 @@ def test_audit_path_counts_only_complete_observed_splits():
     assert 'not a guaranteed speedup' in c['interpretation']
     assert 'not evidence of unstamped rank imbalance' in c['aggregation']['late_rank']
     assert 'not proven physical limits' in c['aggregation']['floor_fields']
+    from ctamap.view import view_model
+    vm = view_model(m)
+    assert vm["comm_coverage"] == coverage
+    excluded = [n for n in vm["nodes"] if n["comm_excluded"]]
+    assert len(excluded) == 21 and all(n["comm_split"] is None for n in excluded)
     assert result['perturbation'] is None
     assert 'perturbation: not measured' in render_text(result)
 
