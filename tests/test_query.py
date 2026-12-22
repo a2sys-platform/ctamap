@@ -284,3 +284,22 @@ def test_role_medians_are_not_path_samples_and_allow_dotted_names():
     result = Q.phase_table(m, Q.Filter(), launch=node["name"])
     assert [r["phase"] for r in result["rows"]] == ["copy.ready"]
     assert not Q.phase_table(m, Q.Filter(on_path=True, name="l0.gemm"))["rows"]
+
+
+def test_phase_comparison_retains_counts_when_instrumentation_changes():
+    m = small_map()
+    node = m["nodes"][0]
+    node["warp_iterations"] = {"0": {"0": 0, "1": 9}}
+    node["acc"] = {"0": [[0, "loop", 10, 0]]}
+    old = Q.phase_table(m, Q.Filter())
+    del node["warp_iterations"]
+    node["acc"]["0"][0][3] = 3
+    cur = Q.phase_table(m, Q.Filter())
+    comparison = Q.compare_phases(cur, old)
+    assert comparison["vs"]["device_iterations"] == old["device_iterations"]
+    row = next(r for r in comparison["rows"] if "count_med" in r)
+    assert row["prev_count_med"] == 0 and row["count_med"] == 3
+    assert row["prev_count_source"] == row["count_source"] == "acc_mod_32768"
+    text = Q.render_phases(comparison)
+    assert "device iterations: not recorded" in text and "vs device iterations → warps" in text
+    assert "modulo 32768" in text and "3.0 vs 0.0" in text

@@ -855,6 +855,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
              "at_med": pct(d["at"], 50) if d["at"] else None}
         if d.get("count"):
             r["count_med"] = pct(d["count"], 50)
+            r["count_source"] = "acc_mod_32768"
         if ov and d["ivs"]:
             r.update(ov.over(d["ivs"]))
         rows.append(r)
@@ -885,8 +886,15 @@ def compare_phases(cur: Mapping, prev: Mapping) -> dict:
             rows.append({**{x: p[x] for x in ("group", "role", "lane", "phase", "at_med")}, "samples": 0, "ctas": 0,
                          "launches": 0, "us_med": None, "us_p90": None, "us_max": None, "prev_us_med": p["us_med"],
                          "prev_samples": p["samples"], "delta_us_med": None})
-    return {**cur, "vs": {"map": prev["map"], "launches": prev["launches"], "ctas_with_warps": prev["ctas_with_warps"]},
-            "rows": rows}
+    for row in rows:
+        old = pk.get((row["group"], row["role"], row["phase"]))
+        if old and "count_med" in old:
+            row["prev_count_med"] = old["count_med"]
+            row["prev_count_source"] = old.get("count_source", "unknown")
+    vs = {key: prev[key] for key in ("map", "launches", "ctas_with_warps", "source", "device_iterations")
+          if key in prev}
+    return {**cur, "vs": vs, "rows": rows}
+
 
 
 def render_phases(d: Mapping) -> str:
@@ -898,13 +906,17 @@ def render_phases(d: Mapping) -> str:
          f"note: {d['note']}",
          "units: µs; a phase runs from the previous mark the warp passed to its own mark (waited = resident before "
          "release); med/p90/max over the warps of the group; at = median time of the mark after the warp's start; "
-         "(acc) = accumulated loop phase: summed µs per warp, count = iterations",
+         "(acc) = accumulated loop phase: summed µs per warp, count = iterations modulo 32768",
          f"records: retained warp timestamps for {d['ctas_with_warps']} of {d['ctas_all']} CTAs in {d['launches']} launches"
          + (f"; {d['source'].get('warp_summary')} launches from warp_summary medians only" if d["source"].get(
              "warp_summary") else "")]
-    for item in d.get("device_iterations", []):
-        hist = ", ".join(f"{k}×: {v}" for k, v in item["warps_by_count"].items())
-        L.append(f"device iterations → warps: {item['node']} ({item['population']}): {hist}")
+    for prefix, table in (("", d), ("vs ", vs or {})):
+        items = table.get("device_iterations", [])
+        if not items and (d.get("device_iterations") or (vs or {}).get("device_iterations")):
+            L.append(prefix + "device iterations: not recorded")
+        for item in items:
+            hist = ", ".join(f"{k}×: {v}" for k, v in item["warps_by_count"].items())
+            L.append(f"{prefix}device iterations → warps: {item['node']} ({item['population']}): {hist}")
     if vs:
         L.append(f"vs: {map_text(vs['map'])[5:]} ({vs['ctas_with_warps']} CTAs with warp rows "
                  f"in {vs['launches']} launches); delta = this map - vs")
@@ -925,6 +937,9 @@ def render_phases(d: Mapping) -> str:
                  f"{_f(r['us_med'], '8.2f', 8)} {_f(r['us_p90'], '8.2f', 8)} {_f(r['us_max'], '8.2f', 8)}"
                  + (f" {_f(r.get('prev_us_med'), '8.2f', 8)} {_f(r.get('delta_us_med'), '+8.2f', 8)}" if vs else "")
                  + (_counter_cells(r, clabs) if clabs else ""))
+        if "count_med" in r or "prev_count_med" in r:
+            L.append(f"    accumulated count median: {r.get('count_med', '-')}"
+                     + (f" vs {r.get('prev_count_med', '-')}" if vs else ""))
     if not rows:
         L.append("  (no warp records for the matching launches: Level 1 kernels record no phases)")
     return "\n".join(L)
