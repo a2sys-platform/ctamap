@@ -25,7 +25,10 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
     } else {
       CTAMAP_PHASE_AT(sync0, phase*2);
     }
-    if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2]=timer();
+    // Read before the lane-0 store predicate so address calculation and reconvergence are not
+    // included in the gap between the stamp and its independent reference.
+    const auto reference_start = timer();
+    if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2]=reference_start;
     if (!(phase&1)) {
       #pragma unroll 1
       for (int i=0; i<30000; ++i) {

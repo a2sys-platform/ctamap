@@ -20,7 +20,19 @@ out=Path(sys.argv[1]); out.mkdir(parents=True,exist_ok=True)
 torch.cuda.set_device(0)
 blocks=torch.cuda.get_device_properties(0).multi_processor_count
 threads=256
-kernel=Kernel.build(Path(__file__).with_suffix('.cu').read_text(), 'phase_alignment', True, warps=8)
+source=Path(__file__).with_suffix('.cu').read_text()
+legacy_first=os.environ.get('CTAMAP_TEST_FIRST_BASELINE') == '1'
+legacy_reference=os.environ.get('CTAMAP_TEST_LEGACY_REFERENCE') == '1'
+if legacy_reference:
+ source=source.replace('const auto reference_start = timer();', '')
+ source=source.replace(']=reference_start;', ']=timer();')
+if legacy_first:
+ source=source.replace('#include <ctamap/ctamap.cuh>', """#include <ctamap/ctamap.cuh>
+#undef CTAMAP_PHASE_FIRST
+#define CTAMAP_PHASE_FIRST(name) CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+""")
+(out/'phase_alignment.cu').write_text(source)
+kernel=Kernel.build(source, 'phase_alignment', True, warps=8)
 (out/'phase_alignment.cubin').write_bytes(kernel.cubin)
 disassembler=shutil.which('cuobjdump') or '/usr/local/cuda/bin/cuobjdump'
 with (out/'phase_alignment.sass').open('w') as sass:
@@ -40,7 +52,7 @@ torch.cuda.synchronize()
 sampler=PmSampler(0,interval_ns=2000,focus='fma')
 tracer=KernelTracer()
 report={'scope':'one kernel, four synchronized resource phases; independent globaltimer boundaries',
-        'blocks':blocks,'threads':threads,'metrics':sampler.metrics,'runs':[]}
+        'blocks':blocks,'threads':threads,'metrics':sampler.metrics,'legacy_first':legacy_first,'legacy_reference':legacy_reference,'runs':[]}
 try:
  for repetition in range(3):
     session.zero(); torch.cuda.synchronize(); tracer.collect()
