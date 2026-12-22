@@ -66,7 +66,7 @@ def test_summary_text_and_json_stable():
     assert list(s) == ["schema", "map", "path", "top_segments", "overlapped_waits", "by_kind", "no_compute", "opaque",
                        "opaque_below", "clock", "perturbation", "counters", "decision_rule", "communication", "overlay"]
     assert s["top_segments"][0] == {"segment": "work l0.gemm", "kind": "work", "us": 300.0, "pct_of_path": 30.0,
-                                    "fix": "the kernel's own work: faster code (or less work) in l0.gemm",
+                                    "fix": "no named phases in l0.gemm: internal work and stalls are unresolved",
                                     "source": "stamp", "opaque": True}
     assert "work l0.gemm (opaque, no named phases)" in summary.render_text(s)
     assert s["path"]["producer_working_us"] == 10.0 and s["no_compute"]["us"] == 210.0
@@ -80,3 +80,20 @@ def test_summary_text_and_json_stable():
 def test_not_a_map_is_refused():
     with pytest.raises(ValueError, match="not a map"):
         mapjson.upgrade({"map": {}, "edges": []})
+
+
+def test_small_opaque_segment_does_not_become_observed_below_hint_threshold():
+    m = small_map()
+    s = summary.summarize(m, top=100)
+    for row in s["top_segments"]:
+        if row["kind"] != "work":
+            continue
+        name = row["segment"].removeprefix("work ")
+        node = next(n for n in m["nodes"] if n["name"] == name)
+        if MI.is_opaque(node) or MI.is_cupti_only(node):
+            assert row["opaque"], row
+            assert "unresolved" in row["fix"], row
+    assert any(row["opaque"] and row["pct_of_path"] < 5 for row in s["top_segments"])
+    text = summary.render_text(s)
+    assert "faster code" not in text
+    assert "low occupancy" not in text

@@ -1,6 +1,6 @@
 """``ctamap summary``: a compact, stable report of one map for people and agents (schema ``ctamap.summary/1``,
 docs/schema.md). Everything an agent needs to pick the next change without opening the viewer: the walked path and
-its split, the segments that cost most, what kind of fix each one calls for, no-compute time, opaque kernels, the clock
+its split, the segments that cost most, what each measured segment does and does not establish, no-compute time, opaque kernels, the clock
 fit, and how much the stamps perturbed the step.
 
 The text form has one fact per line, ``key: value`` first, so it can be grepped; the order and keys are stable within
@@ -18,11 +18,12 @@ from .perturb import flagged_kinds
 
 SCHEMA = "ctamap.summary/1"
 FIX = {
-    "work": "the kernel's own work: faster code (or less work) in {node}",
-    "handoff": "producer finished, consumer not yet released: different synchronization between {prod} and {node} "
-               "(PDL / earlier trigger / flag instead of grid completion / fusion)",
-    "producer-working": "consumer resident, producer still working: speed up the producer {prod} (or overlap more)",
-    "slot": "waited for an SM slot: grid larger than one wave or low occupancy in {node}",
+    "work": "elapsed work segment attributed to {node}; unmarked internal stalls may be included",
+    "handoff": "recorded producer {prod} finished before consumer {node} was released; "
+               "this interval is not a demonstrated removable cost",
+    "producer-working": "consumer {node} resident while producer {prod} was still working; "
+                        "overlapped time, not additional path cost",
+    "slot": "inferred SM-slot admission delay at {node}; its cause is not established by timing alone",
     "launch": "time before the first kernel started (launch latency / host)",
     "skew": "inferred wait at {node} for a GPU that had not sent yet in this stamped run; "
             "verify without stamps before pursuing rank balancing (ctamap comm {node})",
@@ -30,8 +31,9 @@ FIX = {
 # a comm launch's handoff after the last peer sent (comm.split_path): what it is, not what to change
 TRANSIT = "transit + poll after the last peer sent at {node} (fitted latency is not a proven floor; ctamap comm {node})"
 # a work segment of a CUPTI-only launch is the kernel's whole interval: its waits are inside it
-FIX_CUPTI = ("CUPTI interval only (no stamps), so any wait inside {node} counts as work here: stamp it (Level 1) to "
-             "split them; as work: faster code (or less work) in {node}")
+# Keep the legacy `fix` JSON key for schema compatibility, but report evidence, not prescriptions.
+FIX_CUPTI = ("CUPTI interval only for {node}: internal work and waits are unresolved")
+FIX_OPAQUE = ("no named phases in {node}: internal work and stalls are unresolved")
 
 
 def segment_label(r: Mapping) -> str:
@@ -77,7 +79,6 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     krx = re.compile(kernel) if kernel else None
     byname = {n["name"]: n for n in nodes}
     op = info.opaque(m)
-    hinted = {h["kernel"] for h in op["hints"]}
     rows = []
     for name, us in sorted(segs.items(), key=lambda kv: -kv[1]):
         if keep and not keep(name):
@@ -85,13 +86,14 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         kind, prod, node = _seg_kind(name)
         nd = byname.get(node) or {}
         cupti = info.is_cupti_only(nd) if nd else False
-        fix = (FIX_CUPTI if (kind == "work" and cupti) else TRANSIT if (kind == "handoff" and prod and
+        opaque = bool(nd) and kind == "work" and (cupti or info.is_opaque(nd))
+        fix = (FIX_CUPTI if (kind == "work" and cupti) else FIX_OPAQUE if opaque else TRANSIT if (kind == "handoff" and prod and
                                                                          prod.endswith("@peers")) else FIX.get(kind, ""))
         rows.append({"segment": name, "kind": kind, "us": round(us, 3),
                      "pct_of_path": round(100.0 * us / span, 2) if span else None,
                      "fix": fix.format(node=node, prod=prod),
                      "source": "cupti" if cupti else "stamp",
-                     "opaque": bool(nd) and kind == "work" and (cupti or info.kernel_of(nd) in hinted)})
+                     "opaque": opaque})
     on_span = [r for r in rows if r["kind"] != "producer-working"][:top]
     overlapped = [r for r in rows if r["kind"] == "producer-working"][:max(3, top // 3)]
     by_kind = []
