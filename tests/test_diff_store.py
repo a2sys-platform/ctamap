@@ -42,3 +42,17 @@ def test_store_previous_and_proposals(tmp_path):
     with open(tmp_path / "proposals.jsonl", "a") as f:
         f.write("{torn\n")
     assert len(store.proposals(root)) == 1
+
+
+def test_diff_distinguishes_measurement_changes_from_timing():
+    a, b = small_map(), small_map()
+    for m, source in [(a, "lower_bound"), (b, "device_counter")]:
+        m["nodes"][0]["phase_flow"] = {
+            "counts": [dict(phase="tiles", source=source, warps_by_count={"4": 32})]}
+    b["nodes"][0]["phase_flow"]["declared_dependencies"] = [
+        dict(producer="copy", consumer="wait", observed=10)]
+    d = diff.compare(a, b)
+    assert d["span_us"]["delta"] == 0
+    assert d["measurement_changes"][0]["changed"] == ["dependencies", "counts"]
+    assert "changed measurement fields" in diff.render_text(d)
+    assert not diff.compare(a, b, kernel="^no_match$")["measurement_changes"]

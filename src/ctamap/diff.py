@@ -15,6 +15,7 @@ shows as one segment gone and one new.
 """
 from __future__ import annotations
 
+import re
 from typing import Mapping, Optional
 
 from .info import opaque, render_opaque_text
@@ -68,6 +69,34 @@ def check_proposals(props: list, prev: Mapping, cur: Mapping) -> list[dict]:
     return out
 
 
+def _changes(prev, cur, kernel):
+    """Report changes in what was measured separately from changes in path time."""
+    def evidence(node):
+        flow = node.get("phase_flow") or {}
+        counts = sorted(flow.get("counts", []), key=lambda r: (r["phase"], r["source"]))
+        return dict(source=node.get("source"), grid=node.get("grid"), roles=node.get("roles"),
+                    phases=node.get("phases"), jobs=node.get("jobs"), clock=node.get("phase_clock"),
+                    population=flow.get("population"), warps=flow.get("warps"),
+                    dependencies=sorted((d["producer"], d["consumer"])
+                                        for d in flow.get("declared_dependencies", [])),
+                    counts=counts)
+    def key(n):
+        return n.get("rank"), n.get("device"), n["name"]
+    old = {key(n): n for n in prev.get("nodes", [])}
+    for node in cur.get("nodes", []):
+        name = node["name"]
+        prior = old.get(key(node))
+        if not prior:
+            continue
+        if kernel and not any(re.search(kernel, k) for k in (name, node.get("kind", ""), prior.get("kind", ""))):
+            continue
+        a, b = evidence(prior), evidence(node)
+        changed = [k for k in a if a[k] != b[k]]
+        if changed:
+            yield {"node": name, "changed": changed, **{k: node[k] for k in ("rank", "device") if k in node},
+                   **{k: {"prev": a[k], "cur": b[k]} for k in changed}}
+
+
 def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = None) -> dict:
     a, b = segments(prev), segments(cur)
     rows = []
@@ -89,8 +118,6 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
         x, y = prev.get("by_kind_us", {}).get(k, {}), cur.get("by_kind_us", {}).get(k, {})
         bk[k] = {c: round(y.get(c, 0.0) - x.get(c, 0.0), 3) for c in set(x) | set(y)}
     if kernel:
-        import re
-
         bk = {k: v for k, v in bk.items() if re.search(kernel, k)}
     return {
         "span_us": {"prev": prev.get("span_us"), "cur": cur.get("span_us"),
@@ -99,6 +126,7 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
         "by_kind_delta_us": dict(sorted(bk.items(), key=lambda kv: -sum(abs(v) for v in kv[1].values()))),
         "segments": rows[:top] if top else rows,
         "n_segments": len(rows),
+        "measurement_changes": list(_changes(prev, cur, kernel)),
         "meta": {"prev": prev.get("meta", {}), "cur": cur.get("meta", {})},
         "opaque": opaque(cur),
         "perturbation": {"prev": (prev.get("perturbation") or {}).get("step"),
@@ -143,6 +171,8 @@ def render_text(d: Mapping) -> str:
     for r in d["segments"]:
         f = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
         lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}")
+    for row in d.get("measurement_changes", []):
+        lines.append(f"{row['node']}: changed measurement fields: " + ", ".join(row["changed"]))
     if d.get("groups"):
         g = d["groups"]
         f = lambda v: "-" if v is None else f"{v:.1f}"  # noqa: E731
