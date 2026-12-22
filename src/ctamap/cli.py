@@ -517,7 +517,7 @@ def main(argv=None) -> int:
     p.add_argument("--window-ms", type=float, default=300.0)
     p.add_argument("--arm-when", default="", help="FILE: arm when it appears (instead of --delay-s)")
     p.add_argument("--window-activity", action="store_true",
-                   help="native manual capture: enable kernel activity at arm; wait for armed-PID before launch")
+                   help="native manual capture: wait for armed-PID before launch, synchronize all profiled GPUs before disarm, then wait for done-PID")
     p.add_argument("--manual", action="store_true", help="write <run>/arm, wait for armed-PID for each collector before launching, then write <run>/disarm")
     p.add_argument("--wait", action="store_true", help="wait for the command to exit (default: stop it after the "
                                                        "window was collected)")

@@ -183,7 +183,9 @@ void watch() {
   write("armed-" + std::to_string(getpid()), "{\"begin_ns\":" + std::to_string(t) + "}");
   while (!exists("disarm")) std::this_thread::sleep_for(10ms);
   check(cuptiGetTimestamp(&t), "end timestamp"); state->end = t;
-  std::this_thread::sleep_for(200ms);
+  // The manual window handshake requires the caller to finish GPU work
+  // before disarm. Keep the drain grace period for unsynchronized captures.
+  if (!state->window_activity) std::this_thread::sleep_for(200ms);
   check(cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED), "final activity flush");
   if (state->window_activity)
     check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "disarm kernel activity");
