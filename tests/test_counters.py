@@ -6,6 +6,29 @@ import pytest
 from ctamap import counters
 
 
+@pytest.mark.parametrize("reject", [False, True])
+def test_host_selection_opens_only_final_set_unless_device_rejects(monkeypatch, reject):
+    from types import SimpleNamespace
+
+    opened = []
+    def open_session(device, names, interval, size, capacity):
+        opened.append(names)
+        return -1 if reject and b"fast" in names else 0
+
+    native = SimpleNamespace(pms_probe_config=lambda device, names: 0, pms_open=open_session,
+                             pms_close=lambda handle: None)
+    monkeypatch.setattr(counters._Lib, "_inst", SimpleNamespace(L=native, err=lambda: "incompatible config"))
+    monkeypatch.setattr(counters, "STRIPS", [("a", ["fast", "safe"]), ("b", ["read"]), ("c", ["write"])])
+    sampler = counters.PmSampler()
+    if reject:
+        assert sampler.selection["config_retry"] == "incompatible config"
+        assert opened[-1] == b"safe,read,write"
+    else:
+        assert opened == [b"fast,read,write"]
+    assert [label for label, _ in sampler.metrics] == ["a", "b", "c"]
+    sampler.close()
+
+
 def test_missing_and_incompatible_metrics_remain_explained(monkeypatch):
     def accepts(metrics, device):
         assert device == 3
