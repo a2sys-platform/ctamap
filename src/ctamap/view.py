@@ -815,7 +815,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
     if(!spans.length)bar(a,b,yy,h,n.color,type,desc+" · "+type);
     for(const [phase,start,end] of spans){
      const col=phCol(phase);
-     const note=rep.no_full_sample?.[type]?.includes(phase)?" · no full PM sample":"";
+     const note=typeof partialPM==="function"?partialPM(rep,type,phase):"";
      bar(start,end,yy,h,col,phase,desc+" · "+type+" · "+phase+note,dark(col)?"#fff":"#111",rep.cta);
     }
    }
