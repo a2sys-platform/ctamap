@@ -238,6 +238,22 @@ def test_build_maps_comm_marks_split_the_path():
     assert q["totals"]["late_rank_counts_on_path"] == {"1": 1, "2": 1}
     r1 = next(r for r in q["rows"] if r["name"] == "ar1")
     assert r1["late"] == 1 and r1["transit"] == pytest.approx((L + 50) / 1000, abs=0.2) and r1["send"] > 0
+    from ctamap.view import view_model
+    vm = view_model(m0)
+    assert vm["comm_coverage"] == q["path_coverage"]
+    from ctamap import query
+    path = query.path_query(m0, query.Filter(), top=0)
+    for row in path["rows"]:
+        displayed = vm["path"][row["i"]]
+        assert displayed.get("phase_label") == row.get("phase_label")
+        assert displayed.get("producer_rank") == row.get("producer_rank")
+    text = query.render_path(path)
+    assert "transit + poll (last sender: rank 1)" in text and "after receive" in text
+    assert f"+ skew {path['totals']['skew']}" in text
+    grouped = query.render_path(query.path_query(m0, query.Filter(), by="kind"))
+    assert any("skew" in line and "segs" in line for line in grouped.splitlines())
+    detail = next(n for n in vm["nodes"] if n["name"] == "ar1")
+    assert detail["comm_split"] == {k: r1[k] for k in ("send", "skew", "transit", "after", "handoff_in")}
     assert r1["floor_transit_poll_us"] == pytest.approx((L + 50) / 1000, abs=0.1)
     txt = commq.render(q)
     assert "skew" in txt and "transit+poll estimate" in txt
@@ -357,6 +373,9 @@ def test_audit_prefill_empty_comm_envelope_is_unknown_not_zero():
                  'clock': {'latency_ns': None, 'pairs': None, 'events': None}, 'split_segments': 0}
     m['path'] = [s for s in m['path'] if s['kind'] != 'skew' and not s.get('transit')]
     assert commq.comm_query(m)['has_comm_marks'] is False
+    from ctamap import query
+    d = query.path_query(m, query.Filter(), by="pair", seg=["skew"])
+    assert "unknown" in d["note"] and not d["groups"]
     evidence = summary.summarize(m)['communication']
     assert 'unknown' in evidence['interpretation']
     assert 'boundary_cost_us' not in evidence
@@ -387,6 +406,27 @@ def test_audit_path_counts_only_complete_observed_splits():
     c = result['communication']
     from collections import Counter
     coverage = c['path_coverage']
+    from ctamap import query, view
+    vm = view.view_model(m)
+    # This archive retained the path, but has no launch intervals or CTA records.
+    missing = next(n for n in vm["nodes"] if not n["n"] and n["comm_split"])
+    assert missing["s"] is missing["e"] is None
+    assert "no CTA records" in missing["nt"] and missing["source"] != "cupti"
+    rows = query.path_rows(m, query.Filter())
+    for row in rows:
+        seg = vm['path'][row['i']]
+        reason = coverage['excluded'].get(row['node'])
+        assert seg.get('comm_excluded') == row.get('comm_excluded') == reason
+        if reason:
+            assert 'unknown: ' + reason in seg['phase_label'] == row['phase_label']
+    grouped = query.path_query(m, query.Filter(), by="node", top=0)
+    assert grouped["map_comm_coverage"] == coverage
+    assert grouped["totals"]["inverted_segments"] == vm["inverted_segments"] == 16
+    assert grouped["totals"]["inverted_us"] == pytest.approx(-0.827)
+    assert sum(g["inverted_segments"] for g in grouped["groups"]) == 16
+    assert query.path_query(m, query.Filter(), seg=["handoff"])["totals"]["inverted_segments"] == 0
+    assert sum(g["comm_excluded_launches"] for g in grouped["groups"]) == 21
+    assert "62/83" in query.render_path(grouped) and "incomplete=1" in query.render_path(grouped)
     assert coverage['candidates'] == 83
     assert Counter(coverage['excluded'].values()) == {'inverted': 16, 'unsplit': 5}
     assert c['path_us']['launches_on_path'] == 62
@@ -402,5 +442,40 @@ def test_audit_path_counts_only_complete_observed_splits():
     assert 'not a guaranteed speedup' in c['interpretation']
     assert 'not evidence of unstamped rank imbalance' in c['aggregation']['late_rank']
     assert 'not proven physical limits' in c['aggregation']['floor_fields']
+    from ctamap.view import view_model
+    vm = view_model(m)
+    assert vm["comm_coverage"] == coverage
+    excluded = [n for n in vm["nodes"] if n["comm_excluded"]]
+    assert len(excluded) == 21 and all(n["comm_split"] is None for n in excluded)
     assert result['perturbation'] is None
     assert 'perturbation: not measured' in render_text(result)
+
+
+@pytest.mark.parametrize("fault", ["gap", "duplicate", "other_cta", "nonfinite"])
+def test_partial_wait_is_not_measured_zero_or_an_outgoing_handoff(fault):
+    from ctamap import commq, summary
+
+    def seg(name, kind, a, b, **kw):
+        return dict(node=name, cta=0, kind=kind, start=a, end=b, **kw)
+
+    path = [seg("a", "work", 0, 1, part="send"),
+            seg("a", "work", 1, 2, part="after_receive"),  # zero wait is valid
+            seg("b", "handoff", 2, 3, producer=["a", 0]),
+            seg("b", "work", 3, 4, part="send"),
+            seg("b", "handoff", 4, 5, transit=True),
+            seg("b", "work", 5, 6, part="after_receive")]
+    if fault == "gap":
+        del path[4]
+    elif fault == "duplicate":
+        path.insert(4, path[3].copy())
+    elif fault == "other_cta":
+        path[4]["cta"] = 1
+    else:
+        path[4]["end"] = float("nan")
+    m = dict(nodes=[{"name": "a"}, {"name": "b"}], path=path, span_us=6)
+    q = commq.comm_query(m)
+    assert q["path_coverage"]["complete"] == 1
+    assert list(q["path_coverage"]["excluded"]) == ["b"]
+    assert q["totals"]["transit"] == 0
+    groups = summary._boundaries(m, q["rows"], [], q["path_coverage"]["excluded"])
+    assert groups[0]["handoff_out"] == 0 and groups[0]["boundary"] == 2

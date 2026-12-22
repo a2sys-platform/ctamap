@@ -5,7 +5,7 @@ and kernel); rows by CTA role set, with GPU and stream as secondary labels; per 
 *job* (CTAs whose warps have the same roles: Figure 13's rows); the job's light band spans its CTAs, the thick lane is
 the compute warps and the thin lane the loader warps of the CTA on the critical path, colored by phase where warp records
 exist; the critical path in red with µs per segment; waits hatched (gray: producer still working, orange: handoff,
-purple: SM slot, dark: launch); amber bands where no compute CTA on the GPU works; counter strips right under the lanes
+purple: SM slot, dark: launch); amber bands where no recorded compute span; counter strips right under the lanes
 (DRAM read first, y scale 0-100 %); every GPU's strips (collapsible); warp rows of the CTAs on the path; per-rank table;
 perturbation flags. Labels never overlap: path µs first, then launch names in the room left, truncated or dropped (hover
 shows all). Launches narrower than a few pixels are drawn as one kind-colored block (the whole step stays readable).
@@ -28,6 +28,8 @@ from bisect import bisect_right
 from typing import Mapping, Optional
 
 from . import info as MI
+from .flow import evidence_lines
+from .mapjson import inverted_segments
 from .overlay import phase_spans
 from .perturb import flagged_kinds
 
@@ -140,19 +142,6 @@ def _r(v, d=3):
     return None if v is None else round(float(v), d)
 
 
-def _merge_unrecorded(node: Mapping, jobs: list) -> list:
-    """Without a builder ``jobs`` field the CTAs without warp records form an "unrecorded" job. When the recorded CTAs
-    all carry one role set, the rest are taken to do the same job: one row, as Figure 13 draws it."""
-    if node.get("jobs") or len(jobs) != 2 or "unrecorded" not in {j["job"] for j in jobs}:
-        return jobs
-    rec = next(j for j in jobs if j["job"] != "unrecorded")
-    ids = sorted(jobs[0]["ids"] + jobs[1]["ids"])
-    return [{"job": rec["job"], "ctas": MI._ranges(ids), "n": len(ids),
-             "first_start": min(j["first_start"] for j in jobs), "first_waited": min(j["first_waited"] for j in jobs),
-             "last_end": max(j["last_end"] for j in jobs), "ids": ids,
-             "note": f"roles from the {rec['n']} CTAs with warp records"}]
-
-
 def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     """Counter strips with DRAM read first (Figure 5: the HBM strip right under the kernels)."""
     if not c or not c.get("labels"):
@@ -200,7 +189,9 @@ def role_label(node, job):
     if node.get("job_source") == "declared":
         return role
     kind = node.get("kind") or node["name"]
-    if role in ("all", "unrecorded") or any(r in {"compute", "loader"} for r in role.split("+")):
+    if role == "unrecorded":
+        return f"{kind} · role unknown"
+    if role == "all" or set(role.split("+")) <= {"compute", "loader"}:
         return kind
     return role.replace("+", " + ")
 
@@ -208,7 +199,9 @@ def role_label(node, job):
 def cta_label(node, job):
     if MI.is_cupti_only(node):
         return "CUPTI only"
-    return f"CTAs {job['ctas']} · n={job['n']}" + (" *" if job.get("note") else "")
+    if len(job["ctas"]) > 20:
+        return f"n={job['n']} · CTAs {job['ctas']}"
+    return f"CTAs {job['ctas']} · n={job['n']}"
 
 
 def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: int = 3,
@@ -233,6 +226,11 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         ctr = dict(ctr)
         ctr["samples"] = sorted(ctr["samples"], key=lambda r: r[0])
         starts = [r[0] for r in ctr["samples"]]
+    from .commq import comm_query
+    comm = comm_query(whole, top=0)
+    comm_coverage = comm["path_coverage"]
+    splits = {row["name"]: {field: row[field] for field in ("send", "skew", "transit", "after", "handoff_in")}
+              for row in comm["rows"]}
     lanes, lane_of = launch_lanes(m, whole)
     nodes = []
     for i, n in enumerate(m["nodes"]):
@@ -241,12 +239,11 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         jobs = []
         if cs:
             pcs = on_path.get(n["name"], [])
-            jobs_all = _merge_unrecorded(n, MI.cta_jobs(n))
+            jobs_all = MI.cta_jobs(n)
             jobs_all.sort(key=lambda j: min(j["ids"]))
             for jn, j in enumerate(jobs_all):
                 ids = set(j["ids"])
-                if max_jobs and jn >= max_jobs:  # jobs past the drawn ones: their path CTAs go to the last drawn row
-                    jobs[-1]["path_ctas"] += [c for c in dict.fromkeys(pcs) if c in ids]
+                if max_jobs and jn >= max_jobs and ids.isdisjoint(pcs):
                     continue
                 rep = [c for c in dict.fromkeys(pcs) if c in ids][:max_rep]
                 if not rep:
@@ -266,19 +263,20 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                                  "croles": cw.get("roles", []), "ph": ph})
                 jobs.append({"job": j["job"], "role": role_label(n, j), "ctaLabel": cta_label(n, j),
                              "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
-                             "note": j.get("note", ""),
                              "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps,
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
-        ns = _r(min((r[2] for r in cs), default=0.0))
-        ne = _r(max((r[5] for r in cs), default=0.0))
+        ns = _r(min((r[2] for r in cs), default=None))
+        ne = _r(max((r[5] for r in cs), default=None))
         coverage = []
         nodes.append({"name": n["name"], "worker": n.get("worker") or n["name"],
                       "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
-                      "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
+                      "source": "cupti" if MI.is_cupti_only(n) else n.get("source") or ("stamp" if cs else "unknown"),
+                      "comm_split": splits.get(n["name"]), "comm_excluded": comm_coverage["excluded"].get(n["name"]),
                       "comm": MI.is_comm(n), "opaque": MI.is_opaque(n), "hint": MI.kernel_of(n) in hinted,
                       "flag": n["name"] in flagged,
+                      "flow_lines": list(evidence_lines(n.get("phase_flow") or {})),
                       "flow": n.get("phase_flow"), "jobs": jobs, "preds": preds.get(i, []),
                       "s": ns, "e": ne, "cta": cta_stats(cs),
                       "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage) if cs else None,
@@ -286,7 +284,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
     path = []
     for s in m.get("path", []):
         pr = s.get("producer")
-        path.append({"k": s["kind"], "n": idx.get(s["node"], -1), "c": s["cta"], "s": _r(s["start"]),
+        path.append({"k": s["kind"], **MI.path_detail(s, comm_coverage["excluded"]), "n": idx.get(s["node"], -1), "c": s["cta"], "s": _r(s["start"]),
                      "e": _r(s["end"]), "wp": _r(s.get("wait_producer") or 0.0),
                      "p": idx.get(pr[0], -1) if pr else -1, "pc": pr[1] if pr else None})
     warps = []
@@ -299,6 +297,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         if rows:
             seen.add((s["node"], s["cta"]))
             warps.append({"seg": k, "node": idx[s["node"]], "cta": s["cta"], "phases": n.get("phases", []),
+                          "iterations": n.get("warp_iterations", {}).get(str(s["cta"]), {}),
                           "rows": rows})
     opq = {"all": 0.0, "cupti": 0.0}
     for s in path:
@@ -338,7 +337,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "span": float(m.get("span_us") or 0.0), "whole_span": float(whole.get("span_us") or 0.0),
         "shift": float(ax.get("shift_us") or 0.0), "axis_ref": ax.get("ref"), "totals": whole.get("totals_us", {}),
         "by_kind": whole.get("by_kind_us", {}), "nodes": nodes, "lanes": lanes, "path": path, "warps": warps,
-        "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
+        "gaps": gaps["gaps"], "nc_scope": MI.compute_scope(m), "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
         "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
         "rank": me, "device": identity["device"],
@@ -346,6 +345,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
         "window": whole is not m, "note": whole.get("note") or "",
+        "comm_coverage": comm_coverage, "inverted_segments": inverted_segments(m),
         "warp_clock": MI.phase_clock_evidence(whole),
     }
 
@@ -561,7 +561,7 @@ function summary(){
   k+" <b>"+f1(t[k])+"</b> <span>("+pc(+t[k],tot)+")</span>").join(" &nbsp;")+"</div></div>";
  if(t.wait_producer)h+="<div class='kpi' title='CTAs on the path waited this long, resident, while their producer still worked (overlapped, not added to the path)'><span class='k'>producer working</span><span class='v'>"+
   f1(t.wait_producer)+"<small>µs overlapped</small></span></div>";
- h+="<div class='kpi' title='no compute CTA on the GPU works (amber); communication kernels do not count'><span class='k'>no compute</span><span class='v'>"+f1(D.nc_us)+"<small>µs · "+f1(D.nc_pct)+
+ h+="<div class='kpi' title='Non-loader warp spans: "+D.nc_scope.warp_nodes+" nodes; CTA fallback: "+D.nc_scope.cta_nodes+". "+esc(D.nc_scope.note)+" '><span class='k'>no compute</span><span class='v'>"+f1(D.nc_us)+"<small>µs · "+f1(D.nc_pct)+
   "%</small></span></div>";
  h+="<div class='kpi' title='path work in kernels without named phases (dashed outline); CUPTI-only: the whole kernel interval, waits included'><span class='k'>opaque on path</span><span class='v'>"+pc(D.opaque_us,D.whole_span)+
   "<small>"+(D.opaque_cupti_us?"CUPTI only "+pc(D.opaque_cupti_us,D.whole_span):"")+"</small></span></div>";
@@ -572,6 +572,9 @@ function summary(){
   if(p.flagged&&p.flagged.length)chips+="<span class='chip warn' title='Kernels perturbed over "+esc(p.threshold_pct)+
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
+ if(D.inverted_segments)chips+="<span class='chip warn'>"+D.inverted_segments+" reversed path segments · signed totals</span>";
+ const cov=D.comm_coverage;
+ if(cov&&cov.complete<cov.candidates)chips+="<span class='chip warn'>Communication: "+cov.complete+"/"+cov.candidates+" complete path splits · incomplete excluded from comm totals</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
@@ -782,7 +785,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
  ctx.fillStyle=T.strip;ctx.fillRect(0,header+29,W,25);
  fold("worker",worker,20,header+29,25,worker+" · "+detail);
  const context=lane.device==null&&lane.stream==null?"":" · "+laneText(n);
- bar(n.s,n.e,header+34,14,n.color,worker+" · "+n.nt+context+(n.jobs.some(j=>j.note)?" · * sampled roles":""),detail,fg);
+ bar(n.s,n.e,header+34,14,n.color,worker+" · "+n.nt+context,detail,fg);
  if(COLL.worker)return;
  for(const [a,b] of gaps){
   ctx.globalAlpha=T.amberA;bar(a,b,top,bottom-top,T.amber,null,null);ctx.globalAlpha=1;
@@ -795,7 +798,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
   text(j.role,32,y+25,LEFT-95,T.fg,ctx.measureText(j.role).width>LEFT-95?10:11,true);
   text(j.ctaLabel,32,y+43,LEFT-95,T.muted,10);
   hits.push({x:0,y,w:LEFT,h:59,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
-    (j.note?"\n"+j.note:"")+"\n"+laneText(n)});
+    "\n"+laneText(n)});
   if(j.path_ctas.length)text("path",LEFT-55,y+15,53,RED,10,true);
   for(const c of j.path_ctas)row.set(c,y+4);
   const rep=j.reps.find(r=>r.cs!=null||r.ls!=null)||j.reps[0];
@@ -830,7 +833,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
   prev={x:end,y:y+7};
   if(s.wp>0)bar(s.s-s.wp,s.s,y,15,P.producer,"waiting","Producer still working");
   const work=s.k==="work",color=work?RED:P[s.k]||T.res;
-  const detail=work?"work":WNAME[s.k]||s.k;
+  const detail=s.phase_label||(work?"work":WNAME[s.k]||s.k);
   const label=f2(s.e-s.s)+(hi(s.e)-lo(s.s)>135?" · "+(work?"work":s.k):"");
   bar(s.s,s.e,y,15,color,label,"CTA "+s.c+" · "+detail,work?"#fff":T.fg,k);
   if(!work&&hi(s.e)>lo(s.s)){
@@ -860,13 +863,14 @@ function draw(){
  if(ranks.length){L.gpus=y;y+=GH;L.gy0=y+3;y=L.gy0+(showGpus?ranks.length*(GL.length*17+8):ranks.length*11+4);}
  // warp rows: one block per CTA on the path (heading "<launch> CTA c" above it, "w<i> <role>" left of each row),
  // blocks packed into bands by time like the launches: blocks that do not overlap (labels included) share a band
+ const warpLabel=(w,r)=>"w"+r[0]+" "+r[1]+(w.iterations[r[0]]==null?"":" · "+w.iterations[r[0]]+"×");
  const WG=[],bandEnd=[],bandRows=[];
  const warpRows=one?D.warps.filter(w=>w.node===focusId):D.warps;
  if(warpRows.length){L.warps=y;y+=GH;}
  if(showWarps&&warpRows.length){ctx.font=fnt(8);warpRows.forEach((w,g)=>{let a=Infinity,b=-Infinity;
   for(const r of w.rows)for(const t of r.slice(2))if(t!=null){a=Math.min(a,t);b=Math.max(b,t);}
   if(!(b>a)||!vis(a,b))return;const xa=X(a),xb=X(b),n=D.nodes[w.node];
-  const lw=Math.max(...w.rows.map(r=>ctx.measureText("w"+r[0]+" "+r[1]).width))+6;
+  const lw=Math.max(...w.rows.map(r=>ctx.measureText(warpLabel(w,r)).width))+6;
   ctx.font=fnt(9,1);const hw=ctx.measureText(n.name+" CTA "+w.cta).width+8;ctx.font=fnt(8);
   const s0=xa-lw,e0=Math.max(xb,xa+hw)+4;let k=bandEnd.findIndex(e=>e<=s0);
   if(k<0){k=bandEnd.length;bandEnd.push(-Infinity);bandRows.push(0);}
@@ -892,14 +896,14 @@ function draw(){
     ctx.globalAlpha=dim?.25:1;ctx.fillStyle=C[s.k]||"#999";ctx.fillRect(a,ry,w,10);
     ctx.fillStyle=s.k==="work"?n.color:(P[s.k]||"#999");ctx.fillRect(a,ky,w,14);ctx.globalAlpha=1;
     if(s.k==="work"){const L0=runs[runs.length-1];if(L0&&L0.kind===n.kind&&a-L0.b<2)L0.b=b;else runs.push({kind:n.kind,a,b,col:n.color});}
-    const tip="path segment "+k+": "+s.k+" "+n.name+" "+f2(s.e-s.s)+" µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+
-     (s.k==="work"?"\nkind "+n.kind:"")+(s.p>=0&&D.nodes[s.p]?"\nproducer "+D.nodes[s.p].name:"")+"\nclick: producer chain + launch details";
+    const tip="path segment "+k+": "+(s.phase_label||s.k)+" "+n.name+" "+f2(s.e-s.s)+" µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+
+     (s.k==="work"?"\nkind "+n.kind:"")+(s.p>=0&&s.p!==s.n&&D.nodes[s.p]?"\nproducer "+D.nodes[s.p].name:"")+"\nclick: producer chain + launch details";
     hits.push({x:a,y:ry,w:Math.max(w,1),h:27,z:4,seg:k,tip});});
    ctx.font=fnt(9,1);ctx.textBaseline="middle";
    for(const r of runs){const t=fitText(r.kind,r.b-r.a-4);if(!t)continue;ctx.fillStyle=dark(r.col)?"#fff":"#111";ctx.fillText(t,r.a+2,ky+7.5);}
    ctx.textBaseline="alphabetic";
    ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
-    hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
+    hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no recorded compute span "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
  // ---- launches group
  if(one)drawLaunch(focus,W,rowY,L.launches,lanesTop,lanesBottom);
  else{
@@ -911,7 +915,7 @@ function draw(){
  ctx.fillStyle=T.amber;ctx.globalAlpha=T.amberA*.6;
  for(const [a,b] of D.gaps)if(vis(a,b)&&(b-a)*pxu>=3){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);
   ctx.fillRect(x,lanesTop,w,lanesBottom-lanesTop);hits.push({x,y:lanesTop,w,h:lanesBottom-lanesTop,z:0,
-  tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}
+  tip:"no recorded compute span "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}
  ctx.globalAlpha=1;
  for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const g=PK.rows[r],lane=D.lanes[g.lane];
   const top=rowY[r],sub=lane.device==null&&lane.stream==null?"":lane.label;
@@ -945,7 +949,7 @@ function draw(){
     ctx.fillStyle=n.color;ctx.globalAlpha=A*.3;const xa=clipL(X(j.w));
     ctx.fillRect(xa,y,Math.max(clipR(X(j.e))-xa,.5),THICK+THIN+1);ctx.globalAlpha=A;
     hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:THICK+THIN,z:1,node:i,tip:laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+
-     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+(j.note?" - "+j.note:"")+"\nfirst start "+f2(j.s)+", first released "+
+     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+"\nfirst start "+f2(j.s)+", first released "+
      f2(j.w)+", last end "+f2(j.e)+" µs\ngrid "+JSON.stringify(n.grid)+", "+n.nt+
      (n.source==="cupti"?"\nOPAQUE: CUPTI interval only (no stamps: waits inside it count as work)":
       n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED: stamped duration moved over the threshold":"")+"\nclick: details"});}
@@ -1003,11 +1007,11 @@ function draw(){
    else if(xb-xa>=2){ctx.fillStyle=P[s.k]||"#ccc";ctx.fillRect(xa,y-1,xb-xa,rh+1.5);if(xb-xa>=3){ctx.strokeStyle=RED;
     ctx.lineWidth=k===selSeg?2:.7;ctx.strokeRect(xa,y-1,xb-xa,rh+1.5);}}
    if(xb-xa>=14)plabels.push({r:rowof[s.n+":"+s.c],xa,xb,d,k});
-   const what={work:"work",handoff:"handoff (producer finished, consumer not yet released)",slot:"previous CTA end to release (includes resident time)",
+   const what=s.phase_label||{work:"work",handoff:"handoff (producer finished, consumer not yet released)",slot:"previous CTA end to release (includes resident time)",
     launch:"launch"}[s.k]||WNAME[s.k]||s.k;
    const ctaT=c=>c==null||c<0?" (CUPTI interval)":" CTA "+c;
    hits.push({x:xa,y:y-1,w:Math.max(xb-xa,3),h:rh+2,z:4,seg:k,tip:"path segment "+k+": "+what+"\n"+n.name+ctaT(s.c)+
-    ": "+f2(d)+" µs ["+f2(s.s)+", "+f2(s.e)+"]"+(s.p>=0?"\nproducer "+D.nodes[s.p].name+ctaT(s.pc):"")+
+    ": "+f2(d)+" µs ["+f2(s.s)+", "+f2(s.e)+"]"+(s.p>=0&&s.p!==s.n?"\nproducer "+D.nodes[s.p].name+ctaT(s.pc):"")+
     (n.opaque?"\nopaque (dashed): "+(n.source==="cupti"?"CUPTI only, waits inside count as work":"no named phases"):"")+
     (s.wp?"\nalso waited "+f2(s.wp)+" µs while the producer worked":"")+(n.flag?"\nPERTURBED kernel: read with care":
     "")+"\nclick: highlight its producer chain"});}
@@ -1073,7 +1077,7 @@ function draw(){
    ctx.fillStyle=isDim(w.node)?T.dimText:T.fg;ctx.font=fnt(9,1);ctx.fillText(n.name+" CTA "+w.cta,Math.max(B.xa,LEFT),gy+WHEAD/2+1);
    w.rows.forEach((r,i)=>{const y=gy+WHEAD+i*WROW;const ts=r.slice(2);
     ctx.fillStyle=T.muted;ctx.font=fnt(8);ctx.textAlign="right";
-    if(B.xa-B.lw>=LEFT-2)ctx.fillText("w"+r[0]+" "+r[1],B.xa-3,y+WROW/2);ctx.textAlign="left";
+    if(B.xa-B.lw>=LEFT-2)ctx.fillText(warpLabel(w,r),B.xa-3,y+WROW/2);ctx.textAlign="left";
     const pass=ts.map((t,k)=>[k,t]).filter(a=>a[1]!=null).sort((a,b)=>a[1]-b[1]);
     for(let q=0;q+1<pass.length;q++){const [k,t]=pass[q],[k2,t2]=pass[q+1];if(t2<=t||!vis(t,t2))continue;
      const nm=w.phases[k2]||String(k2),xa=clipL(X(t)),xb=clipR(X(t2));ctx.fillStyle=phCol(nm);
@@ -1093,7 +1097,7 @@ function draw(){
  $("win").textContent="view "+f2(t0+axisShift())+" .. "+f2(t1+axisShift())+" µs ("+f2(t1-t0)+" µs)";
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
-function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+axisShift())+", "+f2(n.e+axisShift())+"], "+n.nt+
+function nodeTip(n){if(n.s==null)return n.name+" · launch timing unavailable";return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+axisShift())+", "+f2(n.e+axisShift())+"], "+n.nt+
  (n.source==="cupti"?"\nOPAQUE: CUPTI interval only":n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED":"")+"\nclick: details";}
 // ---------------------------------------------------------------- time axis (sticky) and overview strip
 let cursorX=null;
@@ -1156,6 +1160,14 @@ function kernelTiming(n){
   a.toFixed(3)+" → "+b.toFixed(3)+" µs · "+signed(delta,3)+" µs ("+
   (pct==null?"zero baseline":signed(pct,2)+"%")+")</p>";
 }
+function commDetail(n){
+ const r=n.comm_split;
+ if(n.comm_excluded)return sec("Communication","whole path","<p class='warn'>Excluded from communication totals: "+esc(n.comm_excluded)+". Skew and transit are unknown.</p>");
+ if(!r)return n.comm?"<p class='muted'>No measured communication split on this path.</p>":"";
+ return sec("Communication","whole path · µs","<div class='grid'>"+
+  met("input handoff",fu(r.handoff_in))+met("send",fu(r.send))+met("rank skew",fu(r.skew))+
+  met("transit + poll",fu(r.transit))+met("after receive",fu(r.after))+"</div>");
+}
 function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  const segs=[];D.path.forEach((s,j)=>{if(s.n===i)segs.push(j);});
  const sp=Object.fromEntries(pathKinds.map(k=>[k,0]));let wp=0;const prods=new Map();
@@ -1166,15 +1178,16 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  let h="<div class='ph'><div class='pt'>"+esc(n.name)+"</div><button class='x' id='p-x' title='close (Esc)'>&times;</button></div>";
  if(focusId<0&&n.jobs.length&&n.source!=="cupti")h+="<button class='btn' id='p-cta'>Open CTA map →</button>";
  h+="<div class='chips'><span class='chip kc' data-kind='"+ki+"' title='kernel kind: click to highlight its launches'><span class='sw' style='background:"+n.color+"'></span>"+esc(n.kind)+"</span>"+
-  "<span class='chip'>"+(n.source==="cupti"?"CUPTI only":n.source==="stamp"?"stamped":"stamped ("+esc(n.source)+")")+"</span>"+
+  "<span class='chip'>"+(n.s==null?"no launch interval":n.source==="cupti"?"CUPTI only":n.source==="stamp"?"stamped":"stamped ("+esc(n.source)+")")+"</span>"+
   (segs.length?"<span class='chip' style='color:"+RED+"'>on the critical path</span>":"<span class='chip'>not on the path</span>")+
   (n.opaque?"<span class='chip' title='no named phases: the map cannot see inside'>opaque</span>":"")+(n.comm?"<span class='chip'>communication</span>":"")+
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
- h+=kernelTiming(n);
+ h+=kernelTiming(n)+commDetail(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
-  esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
+  esc(s.phase_label||s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0&&s.p!==s.n?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}
- h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+axisShift()),"µs")+met("end",f2(n.e+axisShift()),"µs")+
+ if(n.s==null)h+=sec("Launch",esc(laneText(n)),"<p class='muted'>Launch timing unavailable · "+esc(n.nt)+"</p>");
+ else h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+axisShift()),"µs")+met("end",f2(n.e+axisShift()),"µs")+
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
  h+=sec("Critical path time",segs.length?fu(onp)+" µs · "+pc(onp,D.whole_span)+" of path":"",segs.length?
   "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+pathKinds.map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
@@ -1195,15 +1208,11 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
  if(n.flow){
   const f=n.flow, lines=[];
-  for(const r of f.counts)lines.push(esc(r.phase)+" · "+esc(r.source)+"<br>"+
-   Object.entries(r.warps_by_count).map(([count,num])=>esc(count)+"× ("+esc(num)+" warps)").join(", "));
-  for(const r of f.declared_dependencies)lines.push(esc(r.producer)+" → "+esc(r.consumer)+" · "+esc(r.observed)+" observed, "+esc(r.reversed)+" reversed");
-  for(const r of f.parallel)lines.push(esc(r.intervals.map(x=>x.join(":")).join(" ∩ "))+" · "+
-    (r.observed_ctas?fu(r.median_overlap_us)+" µs median overlap · CTA "+esc(r.max_overlap_cta)+" max: "+(r.overlap_us.map(iv=>iv.map(fu).join("–")+" µs").join(", ")||"none"):"not recorded"));
-  for(const r of f.windows)lines.push(esc(r.issue)+" → "+esc(r.wait_end)+" · "+(r.observed?
-    fu(r.median_us.work_before_wait)+" µs work before wait · "+fu(r.median_us.wait)+" µs wait · "+
-    (r.median_us.candidate_cap==null?"mobility unknown":fu(r.median_us.candidate_cap)+" µs candidate cap")+(r.blocked_by_dependency?" (dependent)":""):"not recorded"));
-  h+=sec("Phase flow",esc(f.population)+" · "+esc(f.warps),lines.map(l=>"<p>"+l+"</p>").join("")+"<p class='muted'>"+esc(f.scope)+"</p>");
+  for(const r of f.counts||[])lines.push(esc(r.phase)+" · "+esc(r.source)+"<br>"+
+   Object.entries(r.warps_by_count).map(([count,num])=>
+    (r.source==="phase_presence"?(count==="1"?"marked":"unmarked"):esc(count)+"×")+" ("+esc(num)+" warps)").join(", "));
+  for(const line of n.flow_lines)lines.push(esc(line));
+  h+=sec("Phase flow",esc(f.population||"unknown population")+(f.warps==null?"":" · "+esc(f.warps)+" warps"),lines.map(l=>"<p>"+l+"</p>").join("")+"<p class='muted'>"+esc(f.scope||"")+"</p>");
  }
  if(n.jobs.length)h+=sec("Jobs","","<table style='width:100%'><tr><th>job</th><th>CTAs</th><th>n</th><th>first start</th><th>released</th><th>last end</th></tr>"+
   n.jobs.map(j=>"<tr><td>"+esc(j.job)+"</td><td style='max-width:90px;overflow:hidden;text-overflow:ellipsis'>"+(String(j.ctas)==="-1"?"CUPTI":esc(j.ctas))+"</td><td>"+j.n+"</td><td>"+f2(j.s+axisShift())+"</td><td>"+
@@ -1237,7 +1246,7 @@ function setChainFromSeg(k){const segs=new Set(),nodes=new Set();const tot={};fo
  const s=D.path[i];nodes.add(s.n);if(s.p>=0)nodes.add(s.p);tot[s.k]=(tot[s.k]||0)+(s.e-s.s);
  if(s.wp)tot.wait_producer=(tot.wait_producer||0)+s.wp;}
  chain={segs,nodes};const s=D.path[k],n=D.nodes[s.n];
- $("sel").innerHTML="<b>Producer chain of segment "+k+"</b> ("+esc(s.k)+" "+esc(n.name)+" CTA "+esc(s.c)+", "+f2(s.e-s.s)+
+ $("sel").innerHTML="<b>Producer chain of segment "+k+"</b> ("+esc(s.phase_label||s.k)+" "+esc(n.name)+" CTA "+esc(s.c)+", "+f2(s.e-s.s)+
   " µs): path start .. this segment = "+Object.entries(tot).map(([a,b])=>esc(a)+" "+f1(b)).join(" + ")+" µs."+clr();bindClr();}
 function setChainFromNode(i){const nodes=new Set([i]);const st=[i];while(st.length&&nodes.size<200){const j=st.pop();
  for(const p of D.nodes[j].preds||[])if(!nodes.has(p)){nodes.add(p);st.push(p);}}
@@ -1272,7 +1281,7 @@ function leaveLaunch(){
  focusId=-1;[t0,t1]=priorWindow;$("b-back").hidden=true;closePanel();req();
 }
 $("b-back").onclick=leaveLaunch;
-function zoomTo(i){leaveLaunch();const n=D.nodes[i],pad=Math.max((n.e-n.s)*.15,.5);t0=n.s-pad;t1=n.e+pad;req();}
+function zoomTo(i){leaveLaunch();const n=D.nodes[i];if(n.s==null)return;const pad=Math.max((n.e-n.s)*.15,.5);t0=n.s-pad;t1=n.e+pad;req();}
 // ---------------------------------------------------------------- mouse, wheel, keys
 let drag=null;
 function zoomAt(tc,f){const nw=Math.min(Math.max((t1-t0)*f,1e-3),(tmax()-tmin())*4);t0=tc-(tc-t0)*nw/(t1-t0);t1=t0+nw;req();}
@@ -1280,8 +1289,15 @@ function pan(fr){const d=(t1-t0)*fr;t0+=d;t1+=d;req();}
 function fit(){leaveLaunch();t0=tmin();t1=tmax();req();}
 function setRange(a,b){rangeSel=b-a>1e-6?[Math.min(a,b),Math.max(a,b)]:null;rangeInfo();req();}
 function rangeInfo(){const el=$("rsel");if(!rangeSel){el.innerHTML="";return;}const [a,b]=rangeSel,tot=Object.fromEntries(pathKinds.map(k=>[k,0]));
- for(const s of D.path){const o=Math.min(b,s.e)-Math.max(a,s.s);if(o>0)tot[s.k]=(tot[s.k]||0)+o;}let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
- el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+axisShift())+", "+f2(b+axisShift())+"] · path: "+pathKinds.filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
+ let reversed=0;
+ for(const s of D.path){
+  const delta=Math.min(b,Math.max(a,s.e))-Math.min(b,Math.max(a,s.s));
+  if(delta<0)reversed++;
+  tot[s.k]+=delta;
+ }
+ let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
+ el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+axisShift())+", "+f2(b+axisShift())+"] · path: "+pathKinds.filter(k=>tot[k]!==0).map(k=>k+" "+fu(tot[k])).join(", ")+
+  (reversed?" · signed sum includes "+reversed+" reversed segments":"")+
   (nc>0?" · no compute "+fu(nc):"")+" &nbsp;";}
 cv.addEventListener("mousedown",e=>{if(e.button!==0)return;const r=cv.getBoundingClientRect(),x=e.clientX-r.left;
  drag={mode:e.shiftKey&&x>=LEFT?"range":"pan",x0:e.clientX,a:t0,b:t1,moved:false,ts:tAt(x),r};e.preventDefault();});

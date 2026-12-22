@@ -42,3 +42,83 @@ def test_store_previous_and_proposals(tmp_path):
     with open(tmp_path / "proposals.jsonl", "a") as f:
         f.write("{torn\n")
     assert len(store.proposals(root)) == 1
+
+
+def test_diff_distinguishes_measurement_changes_from_timing():
+    a, b = small_map(), small_map()
+    for m, source in [(a, "lower_bound"), (b, "device_counter")]:
+        m["nodes"][0]["phase_flow"] = {
+            "counts": [dict(phase="tiles", source=source, warps_by_count={"4": 32})]}
+    b["nodes"][0]["phase_flow"]["declared_dependencies"] = [
+        dict(producer="copy", consumer="wait", observed=10)]
+    d = diff.compare(a, b)
+    assert d["span_us"]["delta"] == 0
+    assert d["measurement_changes"][0]["changed"] == ["dependencies", "dependency_coverage", "counts"]
+    assert "changed measurement fields" in diff.render_text(d)
+    assert not diff.compare(a, b, kernel="^no_match$")["measurement_changes"]
+
+
+def test_diff_detects_reassigned_iterations_without_treating_missing_as_zero():
+    a, b = small_map(), small_map()
+    a["nodes"][0]["warp_iterations"] = {"0": {"0": 3, "1": 5}, "1": {"0": 0}}
+    b["nodes"][0]["warp_iterations"] = {"0": {"0": 5, "1": 3}, "2": {"0": 0}}
+    d = diff.compare(a, b)
+    row, = d["measurement_changes"]
+    it = row["warp_iterations"]
+    assert it["changed"] == it["matched"] == 2
+    assert it["added_records"] == it["removed_records"] == 1
+    assert it["examples"][-1] == {"cta": 1, "warp": 0, "prev": 0, "cur": None}
+    assert "2/2 matched CTA/warp IDs" in diff.render_text(d)
+
+
+def test_diff_reports_overlap_scope_changes_but_ignores_timing_and_order():
+    a, b = small_map(), small_map()
+    for m, duration in [(a, 2), (b, 4)]:
+        m["nodes"][0]["phase_flow"] = dict(
+            population="all recorded warps",
+            declared_dependencies=[dict(producer="issue", consumer="ready", observed=2, reversed=0)],
+            windows=[dict(issue="issue", movable=True, observed=2, median_us={"wait": duration})],
+            parallel=[dict(intervals=[[role, "start", "end"], ["reader", "start", "end"]],
+                           observed_ctas=2, partial_ctas=0, median_overlap_us=duration)
+                      for role in ("writer", "loader")])
+    f = b["nodes"][0]["phase_flow"]
+    f["parallel"].reverse()
+    assert not diff.compare(a, b)["measurement_changes"]
+    f["population"] = "retained map warps only: 1/792 map CTAs"
+    f["parallel"][0]["partial_ctas"] = 1
+    f["windows"][0]["movable"] = False
+    f["declared_dependencies"][0]["reversed"] = 1
+    d = diff.compare(a, b)
+    row, = d["measurement_changes"]
+    assert set(row["changed"]) == {"population", "dependency_coverage", "parallel", "windows"}
+    assert "1/792 map CTAs" in diff.render_text(d)
+
+
+def test_warp_diff_uses_map_identity_and_displays_cross_rank_path_scope():
+    a, b = small_map(), small_map()
+    for m, rank in [(a, 0), (b, 1)]:
+        m["meta"]["rank"] = rank
+        m["capture_axis"] = {"device": 0}
+        m["nodes"][0]["warp_iterations"] = {"0": {"0": rank + 1}}
+    d = diff.compare(a, b)
+    assert not d["measurement_changes"]
+    assert "rank 0 → GPU 0 · rank 1" in diff.render_text(d)
+    b["meta"]["rank"] = "0"
+    b["capture_axis"]["device"] = 1
+    assert not diff.compare(a, b)["measurement_changes"]
+    b["nodes"][0].update(device=0, rank=0)
+    row, = diff.compare(a, b)["measurement_changes"]
+    assert row["rank"] == row["device"] == 0
+    assert row["warp_iterations"]["changed"] == 1
+    del a["meta"]["rank"]
+    assert not diff.compare(a, b)["measurement_changes"]
+
+
+def test_diff_exposes_changed_workload_before_path_time():
+    a, b = small_map(), small_map()
+    a["meta"].update(version="a", shape=[16, 32], context=153600)
+    b["meta"].update(version="b", shape=[16, 32], context=4096, batch=1)
+    d = diff.compare(a, b)
+    assert set(d["changed_conditions"]) == {"context", "batch"}
+    first = diff.render_text(d).splitlines()[0]
+    assert "context 153600 → 4096" in first and "batch unspecified → 1" in first

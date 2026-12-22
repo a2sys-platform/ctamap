@@ -14,7 +14,7 @@ one sample every ``interval_ns``).
   below ``HBM_LOW_PCT`` on this GPU, whatever ran then. ``low_share(ivs, low)`` gives the same share for one item
   (a path segment, a kernel kind's work), the ``rd<X%`` column of the text tables.
 - ``hbm_idle(m, ov)``: a narrower question (JSON key kept for compatibility; text ``hbm_idle_on_waits``): only the
-  times when no compute CTA on the GPU works (amber) or the path waits (handoff / slot / launch segments), and of
+  times when no recorded compute span (amber) or the path waits (handoff / slot / launch segments), and of
   those the part with both measured directions below ``HBM_LOW_PCT``: total, the two parts, the largest intervals with the path work
   before and after them. Time when a kernel computes with DRAM nearly idle is not in it (see ``dram_low``).
 - ``launch_detail(m, kernel, nth)``: one launch: its path segments, its counters, per CTA row group (job) the CTA-level
@@ -354,7 +354,7 @@ def dram_low(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT) -> Optional[dict
 
 
 def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) -> Optional[dict]:
-    """Of the times when no compute CTA works (amber) or the path waits, the part with low reads and writes.
+    """Of the times when no compute span is recorded (amber) or the path waits, the part with low reads and writes.
     When writes are absent, report only a labelled read proxy. Not the
     step's DRAM-idle time: a kernel computing with DRAM nearly idle is not counted (``dram_low`` counts it)."""
     if not ov or "dram_read_pct" not in ov.labels:
@@ -539,7 +539,7 @@ def render_text(ov: Mapping) -> list:
     if h:
         channels = "read and write" if h.get("basis") == "read_and_write" else "read only (writes unknown)"
         L.append(f"hbm_idle_on_waits: {h['us']:.1f} µs ({h['pct_of_path'] or 0:.1f}% of path) with DRAM {channels} < "
-                 f"{h['threshold_pct']:g}% while no compute CTA works or the path waits, in {h['intervals']} intervals")
+                 f"{h['threshold_pct']:g}% while no compute span is recorded or the path waits, in {h['intervals']} intervals")
         if "covered_us" in h:
             L.append(f"  measured {h['covered_us']:.3f} of {h['eligible_us']:.3f} µs eligible. Low reads alone cannot establish HBM idle.")
         L.append(f"  of it no compute {h['no_compute_us']:.1f} µs, path waits {h['path_wait_us']:.1f} µs (both counted "
@@ -555,7 +555,7 @@ def render_text(ov: Mapping) -> list:
 # ------------------------------------------------------------------------------------------- one launch
 
 
-def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: int = 8) -> dict:
+def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: Optional[int] = None) -> dict:
     """One launch of ``kernel`` (kind without ``cu_``, or a node name) on the path (the longest, or the ``nth`` in
     path order): its path segments, counters over it, and per CTA row group (job) the CTA-level spans and, for CTAs
     with warp records, the phases per lane, each with counters (schema ``ctamap.launch/1``)."""
@@ -581,8 +581,11 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
     next_s = next((path[k] for k in range(max(idx) + 1, len(path)) if path[k]["node"] != name), None) if idx else None
     on_path = {s["cta"] for s in path if s["node"] == name}
     jobs = []
-    for j in MI.cta_jobs(node)[:max_jobs]:
+    groups = sorted(MI.cta_jobs(node), key=lambda j: min(j["ids"]))
+    for index, j in enumerate(groups):
         ids = set(j["ids"])
+        if max_jobs and index >= max_jobs and ids.isdisjoint(on_path):
+            continue
         cs = [c for c in node.get("ctas", []) if c[0] in ids]
         spans = {"wait": [(c[2], c[3]) for c in cs if c[3] is not None and c[3] > c[2]],
                  "work": [(c[3] if c[3] is not None else c[2], c[4] if c[4] is not None else c[5]) for c in cs],
@@ -597,7 +600,9 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
                              "us_max": round(ds[-1], 3), **over(ivs)})
         warp_ctas = [c for c in sorted(ids, key=lambda c: (c not in on_path, c)) if str(c) in (node.get("warps") or {})]
         lanes = []
-        for c in warp_ctas[:3]:
+        for index, c in enumerate(warp_ctas):
+            if index >= 3 and c not in on_path:
+                break
             for lane, d in phase_spans(node, c).items():
                 lanes.append({"cta": c, "on_path": c in on_path, "lane": lane, "warps": d["warps"],
                               "roles": d["roles"],
@@ -617,7 +622,7 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             "phases": node.get("phases", []), "roles": node.get("roles", []),
             "before": sname(prev_s), "after": sname(next_s), "segments": segs,
             "overlay": {**(ov.meta() if ov else {"labels": [], "gpus": 0}), "launch": over([(t0, t1)])},
-            "jobs": jobs}
+            "jobs": jobs, "omitted_jobs": len(groups) - len(jobs)}
 
 
 def render_launch(d: Mapping) -> str:
@@ -637,7 +642,9 @@ def render_launch(d: Mapping) -> str:
     for s in d["segments"]:
         L.append(table_row(ov, s["segment"], W, s, f"{s['us']:9.2f}"))
     L.append(table_row(ov, "whole launch (first start..last end)", W, ov.get("launch", {}), f"{d['us']:9.2f}"))
-    L.append("row groups (jobs: CTAs whose warps have the same roles); CTA spans: wait = start..waited, work = "
+    if d.get("omitted_jobs"):
+        L.append(f"omitted {d['omitted_jobs']} non-path jobs by request")
+    L.append("row groups (declared CTA jobs or recorded warp roles); CTA spans: wait = start..waited, work = "
              "waited..main (or end), tail = main..end; µs median [max] over the CTAs; counters over all of them:")
     for j in d["jobs"]:
         if d.get("source") == "cupti":

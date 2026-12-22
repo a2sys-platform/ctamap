@@ -8,7 +8,7 @@ One process per GPU (``GPU <rank>``, sorted by rank). The map's own GPU has, top
 - ``critical path``: one slice per path segment named as ``ctamap path`` / ``summary`` name it, ``work <node> <µs>``,
   ``handoff <producer> -> <node> <µs>``, ``slot <node> <µs>``, ``launch <node> <µs>`` (args: µs, CTA, producer,
   producer-working µs);
-- ``no compute``: the amber intervals (no compute CTA on the GPU works);
+- ``no compute``: the amber intervals (no recorded compute span);
 - per kernel on the path, one track per CTA job and lane, ``<kind> [<job>] compute lane`` / ``... loader lane``: a
   slice per launch (first start .. last end of the job's CTAs, args: CTA range, path CTA) with the phases of the CTA
   on the path inside it (median over the lane's warps, a phase from the previous mark to its own; without warp
@@ -135,7 +135,7 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
         if s["cta"] is None or s["cta"] < 0:
             args["cta"] = "CUPTI interval (no CTA records)"
         T.x(pid, tp, f"{label} {us:.2f} µs", a, max(a, b), "path", args)
-    tg = T.thread(pid, "no compute (no compute CTA on the GPU works)", max(1, len(cp_end)))
+    tg = T.thread(pid, "no compute (no recorded compute span)", max(1, len(cp_end)))
     for a, b in MI.compute_gaps(m)["gaps"]:
         if inw(a, b):
             T.x(pid, tg, "no compute", a, b, "gap", {"us": round(b - a, 3)})

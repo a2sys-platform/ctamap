@@ -67,11 +67,28 @@ def f32(x) -> tuple:
     return (float(x), ctypes.c_float)
 
 
+def target_arch(arch=None):
+    if arch or os.getenv("CTAMAP_ARCH"):
+        return arch or os.environ["CTAMAP_ARCH"]
+    cu = _cu()
+    _ck(cu.cuInit(0), "cuInit (set CTAMAP_ARCH for offline compilation)")
+    ctx = _ck(cu.cuCtxGetCurrent(), "current context")
+    dev = _ck(cu.cuCtxGetDevice() if int(ctx) else cu.cuDeviceGet(0), "CUDA device")
+    attr = cu.CUdevice_attribute
+    major, minor = (_ck(cu.cuDeviceGetAttribute(a, dev), "compute capability") for a in
+                    (attr.CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                     attr.CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR))
+    return f"sm_{major}{minor}"
+
+
 def compile_cubin(src: str, defines: Sequence[str] = (), arch: Optional[str] = None,
                   include_dirs: Sequence[str] = (), name: str = "kernel.cu", extra: Sequence[str] = ()) -> tuple:
     """(cubin bytes, compile log incl. ptxas -v) of ``src``."""
     nv = _nvrtc()
-    arch = arch or os.environ.get("CTAMAP_ARCH", "sm_90")
+    arch = target_arch(arch)
+    if "/*CTAMAP_LOOP" in src and "CTAMAP=1" in defines and not any(d.startswith("CTAMAP_LOOP_TAG=") for d in defines):
+        from .loop import Loop
+        defines = [*defines, *Loop(src).defines()]
     prog = _ck(nv.nvrtcCreateProgram(src.encode(), name.encode(), 0, [], []), "nvrtcCreateProgram")
     opts = [f"--gpu-architecture={arch}", "-std=c++17", "--ptxas-options=-v", "-lineinfo",
             f"-I{INCLUDE}", *[f"-I{d}" for d in include_dirs], *[f"-D{d}" for d in defines], *extra]

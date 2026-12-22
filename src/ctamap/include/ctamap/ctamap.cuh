@@ -62,7 +62,6 @@
 #ifndef CTAMAP_PACKED
 #define CTAMAP_PACKED 0
 #endif
-#define CTAMAP_PACKED_MAGIC 0xC7A5
 #define CTAMAP_LANE_GT_START 29
 #define CTAMAP_LANE_GT_WAITED 30
 #define CTAMAP_LANE_GT_END 31
@@ -81,6 +80,11 @@
 #endif
 #ifndef CTAMAP_LEVEL  // 1: START/WAITED/MAIN/END only; 2: + ROLE; 3: + PHASE*/ACC* (the same source at any level)
 #define CTAMAP_LEVEL 3
+#endif
+#if defined(CTAMAP_LOOP_TAG) && CTAMAP_LEVEL >= 3
+#define CTAMAP_PACKED_MAGIC 0xC7A6
+#else
+#define CTAMAP_PACKED_MAGIC 0xC7A5
 #endif
 #ifndef CTAMAP_DIRECT  // 1: also store every mark to global memory at once (lane 0; the older design). For overhead
 #define CTAMAP_DIRECT 0  // comparisons only (tests/gpu/overhead.py): FIRST / ACC keep register semantics.
@@ -352,10 +356,11 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_PHASE_AFTER(name, dep) \
   CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now_after(dep, ctamap_buf)))
 // phase number (ctamap_ph_<name0> + i) for a runtime i: names declared consecutively (arrive0, arrive1, ...)
-#define CTAMAP_PHASE_AT(name0, i)                                                                  \
-  CTAMAP_ON_(const unsigned ctamap_l_ = 1u + (unsigned)(ctamap_ph_##name0) + (unsigned)(i);        \
-             if (ctamap_l_ >= 5 && ctamap_l_ < (unsigned)ctamap_ph__end_)                                       \
-                 ctamap::phase(ctamap_buf, ctamap_s, ctamap_l_, ctamap::now(ctamap_buf)))
+#define CTAMAP_PHASE_AT(name0, i)                                                                    \
+  CTAMAP_ON_(const unsigned long long ctamap_i_ = (unsigned long long)(i);                           \
+             if (ctamap_i_ < (unsigned)(ctamap_ph__end_ - ctamap_ph_##name0))                        \
+               ctamap::phase(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name0 + (unsigned)ctamap_i_,     \
+                             ctamap::now(ctamap_buf)))
 // guarded forms for loops: the mark (and its clock read) runs only where cond is true; cond must be warp-uniform.
 // FIRST once: CTAMAP_PHASE_IF(x, i == 0); LAST once: CTAMAP_PHASE_IF(x, i == n - 1); sampled ACC every 4th pass:
 // CTAMAP_ACC_BEGIN_IF(x, (i & 3) == 0) ... CTAMAP_ACC_END_IF(x, (i & 3) == 0) (the record's count says how many).
@@ -472,4 +477,38 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_ACC_END(...) CTAMAP_ACC_BEGIN()
 #define CTAMAP_ACC_BEGIN_FIRST(...) CTAMAP_ACC_BEGIN()
 #define CTAMAP_ACC_END_FIRST(...) CTAMAP_ACC_BEGIN()
+#endif
+
+// One warp-uniform loop. Keep the low halves of lanes 27/28 available to packed timestamps.
+#if defined(CTAMAP_LOOP_TAG) && defined(CTAMAP) && CTAMAP
+#define CTAMAP_LOOP_DECLARE_(...) CTAMAP_PHASES(__VA_ARGS__)
+#define CTAMAP_LOOP_ROLES_(...) CTAMAP_ROLES(__VA_ARGS__)
+CTAMAP_LOOP_DECLARE_(CTAMAP_LOOP_NAMES);
+CTAMAP_LOOP_ROLES_(CTAMAP_LOOP_ROLES);
+static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata needs two halves");
+#endif
+#if defined(CTAMAP_LOOP_TAG) && defined(CTAMAP) && CTAMAP && CTAMAP_LEVEL >= 3
+#define CTAMAP_LOOP_BEGIN() unsigned ctamap_count_ = 0
+#define CTAMAP_ITERATION() const unsigned ctamap_iter_ = ctamap_count_; \
+  if (ctamap_count_ != ~0u) ++ctamap_count_
+// Loop.defines lays out contiguous repeats before loop_tail. Prove the offset
+// fits once at compile time instead of checking each indexed phase twice.
+#define CTAMAP_ITER(name) do {                                                                       \
+  static_assert(ctamap_ph_##name##0 + (CTAMAP_LOOP_CAP - 1) * CTAMAP_LOOP_WIDTH < ctamap_ph_loop_tail, \
+                "ctamap: iteration mark exceeds loop layout");                                       \
+  CTAMAP_ON_(if (ctamap_iter_ < CTAMAP_LOOP_CAP)                                                     \
+    ctamap::phase(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name##0 + CTAMAP_LOOP_WIDTH * ctamap_iter_,  \
+                  ctamap::now(ctamap_buf)));                                                         \
+} while (0)
+#define CTAMAP_LOOP_END() do { \
+  if (ctamap_count_ > CTAMAP_LOOP_CAP) { CTAMAP_PHASE(loop_tail); } \
+  CTAMAP_ON_(if (ctamap_s.ln == 27 || ctamap_s.ln == 28) { \
+    const unsigned meta = ctamap_s.ln == 27 ? CTAMAP_LOOP_TAG : ctamap_count_; \
+    ctamap_s.r = (long long)(((unsigned long long)meta << 32) | (unsigned)ctamap_s.r); }); \
+} while (0)
+#else
+#define CTAMAP_LOOP_BEGIN() ((void)0)
+#define CTAMAP_ITERATION() ((void)0)
+#define CTAMAP_ITER(name) ((void)0)
+#define CTAMAP_LOOP_END() ((void)0)
 #endif
