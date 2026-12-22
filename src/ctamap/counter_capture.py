@@ -7,13 +7,52 @@ from pathlib import Path
 import sys
 import time
 
-from .counters import PmSampler, save
+from .counters import PmSampler, load_capture, save
 
 
 def _write(path, data):
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(data))
     temporary.replace(path)
+
+
+def combine_windows(root, windows, devices):
+    """Build the usual per-device files in the original clock, leaving gaps between windows."""
+    receipts = []
+    for i, path in enumerate(windows):
+        marker = 'pm-done' if i == len(windows) - 1 else 'pm-saved'
+        receipt = json.loads((path / marker).read_text())
+        if receipt['errors']:
+            raise ValueError(f"{path.name}: {receipt['errors']}")
+        receipts.append(receipt)
+    files = []
+    for device in devices:
+        name = f'counters-device-{device}.json'
+        timeline = None
+        metadata = []
+        for path, receipt in zip(windows, receipts):
+            if name not in receipt['files']:
+                raise ValueError(f"{path.name}: missing {name}")
+            t = load_capture(path / name, device)
+            if t.overflow or not len(t):
+                raise ValueError(f"{path.name}: incomplete {name}")
+            metadata.append(t.meta)
+            if timeline is None:
+                timeline = t
+                continue
+            if (t.metrics, t.labels, t.interval_ns) != (timeline.metrics, timeline.labels, timeline.interval_ns):
+                raise ValueError(f"{path.name}: PM metrics or interval changed")
+            if t.t0[0] < timeline.t1[-1]:
+                raise ValueError(f"{path.name}: PM windows overlap or are out of order")
+            timeline.t0.extend(t.t0)
+            timeline.t1.extend(t.t1)
+            timeline.values.extend(t.values)
+        timeline.meta = {k: metadata[0][k] for k in ('device', 'pass', 'scope', 'clock', 'focus', 'alignment')
+                         if k in metadata[0]}
+        timeline.meta['windows'] = metadata
+        save(timeline, str(root / name))
+        files.append(name)
+    return dict(files=files, errors=[], windows=receipts)
 
 
 def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False, focus: str = "tensor",
@@ -141,4 +180,4 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
 if __name__ == '__main__':
     sys.exit(collect(Path(sys.argv[1]), [int(x) for x in sys.argv[2].split(',')],
                      int(sys.argv[3]), sys.argv[4] == 'manual', sys.argv[5] if len(sys.argv) > 5 else 'tensor',
-                     int(sys.argv[6]) if len(sys.argv) > 6 else None, tuple(map(Path, sys.argv[7:]))))
+                     int(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else None, tuple(map(Path, sys.argv[7:]))))

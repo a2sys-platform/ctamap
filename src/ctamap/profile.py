@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -112,9 +113,13 @@ def stop(proc, grace_s: float = 30.0) -> int:
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
-                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor", counter_image_samples: int | None = None) -> int:
+                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor", counter_image_samples: int | None = None,
+                counter_windows: int = 1) -> int:
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
+        return 2
+    if counter_windows < 1 or counter_windows > 1 and not (manual and wait and counter_devices):
+        print("ctamap profile: multiple PM windows require --manual --wait and --counter-devices", file=sys.stderr)
         return 2
     if counter_image_samples is not None and (not counter_devices or not 0 < counter_image_samples <= 2**32 - 1):
         print("ctamap profile: PM image capacity requires counter devices and a positive uint32", file=sys.stderr)
@@ -135,6 +140,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     log = open(os.path.join(run, "command.log"), "ab")
     proc = None
     pm_proc = None
+    windows = [Path(run)]
     t0 = time.monotonic()
     deadline = t0 + max_s if max_s > 0 else None
 
@@ -151,29 +157,33 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         time.sleep(seconds if budget is None else min(seconds, budget))
         remaining()
 
-    def pm_wait(name, timeout):
+    def pm_wait(name, timeout, folder):
         until = time.monotonic() + timeout
-        while not os.path.exists(os.path.join(run, name)):
-            error = os.path.join(run, "pm-error")
+        while not os.path.exists(os.path.join(folder, name)):
+            error = os.path.join(folder, "pm-error")
             if os.path.exists(error):
                 with open(error) as f:
                     raise RuntimeError(json.load(f)["error"])
             code = pm_proc.poll()
             if code is not None:
                 # The worker can atomically publish its receipt between exists() and poll().
-                if os.path.exists(os.path.join(run, name)) or os.path.exists(error):
+                if os.path.exists(os.path.join(folder, name)) or os.path.exists(error):
                     continue
+                for window in windows:
+                    if (window / "pm-error").exists():
+                        raise RuntimeError(json.loads((window / "pm-error").read_text())["error"])
                 raise RuntimeError(f"counter worker exited {code} before producing {name}")
             if time.monotonic() >= until:
                 raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for {name}")
             pause(0.02)
         if name == "pm-done":
             # Preserve diagnostics even if the worker fails after publishing.
-            with open(os.path.join(run, name)) as f:
+            with open(os.path.join(folder, name)) as f:
                 receipt = json.load(f)
             if not isinstance(receipt, dict) or not isinstance(receipt.get("errors"), list):
                 raise RuntimeError("invalid PM completion receipt")
-            report["counters"] = receipt
+            if counter_windows == 1:
+                report["counters"] = receipt
             try:
                 while pm_proc.poll() is None:
                     if time.monotonic() >= until:
@@ -208,11 +218,17 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             if counter_image_samples is not None:
                 report["counter_image_samples"] = counter_image_samples
                 capacity.append(str(counter_image_samples))
+            if counter_windows > 1:
+                windows = [Path(run) / f"pm-{i}" for i in range(counter_windows)]
+                report["counter_windows"] = [p.name for p in windows]
+                for folder in windows:
+                    folder.mkdir()
+                capacity = [str(counter_image_samples or ""), *map(str, windows[1:])]
             pm_proc = subprocess.Popen(
-                [sys.executable, "-m", "ctamap.counter_capture", run,
+                [sys.executable, "-m", "ctamap.counter_capture", str(windows[0]),
                  ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus, *capacity],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            pm_wait("pm-ready", 120)
+            pm_wait("pm-ready", 120, windows[0])
         command_start = time.monotonic()
         proc = subprocess.Popen(list(cmd), env=injected_env(run), stdout=None if wait else log,
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
@@ -226,7 +242,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             if proc.poll() is None:
                 if pm_proc is not None:
                     open(os.path.join(run, "pm-start"), "w").close()
-                    pm_wait("pm-started", 30)
+                    pm_wait("pm-started", 30, windows[0])
                 open(os.path.join(run, "arm"), "w").close()
                 report["arm_ns"] = time.time_ns()
                 pause(window_ms / 1000.0)
@@ -234,10 +250,19 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 report["disarm_ns"] = time.time_ns()
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
-                pause(0.2)
+                if pm_proc is not None:
+                    if pm_proc.poll() is not None and (pm_proc.returncode or not (windows[-1] / "pm-done").exists()):
+                        break
+                    if counter_windows == 1 and os.path.exists(os.path.join(run, "arm")):
+                        pm_wait("pm-started", 30, windows[0])
+                pause(0.02)
         if pm_proc is not None:
-            open(os.path.join(run, "disarm"), "w").close()
-            pm_wait("pm-done", collect_timeout_s)
+            for folder in windows:
+                (folder / "disarm").touch()
+            pm_wait("pm-done", collect_timeout_s, windows[-1])
+            if counter_windows > 1:
+                from .counter_capture import combine_windows
+                report["counters"] = combine_windows(Path(run), windows, counter_devices)
             if report["counters"]["errors"]:
                 raise RuntimeError("; ".join(report["counters"]["errors"]))
         budget = remaining()
@@ -268,6 +293,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         if pm_proc is not None:
             open(os.path.join(run, "disarm"), "w").close()
             if pm_proc.poll() is None:
+                for folder in windows:
+                    (folder / "disarm").touch()
                 stop(pm_proc)
         if proc is not None and proc.poll() is None:
             stop(proc)

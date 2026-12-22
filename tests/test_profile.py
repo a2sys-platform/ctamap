@@ -227,3 +227,58 @@ def test_stop_permission_error_requires_confirmed_child_exit(monkeypatch, exited
         with pytest.raises(PermissionError):
             P.stop(Child())
     assert len(calls) == 1  # no alternative signal or retry against a denied group
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_manual_pm_windows_share_worker_and_keep_clock_gaps(tmp_path, monkeypatch, failure):
+    from ctamap import counters, native_inject
+    monkeypatch.setattr(native_inject, 'child_env', lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
+    worker = tmp_path/'worker.py'
+    worker.write_text("""import json, pathlib, sys, time
+for i, folder in enumerate([sys.argv[1], sys.argv[7]]):
+    d = pathlib.Path(folder)
+    (d/'pm-ready').touch()
+    while not (d/'arm').exists(): time.sleep(.002)
+    if i and sys.argv[8]=='True':
+        (d/'pm-error').write_text(json.dumps(dict(error='second failed')))
+        sys.exit(1)
+    (d/'pm-started').touch()
+    while not (d/'disarm').exists(): time.sleep(.002)
+    t = 1000 + i*5000
+    name = 'counters-device-0.json'
+    (d/name).write_text(json.dumps(dict(metrics=['m'],labels=['sm'],values=[[i]],t0=[t],t1=[t+1000],
+                                       meta={'pass':'same','device':0})))
+    (d/('pm-done' if i else 'pm-saved')).write_text(json.dumps(dict(files=[name],errors=[])))
+""")
+    engine = tmp_path/'engine.py'
+    engine.write_text("""import os, pathlib, time
+r = pathlib.Path(os.environ['CTAMAP_RUN_DIR'])
+(r/'seen-1').touch()
+(r/'arm').touch()
+for i in range(2):
+    d = r/f'pm-{i}'
+    while not (d/'pm-ready').exists(): time.sleep(.002)
+    (d/'arm').touch()
+    while not (d/'pm-started').exists(): time.sleep(.002)
+    (d/'disarm').touch()
+(r/'disarm').touch()
+(r/'done-1').write_text('{}')
+""")
+    original = subprocess.Popen
+    def launch(argv, **kwargs):
+        if argv[1:3] == ['-m', 'ctamap.counter_capture']:
+            argv = [sys.executable, str(worker), *argv[3:], str(failure)]
+        return original(argv, **kwargs)
+    monkeypatch.setattr(subprocess, 'Popen', launch)
+    run = tmp_path/'run'
+    rc = P.run_profile([sys.executable, str(engine)], str(run), manual=True, wait=True, max_s=5,
+                       build=False, counter_devices=[0], counter_windows=2)
+    report = json.loads((run/'profile.json').read_text())
+    assert (run/'pm-0'/'pm-saved').exists()
+    if failure:
+        assert rc == 1 and 'second failed' in report['error']
+        assert report['counters']['complete'] is False
+    else:
+        assert rc == 0 and len(report['counters']['windows']) == 2
+        t = counters.load_capture(run/'counters-device-0.json', 0)
+        assert t.strips(1000, 6000)['samples'] == [[0, 1, 0], [5, 6, 1]]
