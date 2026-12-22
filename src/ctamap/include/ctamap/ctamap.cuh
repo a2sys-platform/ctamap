@@ -137,7 +137,13 @@ __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 
   // Spread simultaneous ordered reads across L2 partitions instead of hammering one line.
   buf += cta() * (CTAMAP_HDR_WORDS + CTAMAP_WARPS * CTAMAP_WARP_WORDS);
   long long t;
-  asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.global.u32 v, [%1]; xor.b32 v, v, %2; "
+  asm volatile("{ .reg .u32 v; .reg .pred p; "
+#if CTAMAP_LOCAL_HEADER
+               "ld.relaxed.cta.global.u32 v, [%1]; "
+#else
+               "ld.volatile.global.u32 v, [%1]; "
+#endif
+               "xor.b32 v, v, %2; "
                "setp.ne.b32 p, v, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
                : "=l"(t) : "l"(buf), "r"(dep) : "memory");
   return t;
