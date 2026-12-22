@@ -83,6 +83,33 @@ def records(run):
     return per_dev
 
 
+def replay_durations(rows, nodes, repeats):
+    """Selected Activity rows for one trial; full graph node ID -> unique map name.
+
+    Return per-node ns lists for paired_steps. Independent branches can change
+    start order; a missing launch cannot be replaced by one from another replay.
+    """
+    from .cupti import durations
+
+    if (not nodes or type(repeats) is not int or repeats < 1 or len(set(nodes.values())) != len(nodes)
+            or any(not isinstance(n, str) or not n.strip() for n in nodes.values())):
+        raise ValueError("require distinct node names and a positive replay count")
+    rows = sorted(rows, key=lambda r: r["start"])
+    if len(rows) != repeats * len(nodes) or len({(r["pid"], r["device"]) for r in rows}) != 1:
+        raise ValueError("expected complete replays from one process and device")
+    if any(not r["correlation"] or not r["graph_node"] or r["end"] <= r["start"] for r in rows):
+        raise ValueError("missing graph identity or invalid launch interval")
+    _, groups = steps_of(rows, 0)
+    if len(groups) != repeats:
+        raise ValueError("unexpected number of graph replays")
+    steps = []
+    for group in groups:
+        if len(group) != len(nodes) or {r["graph_node"] for r in group} != nodes.keys():
+            raise ValueError("missing, duplicate or unexpected graph node in replay")
+        steps.append({nodes[r["graph_node"]]: (r["start"], r["end"]) for r in group})
+    return durations(steps)
+
+
 def steps_of(rows, gap_ns):
     by_corr = collections.defaultdict(list)
     for r in rows:
