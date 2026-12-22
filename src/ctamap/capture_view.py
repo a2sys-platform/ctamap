@@ -153,10 +153,10 @@ _PAGE = r'''<!DOCTYPE html>
 *{box-sizing:border-box}body{margin:0}header{padding:18px 24px;border-bottom:1px solid #303947;display:flex;align-items:center;gap:22px}
 h1{font-size:19px;margin:0;letter-spacing:-.3px}header p{margin:5px 0 0;color:#9aa9ba}button,select,input{font:inherit;background:#1d2734;color:inherit;border:1px solid #3a495b;border-radius:5px;padding:6px 10px}
 button{cursor:pointer}button:hover{background:#2b3c50}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #6cb7ff}input{width:260px}#status{margin-left:auto;border:1px solid #46576b;border-radius:20px;padding:5px 12px;text-transform:uppercase;font-size:11px;letter-spacing:.6px}
-.toolbar{padding:10px 24px;display:flex;gap:8px;align-items:center;border-bottom:1px solid #303947}.muted{color:#9aa9ba}.hint{margin-left:auto;font-size:12px}.section{margin:16px 24px;border:1px solid #303947;border-radius:8px;overflow:hidden;background:#141b24}.section h2{font-size:13px;margin:0;padding:11px 14px;background:#1b2532;display:flex;align-items:center;gap:14px}.section h2 span{font-size:12px;font-weight:400;color:#9aa9ba}#scroll{max-height:440px;overflow:auto}canvas{display:block;width:100%;touch-action:none}#detail{padding:12px 14px;min-height:61px;line-height:1.8;border-top:1px solid #303947;overflow-wrap:anywhere}#notice{padding:10px 24px;color:#e4b978;background:#2a251c;white-space:pre-wrap}#notice:empty{display:none}#map-frame{width:100%;height:750px;border:0;background:white}#map-picker{max-width:600px}#tip{position:fixed;display:none;pointer-events:none;background:#223246;border:1px solid #7389a3;padding:8px;border-radius:5px;max-width:500px;z-index:5;font-size:12px}#range{font-variant-numeric:tabular-nums;color:#b8cadb}a{color:#80bdff}
+.toolbar button,#range{white-space:nowrap}.toolbar{padding:10px 24px;display:flex;gap:8px;align-items:center;border-bottom:1px solid #303947}.muted{color:#9aa9ba}.hint{margin-left:auto;font-size:12px}.section{margin:16px 24px;border:1px solid #303947;border-radius:8px;overflow:hidden;background:#141b24}.section h2{font-size:13px;margin:0;padding:11px 14px;background:#1b2532;display:flex;align-items:center;gap:14px}.section h2 span{font-size:12px;font-weight:400;color:#9aa9ba}#scroll{max-height:440px;overflow:auto}canvas{display:block;position:sticky;top:0;width:100%;touch-action:none}#detail{padding:12px 14px;min-height:61px;line-height:1.8;border-top:1px solid #303947;overflow-wrap:anywhere}#notice{padding:10px 24px;color:#e4b978;background:#2a251c;white-space:pre-wrap}#notice:empty{display:none}#map-frame{width:100%;height:750px;border:0;background:white}#map-picker{max-width:600px}#tip{position:fixed;display:none;pointer-events:none;background:#223246;border:1px solid #7389a3;padding:8px;border-radius:5px;max-width:500px;z-index:5;font-size:12px}#range{font-variant-numeric:tabular-nums;color:#b8cadb}a{color:#80bdff}
 </style><header><div><h1>__TITLE__</h1><p>GPU activity → critical path → CTA and warp phases</p></div><div id="stats"></div><div id="status"></div></header>
-<div id="notice"></div><div class="toolbar"><select id="gpu" aria-label="Select GPU"><option value="all">All GPUs</option></select><input id="search" aria-label="Find kernel" placeholder="Find kernel by name…"><button id="reset">Fit capture</button><button id="zin" aria-label="Zoom in">＋</button><button id="zout" aria-label="Zoom out">−</button><span id="range"></span><span class="hint muted">Wheel: zoom · drag: pan · click: inspect · double-click: focus</span></div>
-<div class="section"><h2>Capture timeline <span>CUPTI activity · GPU / process / stream · time in µs · amber: no recorded kernel on this GPU</span></h2><div id="scroll"><canvas id="timeline" aria-label="GPU stream timeline"></canvas></div><div id="detail" aria-live="polite">Select a kernel to see its exact interval, launch shape and correlation ID. Internal waits require a stamped map below.</div></div>
+<div id="notice"></div><div class="toolbar"><select id="gpu" aria-label="Select GPU"><option value="all">All GPUs</option></select><input id="search" aria-label="Find kernel" placeholder="Find kernel by name…"><button id="reset">Fit capture</button><button id="zin" aria-label="Zoom in">＋</button><button id="zout" aria-label="Zoom out">−</button><span id="range"></span><span class="hint muted">Wheel: zoom · drag: pan · scroll on labels · double-click: focus</span></div>
+<div class="section"><h2>Capture timeline <span>CUPTI activity · GPU / process / stream · time in µs · amber: no recorded kernel on this GPU</span></h2><div id="scroll"><div id="surface"><canvas id="timeline" aria-label="GPU stream timeline"></canvas></div></div><div id="detail" aria-live="polite">Select a kernel to see its exact interval, launch shape and correlation ID. Internal waits require a stamped map below.</div></div>
 <div class="section"><h2>Step analysis <select id="map-picker" aria-label="Select step map"></select><span>Selected step’s own time axis; critical path and in-kernel phases</span></h2><iframe id="map-frame" title="Critical path and CTA warp detail" sandbox="allow-scripts allow-same-origin allow-downloads"></iframe><div id="empty" class="muted" style="padding:16px;display:none">No step map was built. Raw activity remains available above; no critical path is inferred without dependency evidence.</div></div><div id="tip"></div>
 <script>
 const D=__DATA__, canvas=document.querySelector('#timeline'), ctx=canvas.getContext('2d'), tip=document.querySelector('#tip');
@@ -180,10 +180,18 @@ function color(r){return D.symbols[r[2]].color;}
 function fit(){lo=0;hi=Math.max(D.span,1);draw();}
 function change(a,b){const full=Math.max(D.span,1),width=Math.min(full,Math.max(.05,b-a));lo=Math.max(0,Math.min(full-width,a));hi=lo+width;draw();}
 function zoom(f,anchor=(lo+hi)/2){change(anchor+(lo-anchor)*f,anchor+(hi-anchor)*f);}
-function draw(){const W=canvas.clientWidth,H=TOP+D.lanes.reduce((h,l)=>h+ROW+24*((l.depth||1)-1),0)+54*tracks.length+8,dpr=devicePixelRatio||1;canvas.width=W*dpr;canvas.height=H*dpr;canvas.style.height=H+'px';ctx.scale(dpr,dpr);ctx.fillStyle='#141b24';ctx.fillRect(0,0,W,H);const width=W-LEFT-20,scale=width/(hi-lo),x=t=>LEFT+(t-lo)*scale;hits=[];ctx.font='11px ui-monospace,monospace';
+const viewport=$('#scroll'),surface=$('#surface');
+const laneHeight=l=>ROW+24*((l.depth||1)-1);
+function draw(){
+ const total=TOP+D.lanes.reduce((h,l)=>h+laneHeight(l),0)+54*tracks.length+8;
+ surface.style.height=total+'px';
+ const W=viewport.clientWidth,H=viewport.clientHeight,dpr=devicePixelRatio||1;
+ canvas.style.height=H+'px';canvas.width=W*dpr;canvas.height=H*dpr;
+ ctx.scale(dpr,dpr);ctx.fillStyle='#141b24';ctx.fillRect(0,0,W,H);const width=W-LEFT-20,scale=width/(hi-lo),x=t=>LEFT+(t-lo)*scale;hits=[];ctx.font='11px ui-monospace,monospace';
  for(let t=0;t<=8;t++){let at=lo+(hi-lo)*t/8,px=x(at);ctx.strokeStyle='#293443';ctx.beginPath();ctx.moveTo(px,TOP);ctx.lineTo(px,H);ctx.stroke();ctx.fillStyle='#9aa9ba';ctx.fillText(at.toFixed(hi-lo<10?2:1),Math.min(px,W-65),20);}
- let bottom=TOP;
- D.lanes.forEach((lane,i)=>{const y=bottom,height=ROW+24*((lane.depth||1)-1);bottom+=height;ctx.fillStyle=i%2?'#17212c':'#141b24';ctx.fillRect(0,y,LEFT,height);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${lane.gpu}  stream ${lane.stream}`,12,y+13);ctx.fillStyle='#8394a8';ctx.fillText(`process ${lane.pid}`,12,y+27);ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,height);ctx.clip();
+ ctx.save();ctx.beginPath();ctx.rect(0,TOP,W,H-TOP);ctx.clip();
+ let bottom=TOP-viewport.scrollTop;
+ D.lanes.forEach((lane,i)=>{const y=bottom,height=laneHeight(lane);bottom+=height;if(bottom<=TOP||y>=H)return;ctx.fillStyle=i%2?'#17212c':'#141b24';ctx.fillRect(0,y,LEFT,height);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${lane.gpu}  stream ${lane.stream}`,12,y+13);ctx.fillStyle='#8394a8';ctx.fillText(`process ${lane.pid}`,12,y+27);ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,height);ctx.clip();
  const gaps=gapsByGpu.get(lane.gpu);
  if(gaps)for(let j=firstAfter(gaps.ends,lo);j<gaps.rows.length;j++){
   const row=gaps.rows[j];if(row[0]>=hi)break;
@@ -193,7 +201,7 @@ function draw(){const W=canvas.clientWidth,H=TOP+D.lanes.reduce((h,l)=>h+ROW+24*
   hits.push({x:a,e:b,y,height,row,gpu:lane.gpu,gap:true});
  }
  for(let j=firstAfter(lane.ends,lo);j<lane.rows.length;j++){const r=lane.rows[j],ry=y+24*(lane.levels?.[j]||0);if(r[0]>hi)break;let sx=x(r[0]),ex=x(r[1]),match=!query||D.symbols[r[2]].name.toLowerCase().includes(query);ctx.globalAlpha=match?1:.14;ctx.fillStyle=color(r);ctx.fillRect(sx,ry+5,Math.max(1,ex-sx),22);if(selected&&selected.lane===i&&selected.row===r){ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(sx,ry+4,Math.max(2,ex-sx),24);}if(ex-sx>65){ctx.fillStyle='#07111e';ctx.save();ctx.beginPath();ctx.rect(sx+3,ry+5,ex-sx-6,22);ctx.clip();ctx.fillText(D.symbols[r[2]].short,sx+4,ry+20);ctx.restore();}if(match)hits.push({x:sx,e:Math.max(sx+2,ex),y:ry+4,height:24,lane:i,row:r});}ctx.restore();ctx.globalAlpha=1;});
- tracks.forEach(({c,label,index},i)=>{const y=bottom+54*i;
+ tracks.forEach(({c,label,index},i)=>{const y=bottom+54*i;if(y+54<=TOP||y>=H)return;
  ctx.fillStyle='#141b24';ctx.fillRect(0,y,LEFT,54);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${c.gpu} ${label}`,12,y+15);
  ctx.fillStyle='#9aa9ba';ctx.fillText(`0–100% · ${(c.interval_ns||0)/1000} µs/sample`,12,y+31);
  ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,50);ctx.clip();
@@ -208,21 +216,24 @@ function draw(){const W=canvas.clientWidth,H=TOP+D.lanes.reduce((h,l)=>h+ROW+24*
  const height=Math.max(0,Math.min(100,value))*.4;ctx.fillRect(x(r[0]),y+46-height,Math.max(.5,x(r[1])-x(r[0])),height);
  hits.push({x:Math.max(LEFT,x(r[0])),e:Math.min(LEFT+width,x(r[1])),y,height:50,row:r,counter:{gpu:c.gpu,label,value,evidence:c.evidence}});}
  ctx.restore();});
+ ctx.restore();
  $('#range').textContent=`${lo.toFixed(1)}–${hi.toFixed(1)} µs`;
 }
-function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;return hits.findLast(h=>x>=h.x&&x<h.e&&y>=h.y&&y<h.y+(h.height||ROW));}
+function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;if(y<TOP||x<LEFT)return;return hits.findLast(h=>x>=h.x&&x<h.e&&y>=h.y&&y<h.y+(h.height||ROW));}
 function counterText(h){
  const {gpu,label,value,evidence}=h.counter;
  const time=`${h.row[0].toFixed(3)}–${h.row[1].toFixed(3)} µs`;
  if(value==null)return `GPU ${gpu} · ${label}: unmeasured · ${time}`;
  return `GPU ${gpu} · ${label}: ${value.toFixed(2)}% · sample ${time} · ${evidence.scope_note}`+((evidence.warnings||[]).length?' · '+evidence.warnings.join(' '):'');}
 function inspect(h){if(!h)return;if(h.gap){selected=null;$('#detail').textContent=gapText(h);hideMap();$('#empty').textContent='No recorded kernel in this interval. Other GPU activity may be present.';draw();return;}if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;matchMap(l,r);draw();}
-canvas.addEventListener('wheel',e=>{e.preventDefault();const b=canvas.getBoundingClientRect(),fraction=Math.max(0,Math.min(1,(e.clientX-b.left-LEFT)/(b.width-LEFT-20)));zoom(Math.exp(e.deltaY*.002),lo+(hi-lo)*fraction);},{passive:false});
+canvas.addEventListener('wheel',e=>{const b=canvas.getBoundingClientRect();if(e.clientX-b.left<LEFT)return;e.preventDefault();const fraction=Math.max(0,Math.min(1,(e.clientX-b.left-LEFT)/(b.width-LEFT-20)));zoom(Math.exp(e.deltaY*.002),lo+(hi-lo)*fraction);},{passive:false});
 canvas.addEventListener('pointerdown',e=>{down={x:e.clientX,lo,hi,moved:false};canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{if(down){const dx=e.clientX-down.x;down.moved=down.moved||Math.abs(dx)>3;let delta=dx*(down.hi-down.lo)/(canvas.clientWidth-LEFT-20);change(down.lo-delta,down.hi-delta);tip.style.display='none';return;}const h=at(e);if(!h){tip.style.display='none';return;}tip.textContent=h.gap?gapText(h):h.counter?counterText(h):`${D.symbols[h.row[2]].short} · ${(h.row[1]-h.row[0]).toFixed(3)} µs`;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-510)+'px';tip.style.top=Math.min(e.clientY+15,innerHeight-50)+'px';});
 canvas.addEventListener('pointerup',e=>{if(down&&!down.moved)inspect(at(e));down=null;});canvas.addEventListener('pointerleave',()=>tip.style.display='none');
 canvas.addEventListener('dblclick',e=>{const h=at(e);if(h){inspect(h);let pad=Math.max(.1,(h.row[1]-h.row[0])*.4);change(h.row[0]-pad,h.row[1]+pad);}});
-$('#search').addEventListener('input',e=>{query=e.target.value.toLowerCase();draw();});$('#search').addEventListener('keydown',e=>{if(e.key==='Enter'){for(let i=0;i<D.lanes.length;i++){const r=D.lanes[i].rows.find(r=>D.symbols[r[2]].name.toLowerCase().includes(query));if(r){inspect({lane:i,row:r});const pad=Math.max(1,(r[1]-r[0])*2);change(r[0]-pad,r[1]+pad);break;}}}});
+$('#search').addEventListener('input',e=>{query=e.target.value.toLowerCase();draw();});$('#search').addEventListener('keydown',e=>{if(e.key==='Enter'){for(let i=0;i<D.lanes.length;i++){const r=D.lanes[i].rows.find(r=>D.symbols[r[2]].name.toLowerCase().includes(query));if(r){const lane=D.lanes[i],level=lane.levels?.[lane.rows.indexOf(r)]||0;
+ viewport.scrollTop=D.lanes.slice(0,i).reduce((h,l)=>h+laneHeight(l),0)+24*level;
+ inspect({lane:i,row:r});const pad=Math.max(1,(r[1]-r[0])*2);change(r[0]-pad,r[1]+pad);break;}}}});
 $('#reset').onclick=fit;$('#zin').onclick=()=>zoom(.5);$('#zout').onclick=()=>zoom(2);
 D.maps.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m.name;$('#map-picker').append(o);});
 function matchMap(l,r){const candidates=D.maps.map((m,i)=>({m,i})).filter(({m})=>{const w=m.window;if(!w||w.gpu!==l.gpu||w.pid!==l.pid||!w.correlations.includes(r[3]))return false;if(w.target&&w.target!==D.symbols[r[2]].name)return false;
@@ -232,5 +243,7 @@ function matchMap(l,r){const candidates=D.maps.map((m,i)=>({m,i})).filter(({m})=
 function hideMap(){$('#map-frame').hidden=true;$('#map-picker').selectedIndex=-1;$('#empty').textContent='No step map has verified GPU, process, correlation and interval identity for this invocation. This capture stores selected steps; another replay must not be used as its phase detail.';$('#empty').style.display='block';}
 function showMap(){const m=D.maps[Number($('#map-picker').value)];if(m){$('#map-frame').hidden=false;$('#empty').style.display='none';$('#map-frame').srcdoc=m.html;}}
 $('#map-picker').onchange=showMap;if(D.maps.length)showMap();else{$('#map-picker').hidden=true;$('#map-frame').hidden=true;$('#empty').style.display='block';}
-new ResizeObserver(draw).observe(canvas.parentElement);draw();
+let pending=false;
+viewport.addEventListener('scroll',()=>{tip.style.display='none';if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;draw();});}});
+new ResizeObserver(draw).observe(viewport);draw();
 </script></html>'''
