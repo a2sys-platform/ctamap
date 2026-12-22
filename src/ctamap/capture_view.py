@@ -8,7 +8,7 @@ import html
 import json
 from pathlib import Path
 
-from . import mapjson
+from . import info, mapjson
 from .profile_build import records, short
 from .view import render_html, _color
 from .counters import load_capture, evidence
@@ -68,7 +68,8 @@ def capture_model(run):
 def map_window(m, origin_ns):
     """Relative capture coordinates; subtract integers before converting to microseconds."""
     axis = m.get("capture_axis") or {}
-    if not all(key in axis for key in ("origin_ns", "device", "pid")):
+    device = info.gpu_identity(m)["device"]
+    if device is None or axis.get("pid") is None or axis.get("origin_ns") is None:
         return None
     start = (int(axis["origin_ns"]) - int(origin_ns)) / 1000
     identity = {}
@@ -79,9 +80,9 @@ def map_window(m, origin_ns):
             identity.update(stream=inv.get("stream"), graph_node=inv.get("graph_node"),
                             launch_start=(inv["start"] - origin_ns) / 1000,
                             launch_end=(inv["end"] - origin_ns) / 1000)
-    return {**identity, "gpu": axis["device"], "pid": axis["pid"], "start": start,
+    return {**identity, "gpu": device, "pid": axis["pid"], "start": start,
             "end": start + m["span_us"], "correlations": axis.get("correlations", []),
-            "error_us": (axis.get("stamp_clock", {}).get("error_bound_ns") or 0) / 1000}
+            "error_us": ((axis.get("stamp_clock") or {}).get("error_bound_ns") or 0) / 1000}
 
 
 def render_capture(run, title="ctamap capture", model=None):
@@ -90,7 +91,7 @@ def render_capture(run, title="ctamap capture", model=None):
     maps = []
     for path in sorted(run.glob("*.map.json.gz")):
         m = mapjson.load(str(path))
-        maps.append({"name": path.name, "device": m.get("capture_axis", {}).get("device", m.get("meta", {}).get("device")),
+        maps.append({"name": path.name, "device": info.gpu_identity(m)["device"],
                      "window": map_window(m, model["origin_ns"]), "html": render_html(m, title=path.name)})
     model["maps"] = maps
     data = json.dumps(model, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
