@@ -158,6 +158,7 @@ def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_p
     snapshot = json.loads((tmp_path/'capture.json').read_text())
     assert snapshot == capture_model(tmp_path)
     assert snapshot['pm_worker_wall_ns'] == {'decode': 1234}
+    assert snapshot['pm_worker_marker'] == 'pm-done'
     assert snapshot['counters'][0]['meta']['sampler_setup_ns'] == setup
     assert snapshot['status'] == 'unknown'
     page = (tmp_path/'index.html').read_text()
@@ -166,6 +167,17 @@ def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_p
     assert snapshot == embedded
     window = snapshot['maps'][0]['window']
     assert window['start'] == .333 and window['error_us'] == .075 and not window['correlations']
+
+
+def test_saved_window_is_not_worker_completion(tmp_path):
+    (tmp_path/'pm-saved').write_text(json.dumps({'worker_wall_ns': {'cleanup': 0, 'decode': 50}}))
+    saved = capture_model(tmp_path)
+    assert saved['pm_worker_marker'] == 'pm-saved' and saved['status'] == 'unknown'
+    assert saved['pm_worker_wall_ns'] == {'cleanup': 0, 'decode': 50}
+    (tmp_path/'pm-error').write_text(json.dumps({'error': 'context release failed'}))
+    failed = capture_model(tmp_path)
+    assert failed['status'] == 'failed' and 'context release failed' in failed['errors']
+    assert not failed['pm_worker_wall_ns']
 
 
 def test_map_only_device_is_selectable_without_claiming_activity(tmp_path):

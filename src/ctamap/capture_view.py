@@ -57,8 +57,16 @@ def _timeline(run):
         if report.get(key):
             errors.append(report[key])
     receipt = report.get("counters") or {}
-    if not report_path.exists() and (run / "pm-done").exists():
-        receipt = json.loads((run / "pm-done").read_text())
+    marker = None
+    if not report_path.exists():
+        for name in ("pm-error", "pm-done", "pm-saved"):
+            if (run / name).exists():
+                marker = name
+                receipt = json.loads((run / name).read_text())
+                if name == "pm-error":
+                    errors.append(receipt.get("error") or "PM worker failed.")
+                    report["status"] = "failed"
+                break
     requested = set(report.get("counter_devices", []))
     missing = requested.copy()
     failed = receipt.get("complete") is False or bool(receipt.get("errors"))
@@ -115,7 +123,7 @@ def _timeline(run):
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
-            "pm_worker_wall_ns": receipt.get("worker_wall_ns", {}),
+            "pm_worker_marker": marker, "pm_worker_wall_ns": receipt.get("worker_wall_ns", {}),
             "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
             "errors": errors}
 
@@ -231,6 +239,7 @@ const nativeCosts=allCounters.flatMap(c=>{
 if(stages.length||nativeCosts.length){
   $('#worker').hidden=false;
   const lines=stages.length?[stages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ')]:[];
+  if(D.pm_worker_marker==="pm-saved")lines.unshift("Intermediate window · session cleanup is recorded in the final window.");
   if(nativeCosts.length)lines.push(stages.length?'Sampler costs by device (already included in worker time):':'Sampler costs by device:',...nativeCosts);
   $('#worker p').innerText=[...lines,'Host durations, not added GPU step time.'].join('\n');
 }
