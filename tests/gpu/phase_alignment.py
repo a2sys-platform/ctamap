@@ -109,12 +109,13 @@ finally:
  tracer.close();sampler.close()
  (out/'report.json').write_text(json.dumps(report,indent=2))
 for row in report['runs']:
- assert all(v is not None and v<.01 for v in row['hot_time_outside_phase'].values()), row
+ check={k:v for k,v in row.items() if k!='boundaries_globaltimer'}
+ assert all(v is not None and v<.01 for v in row['hot_time_outside_phase'].values()), check
  assert not row['overflow'] and row['samples']>10
- assert min(row['barrier_order_margin_ns']+row['stamp_barrier_order_margin_ns']) >= -2000, row
- assert row['clock']['consistent'] and row['warp_boundary_max_error_ns']<2000, row
+ assert min(row['barrier_order_margin_ns']+row['stamp_barrier_order_margin_ns']) >= -2000, check
+ assert row['clock']['consistent'] and row['warp_boundary_max_error_ns']<2000, check
  for compute,memory in ((row['phases'][0],row['phases'][1]),(row['phases'][2],row['phases'][3])):
   assert min(compute['end_ns']-compute['start_ns'],memory['end_ns']-memory['start_ns'])>20000
-  assert compute['mean_pct']['fma_pct']>memory['mean_pct']['fma_pct']+10, row
-  assert memory['mean_pct']['dram_read_pct']>compute['mean_pct']['dram_read_pct']+10, row
+  assert compute['mean_pct']['fma_pct']>memory['mean_pct']['fma_pct']+10, check
+  assert memory['mean_pct']['dram_read_pct']>compute['mean_pct']['dram_read_pct']+10, check
 print('IN_KERNEL_PHASE_COUNTER_ALIGNMENT_PASS')

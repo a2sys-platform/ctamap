@@ -193,13 +193,13 @@ __device__ __forceinline__ void keep_first(long long* buf, St& s, unsigned L, lo
   s.r = sel(s.r, s.ln, s.r == 0 ? L : 32u, v);
   direct(buf, s, L, v);
 }
-// Skip discarded FIRST reads with a uniform decision across the active warp. The vote is necessary:
-// branching only the owning lane failed the all-warp timing check on H100. The ordered timer is unchanged.
+// Only the lane owning this word needs its first timestamp. Skip later reads without changing
+// the ordered timer, record layout, or ACC coverage.
 __device__ __forceinline__ void mark_first(long long* buf, St& s, unsigned L) {
 #if CTAMAP_DIRECT
   keep_first(buf, s, L, now(buf));  // preserve the diagnostic direct-store mode
 #else
-  if (__any_sync(__activemask(), s.ln == L && s.r == 0)) keep_first(buf, s, L, now(buf));
+  if (s.ln == L && s.r == 0) s.r = now(buf);
 #endif
 }
 __device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.r, s.ln, 0, (s.r & ~0xFFFFLL) | role1); }
