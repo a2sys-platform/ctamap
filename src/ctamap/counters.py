@@ -31,6 +31,7 @@ import math
 import os
 import subprocess
 from dataclasses import dataclass, field
+from time import perf_counter_ns
 from typing import Mapping, Optional, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -524,7 +525,10 @@ class PmSampler:
 
     def __init__(self, device: int = 0, metrics: Optional[Sequence[tuple[str, str]]] = None,
                  interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000, focus: str = "tensor"):
+        begin = perf_counter_ns()
         self.lib = _Lib.get()
+        loaded = perf_counter_ns()
+        open_ns = 0
         self.selection = {}
         if focus not in ("tensor", "fma"):
             raise ValueError(f"unknown counter focus: {focus}")
@@ -548,13 +552,20 @@ class PmSampler:
             if not self.metrics:
                 raise RuntimeError("no PM sampling metric accepted on this device")
             names = ",".join(m for _, m in self.metrics).encode()
+            opening = perf_counter_ns()
             self.h = self.lib.L.pms_open(device, names, self.interval_ns, hw_buffer, max_samples)
+            opened = perf_counter_ns()
+            open_ns += opened - opening
             if self.h >= 0:
                 break
             error = self.lib.err()
             if metrics is not None or probe is accepts or error.startswith("cuptiPmSamplingEnable:"):
                 raise RuntimeError(error)
             self.selection["config_retry"] = error
+        # Nested in worker setup. Selection includes fallback probes, open includes failed attempts.
+        self.selection["sampler_setup_ns"] = {"library": loaded - begin,
+                                              "selection": opened - loaded - open_ns,
+                                              "open": open_ns}
 
     def start(self, drain_ms: float = 0.0) -> None:
         """Start sampling. ``drain_ms`` > 0: a thread decodes the hardware buffer every ``drain_ms`` while sampling;
