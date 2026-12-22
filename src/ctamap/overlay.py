@@ -116,6 +116,7 @@ class Strips:
             lo, hi = self.windows.interior(A, B)
             first = np.searchsorted(self.t0, lo, "left")
             last = np.maximum(first, np.searchsorted(self.t1, hi, "right"))
+            full_sum = (self.cum[last] - self.cum[first]).sum(axis=0)
             full = (self.cumw[last] - self.cumw[first]).sum(axis=0)
         keep = i1 > i0
         if not keep.any():
@@ -146,6 +147,7 @@ class Strips:
                         "min": round(min(float(mins[k]), mean), 1) if np.isfinite(mins[k]) else None}
             if coverage:
                 out[lab]["coverage_pct"] = round(100 * float(C[k] / requested), 3)
+                out[lab]["full_bin_mean"] = round(float(full_sum[k] / full[k]), 1) if full[k] > 0 else None
                 out[lab]["full_bin_pct"] = round(100 * float(full[k] / requested), 3)
         return out or None
 

@@ -217,7 +217,9 @@ def test_full_bin_time_is_per_metric_and_matches_view():
     assert c["tensor_pct"]["full_bin_pct"] == 40
     assert c["dram_read_pct"]["coverage_pct"] == 60
     assert c["dram_read_pct"]["full_bin_pct"] == 0
-    full = []
-    view.counter_means(m["counters"], 0, 5, full=full)
+    full, means = [], []
+    view.counter_means(m["counters"], 0, 5, full=full, full_mean=means)
+    assert means == [c[label]["full_bin_mean"] for label in m["counters"]["labels"]] == [60, None]
+    assert c["tensor_pct"]["mean"] == 66
     assert full == [40, 0]
     assert ov.over([(0, 5), (6, 11)])["counters"]["tensor_pct"]["full_bin_pct"] == 20
