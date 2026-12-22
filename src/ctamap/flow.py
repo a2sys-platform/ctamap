@@ -96,8 +96,10 @@ def annotate(node, spec):
     roles = sorted({r[1] for rows in node.get("warps", {}).values() for r in rows})
     validate(spec, phases, roles)
     slot = Slot(node["name"], phases=tuple(phases[4:]), roles=tuple(roles), flow=spec)
+    ctas = ctas_from_map({"nodes": [node]})[0]
+
     def retained():
-        for cta in ctas_from_map({"nodes": [node]})[0]:
+        for cta in ctas:
             key = str(cta.cta)
             acc = defaultdict(list)
             for w, phase, us, count in node.get("acc", {}).get(key, []):
@@ -112,7 +114,10 @@ def annotate(node, spec):
     result = measure(slot, retained())
     if not result:
         raise ValueError("no retained warp measurements")
-    result["population"] = "retained map warps only"
+    kept = sum(bool(node["warps"].get(str(c.cta))) for c in ctas)
+    result["retained_ctas"] = kept
+    result["map_ctas"] = len(node["ctas"])
+    result["population"] = f"retained map warps only: {kept}/{result['map_ctas']} map CTAs"
     node["phase_flow"] = result
 
 
