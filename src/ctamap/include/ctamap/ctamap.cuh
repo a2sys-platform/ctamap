@@ -123,7 +123,7 @@
 namespace ctamap {
 __device__ __forceinline__ long long now() {
   long long t;
-  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t) :: "memory");
   return t;
 }
 __device__ __forceinline__ long long clk() {
@@ -136,7 +136,7 @@ __device__ __forceinline__ long long clk() {
 __device__ __forceinline__ long long now_after(float dep) {
   long long t;
   asm volatile("{ .reg .pred p; setp.ne.b32 p, %1, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
-               : "=l"(t) : "r"(__float_as_int(dep)));
+               : "=l"(t) : "r"(__float_as_int(dep)) : "memory");
   return t;
 }
 __device__ __forceinline__ unsigned lane() {

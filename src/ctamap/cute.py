@@ -73,9 +73,9 @@ class Stamp:
         from cutlass.cutlass_dsl import T
 
         if pred is None:
-            return llvm.inline_asm(T.i32(), [base], "{ " + body + "mov.u32 $0, 0; }", "=r,l",
+            return llvm.inline_asm(T.i32(), [base], "{ " + body + "mov.u32 $0, 0; }", "=r,l,~{memory}",
                                    has_side_effects=True, is_align_stack=False, asm_dialect=llvm.AsmDialect.AD_ATT)
-        return llvm.inline_asm(T.i32(), [base, pred], "{ " + body + "mov.u32 $0, 0; }", "=r,l,r",
+        return llvm.inline_asm(T.i32(), [base, pred], "{ " + body + "mov.u32 $0, 0; }", "=r,l,r,~{memory}",
                                has_side_effects=True, is_align_stack=False, asm_dialect=llvm.AsmDialect.AD_ATT)
 
     @staticmethod

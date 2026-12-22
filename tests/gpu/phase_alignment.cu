@@ -4,7 +4,13 @@
 CTAMAP_PHASES(sync0, compute0, sync1, memory0, sync2, compute1, sync3, memory1);
 CTAMAP_ROLES(worker);
 __device__ __forceinline__ unsigned long long timer() {
-  unsigned long long t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); return t;
+  unsigned long long t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t) :: "memory"); return t;
+}
+__device__ __forceinline__ unsigned long long timer_after(float dep) {
+  unsigned long long t;
+  asm volatile("{ .reg .pred p; setp.ne.b32 p, %1, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
+               : "=l"(t) : "r"(__float_as_int(dep)) : "memory");
+  return t;
 }
 extern "C" __global__ void phase_alignment(float* x, float* y, int n,
                                           unsigned long long* bounds CTAMAP_PARAM) {
@@ -14,7 +20,7 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
   for (int phase=0; phase<4; ++phase) {
     grid.sync();
     CTAMAP_PHASE_AT(sync0, phase*2);
-    if (threadIdx.x==0) bounds[blockIdx.x*8+phase*2]=timer();
+    if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2]=timer();
     if (!(phase&1)) {
       #pragma unroll 1
       for (int i=0; i<30000; ++i) {
@@ -28,10 +34,10 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
           asm volatile("st.global.wb.f32 [%0], %1;" :: "l"(y+i), "f"(v));
         }
     }
-    if (threadIdx.x==0) bounds[blockIdx.x*8+phase*2+1]=timer();
-    if (phase==0) CTAMAP_PHASE(compute0);
+    if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2+1]=timer_after(a+b+c+d);
+    if (phase==0) CTAMAP_PHASE_AFTER(compute0, a+b+c+d);
     if (phase==1) CTAMAP_PHASE(memory0);
-    if (phase==2) CTAMAP_PHASE(compute1);
+    if (phase==2) CTAMAP_PHASE_AFTER(compute1, a+b+c+d);
     if (phase==3) CTAMAP_PHASE(memory1);
   }
   y[blockIdx.x*blockDim.x+threadIdx.x]=a+b+c+d;
