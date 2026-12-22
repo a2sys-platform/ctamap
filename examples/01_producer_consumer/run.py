@@ -73,7 +73,9 @@ def main() -> int:
     sess = Session([Slot("scale", kind="elementwise", grid=(264,), stamped=False),
                     Slot("pc", kind="gemv_ws", grid=(a.ctas,), warps=PC_WARPS, phases=("load", "compute", "first_full",
                                                                                        "mainloop"),
-                         roles=("loader", "consumer")),
+                         roles=("loader", "consumer"),
+                         flow={"parallel": [[["loader", "waited", "end"],
+                                             ["consumer", "first_full", "mainloop"]]]}),
                     Slot("reduce", kind="reduce", grid=(red_ctas,), warps=RED_WARPS)], device=dev)
     launches = [("scale", "scale_kernel"), ("pc", "pc_kernel"), ("reduce", "reduce_kernel")]
     stream = torch.cuda.current_stream().cuda_stream

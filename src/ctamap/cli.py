@@ -104,6 +104,8 @@ def cmd_build(a) -> int:
     from .graph import Graph, infer
     from .record import Layout
 
+    if a.flow and not a.raw:
+        raise SystemExit("--flow requires --raw")
     if a.engine_dump:
         res = build_engine_dump(a.engine_dump, a.key, a.out, a.tag)
         c = res["clock"] or {}
@@ -133,6 +135,13 @@ def cmd_build(a) -> int:
     if not a.raw:
         raise SystemExit("build: give --raw RAW.json (from Session.save_raw) or --rewalk MAP")
     d = _load_json(a.raw)
+    if a.flow:
+        specs = _load_json(a.flow)
+        for slot in d["layout"]["slots"]:
+            if slot["name"] in specs:
+                slot["flow"] = specs.pop(slot["name"])
+        if specs:
+            raise SystemExit(f"unknown launch names: {list(specs)}")
     lay = Layout.from_json(d["layout"])
     words = d["words"]
     g = None
@@ -376,6 +385,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("build", help="raw stamps (+ edges, CUPTI) -> map; or re-walk a map")
     p.add_argument("--raw")
     p.add_argument("--rewalk")
+    p.add_argument("--flow", help="JSON object of launch name to phase flow declarations for --raw")
     p.add_argument("--edges")
     p.add_argument("--streams")
     p.add_argument("--cupti")

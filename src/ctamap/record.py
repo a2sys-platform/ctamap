@@ -67,6 +67,7 @@ class Slot:
     fmt: str = "ctamap1"
     cta_jobs: tuple = ()  # optional job name per linear CTA, independent of warp roles
     worker: str = ""  # optional launch label supplied by the engine
+    flow: Optional[dict] = field(default=None, hash=False)
 
     @property
     def ctas(self) -> int:
@@ -92,6 +93,7 @@ class Slot:
     def to_json(self) -> dict:
         return {"name": self.name, "kind": self.kind, "grid": list(self.grid), "warps": self.warps,
                 "phases": list(self.phases), "roles": list(self.roles), "stamped": self.stamped, "fmt": self.fmt,
+                **({"flow": self.flow} if self.flow else {}),
                 **({"worker": self.worker} if self.worker else {}),
                 **({"cta_jobs": list(self.cta_jobs)} if self.cta_jobs else {})}
 
@@ -99,7 +101,7 @@ class Slot:
     def from_json(cls, d: Mapping) -> "Slot":
         return cls(d["name"], d.get("kind", ""), tuple(d.get("grid", (1, 1, 1))), int(d.get("warps", 4)),
                    tuple(d.get("phases", ())), tuple(d.get("roles", ())), bool(d.get("stamped", True)),
-                   d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())), d.get("worker", ""))
+                   d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())), d.get("worker", ""), d.get("flow"))
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,9 @@ class Layout:
 
     def __post_init__(self):
         for s in self.slots:
+            if s.flow is not None:
+                from .flow import validate
+                validate(s.flow, s.all_phases, s.roles)
             if not isinstance(s.worker, str) or (s.worker and not s.worker.strip()):
                 raise ValueError(f"{s.name}: invalid worker label")
             if s.cta_jobs and (len(s.cta_jobs) != s.ctas or

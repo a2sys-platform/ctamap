@@ -613,6 +613,7 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             "ctas": (MI.grid_ctas(node) or len(node.get("ctas", []))) if cupti else len(node.get("ctas", [])),
             "source": "cupti" if cupti else "stamp", "start": round(t0, 3), "end": round(t1, 3), "us": round(t1 - t0, 3),
             "launch_index": order.index(name) if name in order else None, "launches_on_path": len(order),
+            "phase_flow": node.get("phase_flow"),
             "phases": node.get("phases", []), "roles": node.get("roles", []),
             "before": sname(prev_s), "after": sname(next_s), "segments": segs,
             "overlay": {**(ov.meta() if ov else {"labels": [], "gpus": 0}), "launch": over([(t0, t1)])},

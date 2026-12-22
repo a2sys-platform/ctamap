@@ -1,0 +1,42 @@
+import json
+from pathlib import Path
+
+import pytest
+from ctamap import flow, mapjson, summary, view
+from ctamap.record import Layout, Slot, WarpStamp, CtaStamp
+
+PHASES = ("issue", "pre", "ready", "result", "more")
+
+
+def test_observed_overlap_counts_and_dependency_limits():
+    w = dict(issue="issue", wait_begin="pre", wait_end="ready", work_begin="ready", work_end="result")
+    spec = {"series": {"steps": ["pre", "result"]}, "overflow": {"steps": "more"},
+            "windows": [w, dict(w, movable=True), dict(w, work_begin="issue", work_end="pre")]}
+    slot = Slot("copy", phases=PHASES, flow=spec)
+    slot = Layout.from_json(json.loads(json.dumps(Layout((slot,)).to_json()))).slots[0]
+    rows = tuple(WarpStamp(i, 0, (0, 0, None, 11000, 1000, 4000, end, 9000, more))
+                 for i, end, more in [(0, 7000, None), (1, 7000, 10000), (2, 3000, None), (3, None, None)])
+    ctas = [CtaStamp(0, 3, 0, 0, 0, None, 11000, rows)]
+    report = flow.measure(slot, ctas)
+    assert report["counts"][1] == {"phase": "steps", "source": "lower_bound", "warps_by_count": {"2": 1}}
+    unknown, independent, covered = report["windows"]
+    assert unknown["median_us"]["candidate_cap"] is None
+    assert independent["observed"] == 2 and independent["invalid"] == 1
+    assert independent["median_us"] == dict(wait=3., work_before_wait=0., candidate_cap=2.)
+    assert covered["median_us"]["work_before_wait"] == 3.
+    slot.flow["requires"] = [["ready", "result"]]
+    assert flow.measure(slot, ctas)["windows"][1]["median_us"]["candidate_cap"] == 0
+    with pytest.raises(ValueError, match="cyclic"):
+        flow.validate({"requires": [["pre", "ready"], ["ready", "pre"]]}, PHASES)
+
+
+def test_archived_warp_specialized_map():
+    m = mapjson.load(str(Path(__file__).parents[1]/"examples/data/example1_map.json.gz"))
+    n = next(n for n in m["nodes"] if n.get("acc"))
+    flow.annotate(n, {"parallel": [[["loader", "waited", "end"], ["consumer", "first_full", "mainloop"]]]})
+    f = summary.summarize(m)["phase_flow"][n["name"]]
+    assert f["counts"][0]["warps_by_count"] == {"8": 4}
+    assert f["counts"][1]["warps_by_count"] == {"8": 1}
+    assert f["parallel"][0]["overlap_us"] == [[34.786, 59.956]]
+    assert f["parallel"][0]["median_overlap_us"] == pytest.approx(25.170)
+    assert next(r for r in view.view_model(m)["nodes"] if r["flow"])["flow"] == f
