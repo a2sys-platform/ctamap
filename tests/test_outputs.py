@@ -270,3 +270,19 @@ def test_viewer_page_controls():
               "function spot("):
         assert s in h, s
     assert "@import" not in h and "url(" not in h and "src=" not in h.split("const D=")[0]
+
+
+def test_resource_comparison_survives_summary_and_drilldown():
+    from ctamap import codegen, summary
+
+    before = dict(regs=62, local_bytes=0, static_smem=8, dynamic_smem=4096, occupancy=3)
+    cg = codegen.compare(before, dict(before, local_bytes=32, dynamic_smem=8192, occupancy=2))
+    assert cg["smem_changed"] and cg["local_bytes_delta"] == 32 and "spills_added" not in cg
+    m = small_map()
+    m["perturbation"] = {"kernels": {"l0.gemm": {"codegen": cg, "stamped": True}}}
+    s = summary.summarize(m)
+    assert s["perturbation"]["codegen"]["l0.gemm"] == cg
+    nodes = {n["name"]: n for n in view.view_model(m)["nodes"]}
+    line = nodes["l0.gemm"]["resources"]
+    assert "max CTAs/SM 3 → 2" in line and "dynamic shared B/CTA 4096 → 8192" in line
+    assert line in summary.render_text(s) and "resources" not in nodes["l1.gemm"]

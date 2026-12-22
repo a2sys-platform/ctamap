@@ -30,6 +30,7 @@ from typing import Mapping, Optional
 from . import info as MI
 from .overlay import phase_spans
 from .perturb import flagged_kinds
+from .codegen import resource_line
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
            "#79706e", "#a0cbe8", "#8cd17d", "#b6992d", "#499894", "#e15759", "#ff9da7")
@@ -323,6 +324,11 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                                                                         "wait_producer")}})
     gaps = MI.compute_gaps(m)
     pert = whole.get("perturbation") or None
+    records = (pert or {}).get("kernels") or {}
+    for node in nodes:
+        record = next((records[node[k]] for k in ("name", "kernel", "kind") if node.get(k) in records), {})
+        if line := resource_line(record.get("codegen") or {}):
+            node["resources"] = line
     identity = MI.gpu_identity(whole)
     me = str(identity["rank"]) if identity["rank"] is not None else None
     rk = whole.get("ranks") or ranks
@@ -648,7 +654,7 @@ function tables(){
  const p=D.pert;
  if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Kernel overhead<span class='sub'>CUPTI, median</span></h3>"+
   "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>Δ µs</th><th>Δ %</th>"+
-  "<th>own delta %</th><th>regs</th><th>occupancy</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
+  "<th>own delta %</th><th>regs/thread</th><th>max CTAs/SM</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
   " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+(v.unstamped_us?.toFixed(3)??"—")+"</td><td>"+
   (v.stamped_us?.toFixed(3)??"—")+"</td><td>"+signed(v.delta_us,3)+"</td><td>"+signed(v.delta_pct,2)+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
   "</td><td>"+(cg.regs?esc(cg.regs.join(" → ")):"-")+
@@ -1151,7 +1157,7 @@ function kernelTiming(n){
  const key=[n.name,n.kernel,n.kind].find(k=>k!=null&&Object.hasOwn(ks,k));
  const v=key==null?null:ks[key],a=v?.unstamped_us,b=v?.stamped_us;
  if(!Number.isFinite(a)||!Number.isFinite(b))
-  return "<p class='muted'>Kernel overhead · "+(!v?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
+  return "<p class='muted'>Kernel overhead · "+(a==null&&b==null?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
  const delta=v.delta_us??(b-a),pct=a>0?(v.delta_pct??100*delta/a):null;
  const hint="Median CUPTI duration · "+key+(v.n?" · samples "+v.n.join(" → "):"");
  return '<p title="'+esc(hint)+'"><b>'+(v.stamped===false?"Control":"Kernel overhead")+"</b> · "+
@@ -1172,6 +1178,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   (segs.length?"<span class='chip' style='color:"+RED+"'>on the critical path</span>":"<span class='chip'>not on the path</span>")+
   (n.opaque?"<span class='chip' title='no named phases: the map cannot see inside'>opaque</span>":"")+(n.comm?"<span class='chip'>communication</span>":"")+
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
+ if(n.resources)h+="<p><b>Original → stamped</b> · "+esc(n.resources)+"</p>";
  h+=kernelTiming(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
   esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+

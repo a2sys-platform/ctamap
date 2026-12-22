@@ -16,6 +16,7 @@ from . import info, overlay
 from .diff import segments
 from .mapjson import inverted_segments
 from .perturb import flagged_kinds
+from .codegen import resource_line
 
 SCHEMA = "ctamap.summary/1"
 FIX = {
@@ -229,6 +230,8 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                   if clk else None),
         "warp_clock": info.phase_clock_evidence(m),
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
+                          "codegen": {k: v["codegen"] for k, v in (pert.get("kernels") or {}).items()
+                                      if v.get("codegen")},
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
         "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage, "interval_ns": cnt.get("interval_ns"),
@@ -306,6 +309,9 @@ def render_text(s: Mapping) -> str:
                  f"{', '.join(pt['flagged_kernels']) or 'none'}")
     else:
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+    for name, cg in ((pt or {}).get("codegen") or {}).items():
+        if line := resource_line(cg):
+            L.append(f"build {name}: {line}")
     L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
     coverage = mp.get("phase_coverage")
     if coverage:
