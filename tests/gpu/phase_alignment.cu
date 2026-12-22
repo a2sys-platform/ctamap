@@ -30,11 +30,22 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
     if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2]=reference_start;
     if (phase == 0) CTAMAP_PHASE_FIRST(sync0);  // verify retention without delaying its reference
     if (!(phase&1)) {
+#ifdef CTAMAP_TEST_TENSOR
+      // Packed FP16 operands, FP32 accumulators. Consume all outputs in timer_after.
+      unsigned h = 0x24002400;
+      #pragma unroll 1
+      for (int i=0; i<8000; ++i) {
+        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                     "{%0,%1,%2,%3}, {%4,%4,%4,%4}, {%4,%4}, {%0,%1,%2,%3};"
+                     : "+f"(a), "+f"(b), "+f"(c), "+f"(d) : "r"(h));
+      }
+#else
       #pragma unroll 1
       for (int i=0; i<30000; ++i) {
         a=fmaf(a, .99999f, .001f); b=fmaf(b, .99999f, .002f);
         c=fmaf(c, .99999f, .003f); d=fmaf(d, .99999f, .004f);
       }
+#endif
     } else {
       for (int repeat=0; repeat<4; ++repeat)
         for (int i=blockIdx.x*blockDim.x+threadIdx.x; i<n; i+=gridDim.x*blockDim.x) {
