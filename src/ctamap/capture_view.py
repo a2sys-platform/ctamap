@@ -36,12 +36,27 @@ def capture_model(run):
     for key in ("error", "build_error"):
         if report.get(key):
             errors.append(report[key])
+    receipt = report.get("counters") or {}
+    requested = set(report.get("counter_devices", []))
+    missing = requested.copy()
+    failed = receipt.get("complete") is False or bool(receipt.get("errors"))
+    for message in receipt.get("errors", []):
+        if message not in errors:
+            errors.append(message)
+    if receipt.get("complete") is False:
+        errors.append("PM worker did not complete; retained samples are partial evidence.")
     for path in sorted(run.glob("counters-device-*.json")):
         try:
-            timeline = load_capture(path, int(path.stem.split("-")[-1]))
-        except (ValueError, KeyError, TypeError) as exc:
+            device = int(path.stem.split("-")[-1])
+            missing.discard(device)
+            timeline = load_capture(path, device)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            failed = True
             errors.append(f"{path.name}: {exc}")
             continue
+        if not len(timeline):
+            errors.append(f"GPU {device}: PM file contains no samples.")
+        failed |= not len(timeline) or timeline.overflow
         strips = timeline.strips(origin, span * 1000)
         provenance = evidence(strips, span)
         # These are the original PM timestamps, not an inferred offset or a separate-run warp.
@@ -50,10 +65,16 @@ def capture_model(run):
         errors.extend(f"GPU {timeline.meta.get('device')}: {message}" for message in provenance["warnings"])
         if len(timeline) and not strips["samples"]:
             errors.append(f"{path.name}: PM timestamps do not overlap the activity window; no offset inferred.")
+    for device in sorted(missing):
+        errors.append(f"GPU {device}: requested PM file missing.")
+    status = report.get("status", "unknown")
+    if status == "complete" and (missing or failed):
+        status = "partial"
     return {"lanes": [{"gpu": k[0], "pid": k[1], "stream": k[2], "rows": sorted(v)}
                       for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
-            "kernels": len(rows), "gpus": len(per_device), "status": report.get("status", "unknown"),
+            "kernels": len(rows), "gpus": len(per_device), "status": status,
+            "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
             "errors": errors}
 
 

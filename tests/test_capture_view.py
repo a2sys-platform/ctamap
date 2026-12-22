@@ -56,3 +56,27 @@ def test_map_link_uses_exact_capture_origin_process_and_device():
     assert map_window(m, base) == {'gpu': 7, 'pid': 99, 'start': 1.234, 'end': 3.234,
                                           'error_us': .432, 'correlations': []}
     assert map_window({'span_us': 2}, base) is None
+
+
+def test_incomplete_pm_is_not_a_zero_or_a_sampling_gap(tmp_path):
+    (tmp_path/'kernels-1.json').write_text(json.dumps({'pid': 1, 'records': [
+        ['compute', 100, 200, 1, 2, 0, 0, [1,1,1], [32,1,1]]]}))
+    report = {'status': 'complete', 'counter_devices': [0, 1, 2]}
+    raw = dict(metrics=['dram'], labels=['dram_read_pct'], t0=[100], t1=[200], values=[[0]],
+               meta={'pass': 'same', 'device': 0})
+    (tmp_path/'counters-device-0.json').write_text(json.dumps(raw))
+    raw['meta']['device'] = 1
+    raw['values'] = []
+    (tmp_path/'counters-device-1.json').write_text(json.dumps(raw))
+    (tmp_path/'profile.json').write_text(json.dumps(report))
+    model = capture_model(tmp_path)
+    assert model['status'] == 'partial'
+    assert model['missing_counter_devices'] == [2]
+    assert [c['gpu'] for c in model['counters']] == [0]
+    assert model['counters'][0]['samples'] == [[0, .1, 0]]
+    assert any('inconsistent PM' in e for e in model['errors'])
+    assert 'GPU 2: requested PM file missing.' in render_capture(tmp_path, model=model)
+    report.update(status='failed', counters={'complete': False, 'errors': ['worker exited 3']})
+    (tmp_path/'profile.json').write_text(json.dumps(report))
+    model = capture_model(tmp_path)
+    assert model['status'] == 'failed' and 'worker exited 3' in model['errors']
