@@ -258,9 +258,10 @@ def test_multi_window_worker_costs_preserve_order_and_incomplete_receipts(tmp_pa
                   stop=3, decode=10, save=2, postprocess=4, cleanup=0)
     windows = [dict(worker_wall_ns=stages), {}, dict(worker_wall_ns=dict(stages, setup=0, cleanup=7))]
     parent = dict(collector_env=50, pm_ready_wait=5, pm_drain=7)
-    (tmp_path/'profile.json').write_text(json.dumps(dict(parent_wall_ns=parent, pm_worker_startup_ns=40, counters=dict(windows=windows))))
+    (tmp_path/'profile.json').write_text(json.dumps(dict(parent_wall_ns=parent, pm_worker_startup_ns=40, pm_start_to_arm_ns=9, counters=dict(windows=windows))))
     model = capture_model(tmp_path)
     assert model['parent_wall_ns'] == parent and model['pm_worker_startup_ns'] == 40
+    assert model['pm_start_to_arm_ns'] == 9
     first, missing, final = model['pm_worker_windows']
     assert first['pm_worker_cost_ns']['before_sampling'] == 102
     assert missing['pm_worker_cost_ns'] is None

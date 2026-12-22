@@ -162,6 +162,7 @@ def _timeline(run):
             "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
             "pm_worker_startup_ns": report.get("pm_worker_startup_ns"),
+            "pm_start_to_arm_ns": report.get("pm_start_to_arm_ns"),
             "parent_wall_ns": report.get("parent_wall_ns", {}),
             "pm_worker_windows": [{"pm_worker_wall_ns": w.get("worker_wall_ns", {}),
                                    "pm_worker_cost_ns": _worker_costs(w.get("worker_wall_ns"))}
@@ -310,6 +311,8 @@ const workerRows=D.pm_worker_windows?.length?D.pm_worker_windows.flatMap((w,i)=>
  return [`Window ${i+1} · pm-${i}`,...(costs.length?costs:['No timing recorded'])];
 }):workerLines(D,allCounters);
 const parentStages=Object.entries(D.parent_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns)&&ns>=0);
+if(Number.isFinite(D.pm_start_to_arm_ns)&&D.pm_start_to_arm_ns>=0)
+  workerRows.unshift(`PM start to Activity arm request ${(D.pm_start_to_arm_ns/1e6).toFixed(3)} ms (within sampling window)`);
 if(Number.isFinite(D.pm_worker_startup_ns)&&D.pm_worker_startup_ns>=0)
   workerRows.unshift(`PM process launch to setup ${(D.pm_worker_startup_ns/1e6).toFixed(3)} ms (before CUDA setup)`);
 if(parentStages.length){
