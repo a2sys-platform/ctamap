@@ -129,7 +129,9 @@ class Strips:
         if coverage:
             # Per-metric coverage from bins wholly inside the clock margin.
             first, last = self.full_ranges(A, B)
-            full = (self.cumw[last] - self.cumw[first]).sum(axis=0)
+            per_interval = self.cumw[last] - self.cumw[first]
+            full = per_interval.sum(axis=0)
+            supported = np.count_nonzero(per_interval > 0, axis=0)
             # Coverage is per warp interval. Device measurements are shared: count a bin
             # once, and only after testing containment in each individual interval.
             first, last = self.distinct_ranges(first, last)
@@ -166,6 +168,7 @@ class Strips:
             if coverage:
                 out[lab]["coverage_pct"] = round(100 * float(C[k] / requested), 3)
                 out[lab]["full_bin_count"] = int(count[k])
+                out[lab]["intervals_with_full_bin"] = int(supported[k])
                 out[lab]["full_bin_mean"] = round(float(full_sum[k] / unique[k]), 1) if count[k] else None
                 out[lab]["full_bin_pct"] = round(100 * float(full[k] / requested), 3)
         return out or None
@@ -202,6 +205,8 @@ class Overlay:
         (per-GPU means; only with rank_counters)}."""
         ivs = [(a, b) for a, b in ivs if a is not None and b is not None and b > a]
         out = {"counters": (self.me.stats(ivs, coverage=True) if self.me else None) or {}}
+        if self.me:
+            out["positive_intervals"] = len(ivs)
         if self.me and ivs:
             out["intervals_without_full_sample"] = sum(not self.me.windows.contains_bin(a, b) for a, b in ivs)
         if self.interval_ns:
@@ -568,6 +573,13 @@ def table_header(ov: Mapping, first: str, width: int, extra: str = "") -> str:
     return f"  {first:<{width}}{extra}{cols}{'  | GPUs' if rk else ''}{rk}"
 
 
+def _phase_support(row):
+    n = row.get("positive_intervals")
+    if not n:
+        return "—"
+    return f"{n - row['intervals_without_full_sample']}/{n}"
+
+
 def sample_flags(row, labels):
     c = row.get("counters") or {}
     incomplete = any(c.get(label, {}).get("coverage_pct", 0) < 100 for label in labels)
@@ -590,6 +602,8 @@ def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") 
 SAMPLE_LEGEND = (
     "  ~ includes intervals shorter than one sample. ? incomplete metric coverage. Means use measured time only.",
     "  * at least one interval lacks a full counter sample after any stamp-clock margin.",
+    "  full/n = retained positive warp intervals containing a full device sample (any metric) / total. "
+    "Means include partial bins, not warp utilization.",
 )
 
 
@@ -657,9 +671,10 @@ def render_text(ov: Mapping) -> list:
         for k in ov["phases"]:
             lanes = ", ".join(f"{ln} {d['warps']} warps ({'+'.join(d['roles'])})" for ln, d in k["lanes"].items())
             L.append(f"  {k['kind']}: {k['launches']} launches, {k['ctas']} CTAs on the path; {lanes}")
-            L.append(table_header(ov, "  lane    phase", W - 2, f"{'µs':>9}"))
+            width = 13 + _width([r["phase"] for r in k["rows"]], 10, 32)
+            L.append(table_header(ov, "  lane    phase", width, f"{'µs':>9}{'full/n':>11}"))
             for r in k["rows"]:
-                L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", W - 2, r, f"{r['us']:9.2f}"))
+                L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", width, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
     h = ov.get("hbm_idle")
     if h:
         if h.get("has_full_sample") is False and h.get("eligible_us"):
@@ -788,7 +803,7 @@ def render_launch(d: Mapping) -> str:
         for ln in j["lanes"]:
             L.append(f"    CTA {ln['cta']}{' (on the path)' if ln['on_path'] else ''} {ln['lane']} lane, "
                      f"{ln['warps']} warps ({'+'.join(ln['roles'])}); phase = previous mark .. its mark:")
-            L.append(table_header(ov, "    phase      start", 28, f"{'µs':>9}"))
+            L.append(table_header(ov, "    phase      start", 28, f"{'µs':>9}{'full/n':>11}"))
             for r in ln["rows"]:
-                L.append(table_row(ov, f"    {r['phase']:<10} {r['start']:.2f}", 28, r, f"{r['us']:9.2f}"))
+                L.append(table_row(ov, f"    {r['phase']:<10} {r['start']:.2f}", 28, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
     return "\n".join(L)

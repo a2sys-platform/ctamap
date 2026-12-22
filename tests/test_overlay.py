@@ -246,6 +246,10 @@ def test_overlapping_warps_share_bins_but_cannot_join_partial_samples():
     ov = overlay.Overlay({"counters": c})
     # The last two intervals together cover the last bin, but neither contains it.
     rows = ov.over([(1, 3), (0, 3), (1, 3), (3, 4), (4, 5)])["counters"]
+    partial = ov.over([(0, 1), (1, 3), (1, 3), (4, 5), (5, 5)])
+    assert partial["positive_intervals"] == 4 and overlay._phase_support(partial) == "3/4"
+    assert partial["counters"]["tensor_pct"]["intervals_with_full_bin"] == 3
+    assert partial["counters"]["dram_read_pct"]["intervals_with_full_bin"] == 2
     assert rows["tensor_pct"]["full_bin_count"] == 2
     assert rows["tensor_pct"]["full_bin_mean"] == 50
     assert rows["tensor_pct"]["full_bin_pct"] == 77.778

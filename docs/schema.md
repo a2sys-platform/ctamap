@@ -92,7 +92,9 @@ in the same sample unless `basis` is `read_only_proxy`. Missing support yields n
 the threshold), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`, `dram_read_low_pct`: during the kind's
 work segments on the path), `phases` (per kernel kind with warp records on the path: `kind`, `launches`, `ctas`, `lanes` (`compute` /
 `loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median span,
-`warp_intervals` = number of individual warp spans used for counter queries,
+`warp_intervals` = retained individual warp spans, `positive_intervals` = those with nonzero duration.
+Text `full/n` counts positive spans containing a full device sample for any metric; each metric's
+`intervals_with_full_bin` counts only spans with valid data for that metric,
 `path_work_overlap_us` = summed intersection with each CTA's own path work (lanes can overlap),
 `at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (text `hbm_idle_on_waits`; only the times when
 no compute span is recorded or the path waits. `us` counts low reads and writes in complete samples inside a
