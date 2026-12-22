@@ -282,3 +282,43 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+def test_bracket_clocks_without_tracing_workload(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from ctamap import nvrtc
+    from ctamap.cupti import KernelRec
+    from ctamap.profile_build import attach_sampled_counters
+
+    monkeypatch.delenv('CUDA_INJECTION64_PATH', raising=False)
+    monkeypatch.setattr(nvrtc, '_cu', lambda: SimpleNamespace(CUstream=int, cuStreamSynchronize=lambda _: (0,)))
+    probe = object.__new__(nvrtc.ClockProbe)
+    probe.stamps = SimpleNamespace(numel=lambda: 2, device=SimpleNamespace(index=0))
+    probe.kernel = SimpleNamespace(name='probe')
+    probe.collect = lambda: dict(pid=1, device=0, kernel='probe', stamps=[100, 4000])
+    base = 1_700_000_000_000_000_000
+    events = []
+    tracer = SimpleNamespace(enabled=False, start=lambda: events.append('start'), close=lambda: events.append('stop'))
+    times = iter([base+100, base+4000])
+    def records():
+        t = next(times)
+        return [KernelRec('probe', t-50, t+50), KernelRec('other', t, t+50)]
+    tracer.collect = records
+    probe.enqueue = lambda stream, start, size: events.append((start, size))
+    with probe.bracket(tracer, 0) as probes:
+        events.append('workload')
+    assert events == ['start', (0, 1), 'stop', 'workload', 'start', (1, 1), 'stop']
+    timeline = counters.Timeline(['m'], ['tensor_pct'], [base+1000], [base+3000], [[75]],
+                                 meta={'pass': 'same', 'device': 0})
+    counters.save(timeline, str(tmp_path/'counters-device-0.json'))
+    doc = {'_origin_ns': 1000, 'span_us': 2, 'meta': {'target': 'op'}}
+    attach_sampled_counters(tmp_path, doc, probes, {})
+    assert doc['capture_axis']['stamp_clock']['error_bound_ns'] == 50
+    assert 'correlations' not in doc['capture_axis']
+    assert doc['counters']['samples'] == [[0, 2, 75]]
+    assert not doc['counters']['meta']['alignment']['verified']
+    with pytest.raises(ValueError, match='bracket'):
+        attach_sampled_counters(tmp_path, dict(doc, _origin_ns=5000), probes, {})
+    with pytest.raises(ValueError, match='consistent offset'):
+        attach_sampled_counters(tmp_path, doc, dict(probes, stamps=[100, 5000]), {})

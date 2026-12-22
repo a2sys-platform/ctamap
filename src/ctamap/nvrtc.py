@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
@@ -191,7 +192,7 @@ def kernel_pair(src: str, name: str, warps: int = 4, **kw) -> tuple:
 class ClockProbe:
     """Prepare outside capture; enqueue probes inside capture to bound the stamp-to-CUPTI offset.
 
-    The same process's native collector must be armed. collect() returns the metadata
+    For enqueue(), arm the native collector. For bracket(), use an idle Python tracer. collect() returns the metadata
     accepted by Session.save_raw(extra={'clock_probes': ...}). Probes perturb the workload;
     place them before/after the kernel under study, not inside its measured interval.
     """
@@ -216,3 +217,37 @@ class ClockProbe:
     def collect(self):
         return {'pid': os.getpid(), 'device': self.stamps.device.index,
                 'kernel': self.kernel.name, 'stamps': self.stamps.cpu().tolist()}
+
+    @contextmanager
+    def bracket(self, tracer, stream):
+        """Use with KernelTracer(enabled=False), without injection. Synchronize the
+        workload before leaving the block. Save the yielded dict after exit as
+        clock_probes. Only the two calibration runs enable kernel activity.
+        """
+        if tracer.enabled or os.environ.get("CUDA_INJECTION64_PATH"):
+            raise RuntimeError("clock bracketing requires an idle, exclusive activity tracer")
+        count = self.stamps.numel()
+        if count < 2:
+            raise ValueError("clock bracketing needs probes on both sides")
+        intervals = []
+
+        def sample(start, size):
+            tracer.start()
+            try:
+                self.enqueue(stream, start, size)
+                cu = _cu()
+                _ck(cu.cuStreamSynchronize(cu.CUstream(int(stream))), "clock probe synchronization")
+                rows = sorted((r.start, r.end) for r in tracer.collect()
+                              if r.name == self.kernel.name and r.device == self.stamps.device.index)
+            finally:
+                tracer.close()
+            if len(rows) != size:
+                raise RuntimeError(f"clock probes: {len(rows)} activity records for {size} stamps")
+            intervals.extend(rows)
+
+        result = {}
+        half = count // 2
+        sample(0, half)
+        yield result
+        sample(half, count - half)
+        result.update(self.collect(), intervals=intervals, split=half)
