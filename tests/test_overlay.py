@@ -290,3 +290,13 @@ def test_kind_counts_distinct_path_ctas_with_disjoint_lane_roles():
     group = overlay.kind_phases(m, overlay.Overlay(m), ["big_gemm"])[0]
     assert group["ctas"] == group["launches"] == 2
     assert all(r["ctas"] == 1 for r in group["rows"])
+
+
+def test_item_requires_joint_read_write_support_and_excludes_edges():
+    m = synth()
+    m["counters"] = {"labels": ["dram_read_pct", "dram_write_pct"],
+                     "samples": [[0, 20, 1, 1], [20, 30, 1, 80], [30, 40, 1, None], [40, 60, 1, 1]]}
+    rows = summary.summarize(m)["overlay"]["top_segments"]
+    bins = {r["segment"]: r["dram_full_bins"] for r in rows}
+    assert bins["work l0.gemm"] == {"basis": "read_and_write", "covered_us": 30, "low_us": 20}
+    assert bins["work l0.attn"]["low_us"] is None

@@ -81,7 +81,12 @@ of the path, `nodes`, `cupti`; `opaque` = at least 5 % of the path), `clock`, `p
 Key order is fixed. `by_kind[].slot_detail` splits slot time into `before_start_us`, `resident_us`
 and `unresolved_us`; `same_launch` and `unknown_holder` count segments by inferred predecessor.
 
-`overlay`: the counter strips over the summary's items. `labels`, `short` (label -> column name), `interval_ns`,
+`overlay`: the counter strips over the summary's items. For segments and kinds, `dram_full_bins` reports
+`low_us` / `covered_us` inside complete samples after the clock margin. Both reads and writes must be low
+in the same sample unless `basis` is `read_only_proxy`. Missing support yields null, not zero. The older
+`dram_read_low_pct` includes boundary samples and measures reads alone.
+
+`labels`, `short` (label -> column name), `interval_ns`,
 `gpus` (strips on this map: 1, or every GPU's from `rank_counters`), `rank`, `low_threshold_pct` (`--hbm-low`);
 `top_segments` (`segment`, `us`, `counters`, `ranks`, `dram_read_low_pct`: % of the segment's time with DRAM read below
 the threshold), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`, `dram_read_low_pct`: during the kind's

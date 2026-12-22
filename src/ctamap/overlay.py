@@ -105,6 +105,15 @@ class Strips:
         first = np.searchsorted(self.t0, lo, "left")
         return first, np.maximum(first, np.searchsorted(self.t1, hi, "right"))
 
+    @staticmethod
+    def distinct_ranges(first, last):
+        if len(first) > 1:
+            order = np.argsort(first)
+            first, last = first[order], last[order]
+            first[1:] = np.maximum(first[1:], np.maximum.accumulate(last[:-1]))
+            first = np.minimum(first, last)
+        return first, last
+
     def stats(self, ivs: Sequence[tuple], *, coverage=False) -> Optional[dict]:
         """{label: {"mean", "min"}} over the intervals (µs), or None when no sample covers them. ``mean``: time-weighted
         over all intervals; ``min``: for one interval the lowest sample inside it, for several (launches) the lowest
@@ -123,11 +132,7 @@ class Strips:
             full = (self.cumw[last] - self.cumw[first]).sum(axis=0)
             # Coverage is per warp interval. Device measurements are shared: count a bin
             # once, and only after testing containment in each individual interval.
-            if len(first) > 1:
-                order = np.argsort(first)
-                first, last = first[order], last[order]
-                first[1:] = np.maximum(first[1:], np.maximum.accumulate(last[:-1]))
-                first = np.minimum(first, last)
+            first, last = self.distinct_ranges(first, last)
             unique = (self.cumw[last] - self.cumw[first]).sum(axis=0)
             full_sum = (self.cum[last] - self.cum[first]).sum(axis=0)
             count = (self.valid_count[last] - self.valid_count[first]).sum(axis=0)
@@ -492,17 +497,33 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
     span = float(m.get("span_us") or 0.0)
     rd_low = _intersect(low_intervals(ov.me, "dram_read_pct", hbm_low), [[0.0, span]]) if ov.me else []
     has_rd = "dram_read_pct" in ov.labels
-    seg_rows = [{"segment": r["segment"], "us": r["us"], **ov.over(segs.get(r["segment"], [])),
-                 "dram_read_low_pct": low_share(segs.get(r["segment"], []), rd_low) if has_rd else None}
+    channels = [ov.labels.index(k) for k in ("dram_read_pct", "dram_write_pct") if k in ov.labels]
+    if has_rd:
+        valid = ov.me.ok[:, channels].all(axis=1)
+        low = valid & (ov.me.v[:, channels] < hbm_low).all(axis=1)
+        widths = (ov.me.t1 - ov.me.t0)[:, None]
+        times = np.vstack([np.zeros((1, 2)), np.cumsum(np.column_stack((valid, low)) * widths, axis=0)])
+
+    def item(ivs):
+        row = ov.over(ivs)
+        read = row["counters"].get("dram_read_pct", {})
+        row["dram_read_low_pct"] = low_share(ivs, rd_low) if read.get("coverage_pct") == 100 else None
+        if has_rd and ivs:
+            # Require both metrics in the same sample, not two averages across different times.
+            a, b = np.asarray(ivs).T
+            first, last = ov.me.distinct_ranges(*ov.me.full_ranges(a, b))
+            covered, low_us = (times[last] - times[first]).sum(axis=0)
+            row["dram_full_bins"] = {"basis": "read_and_write" if len(channels) == 2 else "read_only_proxy",
+                                     "covered_us": round(float(covered), 3),
+                                     "low_us": round(float(low_us), 3) if covered else None}
+        return row
+
+    seg_rows = [{"segment": r["segment"], "us": r["us"], **item(segs.get(r["segment"], []))}
                 for r in top_segments]
     kind_rows = []
     for r in by_kind:
         ivs = kw.get(r["kind"], [])
-        kind_rows.append({"kind": r["kind"], "work_us": round(_len(ivs), 3), "segments": len(ivs), **ov.over(ivs),
-                          "dram_read_low_pct": low_share(ivs, rd_low) if has_rd else None})
-    for row in seg_rows + kind_rows:
-        if row["counters"].get("dram_read_pct", {}).get("coverage_pct", 0) < 100:
-            row["dram_read_low_pct"] = None
+        kind_rows.append({"kind": r["kind"], "work_us": round(_len(ivs), 3), "segments": len(ivs), **item(ivs)})
     nph = min(top, 5)
     phased = []
     nodes = {n["name"]: n for n in m.get("nodes", [])}
@@ -592,11 +613,17 @@ def render_text(ov: Mapping) -> list:
     thr = ov.get("low_threshold_pct", HBM_LOW_PCT)
     lowcol = "dram_read_low_pct" in (ov["top_segments"][0] if ov["top_segments"] else {}) and "dram_read_pct" in \
         ov["labels"]
-    lh = f"{f'rd<{thr:g}%':>8}" if lowcol else ""
+    strict = any("dram_full_bins" in r for r in ov["top_segments"] + ov["by_kind"])
+    lh = ("  low/seen µs" if strict else f"{f'rd<{thr:g}%':>8}") if lowcol else ""
 
     def lc(r: Mapping) -> str:
         if not lowcol:
             return ""
+        if strict:
+            bins = r.get("dram_full_bins", {})
+            low = bins.get("low_us")
+            cell = "-" if low is None else f"{low:.1f}/{bins['covered_us']:.1f}"
+            return f"{cell:>{len(lh)}}"
         v = r.get("dram_read_low_pct")
         return f"{'-' if v is None else f'{v:.0f}%':>8}"
 
@@ -611,7 +638,10 @@ def render_text(ov: Mapping) -> list:
         partial = [f"{k} {t:g} µs" for k, t in dl.get("covered_us_by_metric", {}).items() if t < dl["step_us"]]
         cov = "; partial coverage: " + ", ".join(partial) if partial else ""
         L.append(f"dram_low (whole step, this GPU, whatever ran): {'; '.join(parts)}{cov}")
-        if lowcol:
+        if lowcol and strict:
+            basis = "read and write each" if "dram_write_pct" in ov["labels"] else "writes unknown; rd"
+            L.append(f"  low/seen µs: {basis}<{thr:g}% / valid complete bins inside each item; - means no full sample.")
+        elif lowcol:
             L.append(f"  per item: column rd<{thr:g}% below = share of the item's time with DRAM read < {thr:g}%")
     W = _width([r["segment"] for r in ov["top_segments"]] + [r["kind"] for r in ov["by_kind"]], 24, 56)
     L.append("overlay_top_segments:")
