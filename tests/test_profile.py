@@ -173,17 +173,18 @@ time.sleep(.1)
     original = subprocess.Popen
     def launch(argv, **kwargs):
         if argv[1:3] == ['-m', 'ctamap.counter_capture']:
-            assert argv[-1] == 'fma'
+            assert argv[-2:] == ['fma', '40000']
             argv = [sys.executable, str(worker), *argv[3:]]
         return original(argv, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', launch)
     run = tmp_path / 'run'
     assert P.run_profile([sys.executable, str(engine)], str(run), arm_when=str(run/'engine-ready'), window_ms=30,
-                         collect_timeout_s=2, max_s=5, build=False, counter_devices=[0], counter_focus="fma") == (1 if failure else 0)
+                         collect_timeout_s=2, max_s=5, build=False, counter_devices=[0], counter_focus="fma", counter_image_samples=40000) == (1 if failure else 0)
     result = json.loads((run/'profile.json').read_text())
     assert result['counters']['files'] == ['counters-device-0.json']
     assert result['counter_devices'] == [0]
     assert result['counter_focus'] == 'fma'
+    assert result['counter_image_samples'] == 40000
     assert result['hook']['seen'] == result['hook']['done'] and result['hook']['done']
     assert not result['collection_errors']
     if failure:
@@ -194,6 +195,9 @@ time.sleep(.1)
 
 
 def test_invalid_counter_devices_never_start_workload(tmp_path):
+    for devices, size in [([], 40000), ([0], 0), ([0], 2**32)]:
+        assert P.run_profile(['must-not-run'], str(tmp_path/'run'), counter_devices=devices,
+                             counter_image_samples=size) == 2
     assert P.run_profile(['must-not-run'], str(tmp_path/'run'), counter_devices=[0, 0]) == 2
     assert not (tmp_path/'run').exists()
 

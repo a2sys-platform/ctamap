@@ -16,7 +16,8 @@ def _write(path, data):
     temporary.replace(path)
 
 
-def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False, focus: str = "tensor"):
+def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False, focus: str = "tensor",
+            image_samples: int | None = None):
     samplers, contexts, active = [], {}, []
     driver = None
     # Worker wall time only. These are neither GPU timestamps nor workload slowdown.
@@ -39,7 +40,8 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
             check(driver.cuDevicePrimaryCtxRetain(ctypes.byref(context), device))
             contexts[device] = context
             check(driver.cuCtxSetCurrent(context))
-            samplers.append(PmSampler(device, interval_ns=interval_ns, focus=focus))
+            options = {} if image_samples is None else {"max_samples": image_samples}
+            samplers.append(PmSampler(device, interval_ns=interval_ns, focus=focus, **options))
             missing = {'dram_read_pct', 'dram_write_pct', 'tensor_pct' if focus == 'tensor' else 'fma_pct'} - {
                 label for label, _ in samplers[-1].metrics}
             if missing:
@@ -118,4 +120,5 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
 
 if __name__ == '__main__':
     sys.exit(collect(Path(sys.argv[1]), [int(x) for x in sys.argv[2].split(',')],
-                     int(sys.argv[3]), sys.argv[4] == 'manual', sys.argv[5] if len(sys.argv) > 5 else 'tensor'))
+                     int(sys.argv[3]), sys.argv[4] == 'manual', sys.argv[5] if len(sys.argv) > 5 else 'tensor',
+                     int(sys.argv[6]) if len(sys.argv) > 6 else None))

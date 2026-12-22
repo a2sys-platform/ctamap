@@ -112,9 +112,12 @@ def stop(proc, grace_s: float = 30.0) -> int:
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
-                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
+                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor", counter_image_samples: int | None = None) -> int:
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
+        return 2
+    if counter_image_samples is not None and (not counter_devices or not 0 < counter_image_samples <= 2**32 - 1):
+        print("ctamap profile: PM image capacity requires counter devices and a positive uint32", file=sys.stderr)
         return 2
     if counter_focus not in ("tensor", "fma"):
         print("ctamap profile: counter focus must be tensor or fma", file=sys.stderr)
@@ -191,9 +194,13 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         if counter_devices:
             report["counter_devices"] = list(counter_devices)
             report["counter_focus"] = counter_focus
+            capacity = []
+            if counter_image_samples is not None:
+                report["counter_image_samples"] = counter_image_samples
+                capacity.append(str(counter_image_samples))
             pm_proc = subprocess.Popen(
                 [sys.executable, "-m", "ctamap.counter_capture", run,
-                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus],
+                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus, *capacity],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             pm_wait("pm-ready", 120)
         command_start = time.monotonic()
