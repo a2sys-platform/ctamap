@@ -1,7 +1,7 @@
 """Interactive, self-contained HTML viewer of a map (no network access: data, script and styles are inline).
 
 What it shows (docs/reading-a-map.md, µSmith Figures 5 and 13): time left to right; a critical-path ribbon (wait type
-and kernel); one lane per launch, launches that overlap in time in different rows (packed by time); per lane one row per
+and kernel); lanes by GPU, process and stream, packing overlaps within each stream; per lane one row per
 *job* (CTAs whose warps have the same roles: Figure 13's rows); the job's light band spans its CTAs, the thick lane is
 the compute warps and the thin lane the loader warps of the CTA on the critical path, colored by phase where warp records
 exist; the critical path in red with µs per segment; waits hatched (gray: producer still working, orange: handoff,
@@ -170,6 +170,28 @@ def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     return out
 
 
+def launch_lanes(m, whole=None):
+    """Keep CUDA streams process-local. A focused invocation identifies only its single launch."""
+    whole = whole or m
+    axis = whole.get("capture_axis") or {}
+    device = MI.gpu_identity(whole)["device"]
+    inv = axis.get("invocation") or {}
+    focused = axis.get("target") and len(whole["nodes"]) == 1 and not axis.get("invocation_warning")
+    keys = {}
+    for n in m["nodes"]:
+        gpu, pid = n.get("device", device), n.get("pid", axis.get("pid"))
+        stream = n.get("stream")
+        if stream is None and focused and (gpu, pid) == (axis.get("device"), axis.get("pid")):
+            stream = inv.get("stream")
+        keys[n["name"]] = gpu, pid, stream
+    ordered = sorted(set(keys.values()), key=lambda k: tuple((v is None, v) for v in k))
+    index = {key: i for i, key in enumerate(ordered)}
+    lanes = [{"device": gpu, "pid": pid, "stream": stream,
+              "label": f"GPU {gpu if gpu is not None else '?'} / Stream {stream if stream is not None else '?'}"}
+             for gpu, pid, stream in ordered]
+    return lanes, {name: index[key] for name, key in keys.items()}
+
+
 def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, max_rep: int = 3,
                ranks: Optional[Mapping] = None, title: str = "ctamap") -> dict:
     whole = whole or m
@@ -192,6 +214,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         ctr = dict(ctr)
         ctr["samples"] = sorted(ctr["samples"], key=lambda r: r[0])
         starts = [r[0] for r in ctr["samples"]]
+    lanes, lane_of = launch_lanes(m, whole)
     nodes = []
     for i, n in enumerate(m["nodes"]):
         cs = n.get("ctas", [])
@@ -227,7 +250,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         ns = _r(min((r[2] for r in cs), default=0.0))
         ne = _r(max((r[5] for r in cs), default=0.0))
         coverage = []
-        nodes.append({"name": n["name"], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
+        nodes.append({"name": n["name"], "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
                       "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
@@ -291,7 +314,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         "title": title, "meta": {k: v for k, v in (m.get("meta") or {}).items() if not isinstance(v, (dict, list))},
         "span": float(m.get("span_us") or 0.0), "whole_span": float(whole.get("span_us") or 0.0),
         "shift": float(ax.get("shift_us") or 0.0), "axis_ref": ax.get("ref"), "totals": whole.get("totals_us", {}),
-        "by_kind": whole.get("by_kind_us", {}), "nodes": nodes, "path": path, "warps": warps,
+        "by_kind": whole.get("by_kind_us", {}), "nodes": nodes, "lanes": lanes, "path": path, "warps": warps,
         "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
         "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
@@ -441,7 +464,7 @@ tr.warn td{color:var(--warn)}
   <span class="sbox"><input id="q" placeholder="jump to launch (name or kind) - Enter" autocomplete="off" spellcheck="false">
    <span class="n" id="qn"></span><button id="q-prev" title="previous match (shift+Enter)">&#8249;</button><button id="q-next" title="next match (Enter)">&#8250;</button></span>
   <span class="sep"></span>
-  <label title="launch rows (launches overlapping in time go to different rows)">rows &le; <select id="tracks"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option>
+  <label title="Maximum overlap rows within each GPU / process / stream">rows/stream &le; <select id="tracks"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option>
 <option>32</option></select></label>
   <label><input type="checkbox" id="c-gpus">every GPU's strips</label>
   <label><input type="checkbox" id="c-warps">warp rows</label>
@@ -651,6 +674,18 @@ function pack(ids,cap){const order=ids.slice().sort((a,b)=>D.nodes[a].s-D.nodes[
    else{r=0;for(let k=1;k<ends.length;k++)if(ends[k]<ends[r])r=k;}}
   ends[r]=Math.max(ends[r],n.e);rowOf[i]=r;maxJ[r]=Math.max(maxJ[r],n.jobs.length);}
  return {rowOf,n:ends.length,maxJ};}
+function launchRows(ids,cap){
+ const groups=D.lanes.map(()=>[]),rowOf={},maxJ=[],lanes=[];
+ for(const i of ids)groups[D.nodes[i].lane].push(i);
+ groups.forEach((group,lane)=>{
+  if(!group.length)return;
+  const pk=pack(group,cap);
+  for(const i of group)rowOf[i]=lanes.length+pk.rowOf[i];
+  for(const h of pk.maxJ){lanes.push(D.lanes[lane]);maxJ.push(h);}
+ });
+ return {rowOf,n:lanes.length,maxJ,lanes};
+}
+function laneText(n){const l=D.lanes[n.lane];return l.label+(l.pid==null?"":" · PID "+l.pid);}
 let showGpus=false,showWarps=D.warps.length<=24,ready=false;
 const COLL={path:false,launches:false,counters:false};
 const SUCC={};D.nodes.forEach((n,i)=>(n.preds||[]).forEach(p=>(SUCC[p]=SUCC[p]||[]).push(i)));
@@ -676,7 +711,7 @@ function draw(){
  const W=width();pxu=(W-LEFT-RPAD)/(t1-t0);const vis=(a,b)=>b>=t0&&a<=t1;
  const clipL=x=>Math.max(x,LEFT),clipR=x=>Math.min(x,W-RPAD);
  const visN=[];D.nodes.forEach((n,i)=>{if(n.jobs.length&&vis(n.s,n.e))visN.push(i);});
- const PK=pack(visN,TRACKS);
+ const PK=launchRows(visN,TRACKS);
  // ---- layout: groups top to bottom
  let y=2;const L={};
  const hasPath=D.path.length>0;
@@ -733,7 +768,7 @@ function draw(){
     hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}}}
  // ---- launches group
  groupHead(L.launches,W,"launches","Launches",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
-  " (rows ≤ "+TRACKS+") · one row per CTA job, rows packed by time",!COLL.launches);
+  " · GPU / stream"+(PK.lanes.some(l=>l.device==null||l.stream==null)?" · ? = not recorded":""),!COLL.launches);
  const rowpos={},rowof={},occ=rowY.map(()=>[]);
  if(!COLL.launches){
  // amber bands over the lanes and this GPU's strips
@@ -742,8 +777,9 @@ function draw(){
   ctx.fillRect(x,lanesTop,w,lanesBottom-lanesTop);hits.push({x,y:lanesTop,w,h:lanesBottom-lanesTop,z:0,
   tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}
  ctx.globalAlpha=1;
- for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);ctx.fillStyle=T.faint;ctx.font=fnt(10);
-  ctx.fillText("row "+(r+1),14,rowY[r]+NAMEH+9);}
+ for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const lane=PK.lanes[r];
+  ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(lane.label,12,rowY[r]+12,LEFT-20);
+  if(lane.pid!=null){ctx.fillStyle=T.muted;ctx.font=fnt(10);ctx.fillText("PID "+lane.pid,12,rowY[r]+25); }}
  ctx.font=fnt(10);
  // narrow launches (no highlight active) go to 3-px buckets per row, each drawn in its dominant kind color
  const AGG=!chain&&!hl,BK=3,buckets=rowY.map(()=>new Map());
@@ -912,7 +948,7 @@ function draw(){
  $("win").textContent="view "+f2(t0+D.shift)+" .. "+f2(t1+D.shift)+" µs ("+f2(t1-t0)+" µs)";
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
-function nodeTip(n){return n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+D.shift)+", "+f2(n.e+D.shift)+"], "+n.nt+
+function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+D.shift)+", "+f2(n.e+D.shift)+"], "+n.nt+
  (n.source==="cupti"?"\nOPAQUE: CUPTI interval only":n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED":"")+"\nclick: details";}
 // ---------------------------------------------------------------- time axis (sticky) and overview strip
 let cursorX=null;
@@ -978,7 +1014,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
   esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+D.shift)+", "+f2(s.e+D.shift)+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}
- h+=sec("Launch","","<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+D.shift),"µs")+met("end",f2(n.e+D.shift),"µs")+
+ h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+D.shift),"µs")+met("end",f2(n.e+D.shift),"µs")+
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
  h+=sec("Critical path time",segs.length?fu(onp)+" µs · "+pc(onp,D.whole_span)+" of path":"",segs.length?
   "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+pathKinds.map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+

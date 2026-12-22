@@ -123,7 +123,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     from matplotlib.patches import Patch, Rectangle
 
     from .overlay import phase_spans
-    from .view import _merge_unrecorded, _strip_order
+    from .view import _merge_unrecorded, _strip_order, launch_lanes
 
     span = float(m.get("span_us") or 0.0)
     t0, t1 = (float(window[0]), float(window[1])) if window else (-0.005 * span, 1.005 * span)
@@ -131,16 +131,23 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     vis = lambda a, b: b >= t0 and a <= t1  # noqa: E731
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     # ------------------------------------------------------------------ layout: launches packed into rows by time
-    spans, jobs = [], {}
+    lanes, lane_of = launch_lanes(m)
+    groups, jobs = [[] for _ in lanes], {}
     for n in m.get("nodes", []):
         cs = [c for c in n.get("ctas", []) if c[2] is not None and c[5] is not None]
         if not cs:
             continue
         a, b = min(c[2] for c in cs), max(c[5] for c in cs)
         if vis(a, b):
-            spans.append((a, b, n["name"]))
+            groups[lane_of[n["name"]]].append((a, b, n["name"]))
             jobs[n["name"]] = _merge_unrecorded(n, MI.cta_jobs(n))[:6]
-    row_of, nrows = _pack(spans, tracks)
+    row_of, row_labels = {}, []
+    for lane, group in zip(lanes, groups):
+        packed, count = _pack(group, tracks)
+        row_of.update({name: len(row_labels) + r for name, r in packed.items()})
+        pid = lane["pid"]
+        row_labels.extend([lane["label"] + (f"\nPID {pid}" if pid is not None else "")] * count)
+    nrows = len(row_labels)
     NAME_H, JOB_H, GAP = 1.0, 1.35, 0.35
     row_top, y = [], 1.3  # the critical-path ribbon sits above row 0
     for r in range(nrows):
@@ -254,6 +261,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
         if _room(occ[r], xa, xa + w):
             ax.text(xa, row_top[r] + 0.55, t, fontsize=7, color="#d62728", fontweight="bold", va="center", zorder=7)
             occ[r].append((xa - 0.3 * w / max(len(t), 1), xa + w * 1.1))
+    spans = (span for group in groups for span in group)
     for a, b, name in sorted(spans, key=lambda x: -(x[1] - x[0])):
         r = row_of[name]
         n = nodes[name]
@@ -270,7 +278,8 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     # ------------------------------------------------------------------ axes, title, legend
     ax.set_xlim(t0, t1)
     ax.set_ylim(lanes_h, 0.2)
-    ax.set_yticks([])
+    ax.set_yticks([y + NAME_H for y in row_top], labels=row_labels, fontsize=7)
+    ax.tick_params(axis="y", length=0)
     for sp in ("left", "right", "top"):
         ax.spines[sp].set_visible(False)
     ax.tick_params(axis="x", labelsize=7, labelbottom=True)

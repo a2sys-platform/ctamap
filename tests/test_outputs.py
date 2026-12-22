@@ -24,6 +24,28 @@ def test_viewer_is_self_contained():
     assert vm["warps"] and vm["gaps"][0] == [0.0, 10.0]
 
 
+def test_launch_lanes_preserve_stream_zero_and_process_scope():
+    m = small_map()
+    m["capture_axis"] = {"device": 5, "pid": 12}
+    for n, stream in zip(m["nodes"], [0, 7, 0, 0, 0]):
+        n["stream"] = stream
+    m["nodes"][3]["pid"] = 13
+    m["nodes"][4]["device"] = 6
+    vm = view.view_model(m)
+    assert [n["lane"] for n in vm["nodes"]] == [0, 1, 0, 2, 3]
+    assert [(l["device"], l["pid"], l["stream"]) for l in vm["lanes"]] == [
+        (5, 12, 0), (5, 12, 7), (5, 13, 0), (6, 12, 0)]
+
+
+def test_only_unique_focused_launch_inherits_invocation_stream():
+    m = {"capture_axis": {"device": 0, "pid": 4, "target": "kernel", "invocation": {"stream": 7}},
+         "nodes": [{"name": "a"}]}
+    assert view.launch_lanes(m)[0][0]["stream"] == 7
+    m["nodes"].append({"name": "b"})
+    assert view.launch_lanes(m)[0][0]["stream"] is None
+    assert view.launch_lanes({"meta": {"rank": 2}, "nodes": m["nodes"]})[0][0]["device"] is None
+
+
 def test_perfetto_trace():
     t = perfetto.to_trace(small_map())
     ev = t["traceEvents"]
