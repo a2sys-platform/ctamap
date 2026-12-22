@@ -19,6 +19,11 @@ def _write(path, data):
 def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False, focus: str = "tensor"):
     samplers, contexts, active = [], {}, []
     driver = None
+    # Worker wall time only. These are neither GPU timestamps nor workload slowdown.
+    clock = time.monotonic_ns
+    start = clock()
+    failure = None
+    cleanup_errors = []
     try:
         driver = ctypes.CDLL('libcuda.so.1')
         driver.cuDevicePrimaryCtxRetain.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
@@ -39,50 +44,71 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
                 label for label, _ in samplers[-1].metrics}
             if missing:
                 raise RuntimeError(f'device {device}: required counters unavailable: {sorted(missing)}')
+        ready = clock()
         _write(run / 'pm-ready', {'devices': devices})
         trigger = 'arm' if manual else 'pm-start'
         while not (run / trigger).exists():
             if (run / 'disarm').exists():
                 raise RuntimeError('capture ended before PM sampling started')
             time.sleep(.002)
+        trigger_seen = clock()
         for sampler in samplers:
             check(driver.cuCtxSetCurrent(contexts[sampler.device]))
             begin = sampler.timestamp()
             sampler.start()
             active.append((sampler, begin))
+        started = clock()
         _write(run / 'pm-started', {'devices': devices})
         while not (run / 'disarm').exists():
             time.sleep(.002)
+        disarmed = clock()
         files, errors = [], []
         stopped = []
         for sampler, begin in active:
             check(driver.cuCtxSetCurrent(contexts[sampler.device]))
             sampler.stop_sampling()
             stopped.append((sampler, begin, sampler.timestamp()))
+        stopped_at = clock()
+        decode_ns = save_ns = 0
         for sampler, begin, end in stopped:
             check(driver.cuCtxSetCurrent(contexts[sampler.device]))
+            before = clock()
             timeline = sampler.read_samples()
+            decode_ns += clock() - before
             timeline.meta.update({'pass': 'same', 'begin_ns': begin, 'end_ns': end,
                                   'clock': 'CUPTI PM sample timestamps',
                                   'alignment': {'method': 'unmodified timestamps', 'verified': False,
                                                 'error_ns': None}})
             name = f'counters-device-{sampler.device}.json'
+            before = clock()
             save(timeline, str(run / name))
+            save_ns += clock() - before
             files.append(name)
             if timeline.overflow or not len(timeline):
                 errors.append(f'device {sampler.device}: overflow or empty counter capture')
-        active.clear()
-        _write(run / 'pm-done', {'files': files, 'errors': errors})
     except Exception as exc:
-        _write(run / 'pm-error', {'error': f'{type(exc).__name__}: {exc}'})
-        return 1
+        failure = f'{type(exc).__name__}: {exc}'
     finally:
+        cleanup = clock()
         for sampler in samplers:
-            driver.cuCtxSetCurrent(contexts[sampler.device])
-            sampler.close()
-        if driver is not None:
-            for device in contexts:
-                driver.cuDevicePrimaryCtxRelease(device)
+            try:
+                check(driver.cuCtxSetCurrent(contexts[sampler.device]))
+                sampler.close()
+            except Exception as exc:
+                cleanup_errors.append(f'close device {sampler.device}: {exc}')
+        for device in contexts:
+            try:
+                check(driver.cuDevicePrimaryCtxRelease(device))
+            except Exception as exc:
+                cleanup_errors.append(f'release device {device}: {exc}')
+    if failure or cleanup_errors:
+        _write(run / 'pm-error', {'error': '; '.join(filter(None, [failure, *cleanup_errors]))})
+        return 1
+    # Publish only after context release: the caller can start its next request immediately.
+    timings = {'setup': ready - start, 'start': started - trigger_seen,
+               'sampling_window': disarmed - started, 'stop': stopped_at - disarmed,
+               'decode': decode_ns, 'save': save_ns, 'cleanup': clock() - cleanup}
+    _write(run / 'pm-done', {'files': files, 'errors': errors, 'worker_wall_ns': timings})
     return 0
 
 

@@ -1,4 +1,8 @@
 """Counter evidence must survive selection and conversion to viewer data."""
+import json
+
+import pytest
+
 from ctamap import counters
 
 
@@ -67,7 +71,8 @@ def test_separate_pass_warp_retains_overflow_and_does_not_claim_accuracy():
     assert result['missing_metrics'] == timeline.meta['missing_metrics']
 
 
-def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch):
+@pytest.mark.parametrize("release_code", [0, 201])
+def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch, release_code):
     from types import SimpleNamespace
     from ctamap import counter_capture
     events = []
@@ -81,6 +86,11 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
         nonlocal current
         current = context.value - 1
         return 0
+    def release(device):
+        assert not (tmp_path/'pm-done').exists()
+        events.append(f'release {device}')
+        return release_code if device == 0 else 0
+    driver.cuDevicePrimaryCtxRelease = release
     driver.cuDevicePrimaryCtxRetain = retain
     driver.cuCtxSetCurrent = select
     monkeypatch.setattr(counter_capture.ctypes, 'CDLL', lambda name: driver)
@@ -109,12 +119,21 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     monkeypatch.setattr(counter_capture, 'PmSampler', Sampler)
     (tmp_path/'pm-start').touch()
     (tmp_path/'disarm').touch()
-    assert counter_capture.collect(tmp_path, [0, 1], 2000) == 0
+    result = counter_capture.collect(tmp_path, [0, 1], 2000)
+    assert events[-2:] == ['release 0', 'release 1']
+    if release_code:
+        assert result == 1 and not (tmp_path/'pm-done').exists()
+        assert 'release device 0' in json.loads((tmp_path/'pm-error').read_text())['error']
+        return
+    assert result == 0
+    times = json.loads((tmp_path/'pm-done').read_text())['worker_wall_ns']
+    assert set(times) == {'setup', 'start', 'sampling_window', 'stop', 'decode', 'save', 'cleanup'}
+    assert min(times.values()) >= 0
     timeline = counters.load(str(tmp_path/'counters-device-0.json'))
     assert timeline.t0 == [1200] and timeline.t1 == [1400]
     assert timeline.meta['pass'] == 'same'
     assert timeline.meta['alignment']['verified'] is False
-    assert events == ['start', 'start', 'stop', 'stop', 'decode', 'decode', 'close', 'close']
+    assert events[:-2] == ['start', 'start', 'stop', 'stop', 'decode', 'decode', 'close', 'close']
     assert (tmp_path/'counters-device-1.json').exists()
 
 

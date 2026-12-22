@@ -157,6 +157,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                     raise RuntimeError(json.load(f)["error"])
             code = pm_proc.poll()
             if code is not None:
+                # The worker can atomically publish its receipt between exists() and poll().
+                if os.path.exists(os.path.join(run, name)) or os.path.exists(error):
+                    continue
                 raise RuntimeError(f"counter worker exited {code} before producing {name}")
             if time.monotonic() >= until:
                 raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for {name}")
