@@ -150,10 +150,13 @@ class Kernel:
         if block_threads:
             out["occupancy"] = int(_ck(cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(self.func, block_threads,
                                                                                     dyn_smem), "occupancy"))
-        from .codegen import ptxas_info
+        from .codegen import PTXAS_FIELDS, ptxas_info
         out["ptxas"] = []
         usage = ptxas_info(self.log, self.name, diagnostics=out["ptxas"])
-        out.update({k: v for k, v in usage.items() if k not in out})
+        out.update({k: usage.get(k) for k in PTXAS_FIELDS})
+        out["ptxas_status"] = ("no_log" if not self.log.strip() else
+                               "entry_not_found" if not out["ptxas"] else
+                               "complete" if all(k in usage for k in PTXAS_FIELDS) else "incomplete")
         return out
 
     def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False,
