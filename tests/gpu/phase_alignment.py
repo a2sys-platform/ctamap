@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
+import shutil
 from dataclasses import asdict
 import torch
 from pm_clock import hot_time_outside
@@ -19,6 +21,10 @@ torch.cuda.set_device(0)
 blocks=torch.cuda.get_device_properties(0).multi_processor_count
 threads=256
 kernel=Kernel.build(Path(__file__).with_suffix('.cu').read_text(), 'phase_alignment', True, warps=8)
+(out/'phase_alignment.cubin').write_bytes(kernel.cubin)
+disassembler=shutil.which('cuobjdump') or '/usr/local/cuda/bin/cuobjdump'
+with (out/'phase_alignment.sass').open('w') as sass:
+ subprocess.run([disassembler,'--dump-sass','--print-line-info',str(out/'phase_alignment.cubin')],stdout=sass,stderr=subprocess.STDOUT,check=True)
 occupancy=kernel.attrs(threads)['occupancy']
 assert occupancy >= 1
 blocks *= occupancy
