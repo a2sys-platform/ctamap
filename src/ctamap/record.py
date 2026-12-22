@@ -65,6 +65,7 @@ class Slot:
     roles: tuple = ()  # CTAMAP_ROLES order
     stamped: bool = True
     fmt: str = "ctamap1"
+    cta_jobs: tuple = ()  # optional job name per linear CTA, independent of warp roles
 
     @property
     def ctas(self) -> int:
@@ -89,13 +90,14 @@ class Slot:
 
     def to_json(self) -> dict:
         return {"name": self.name, "kind": self.kind, "grid": list(self.grid), "warps": self.warps,
-                "phases": list(self.phases), "roles": list(self.roles), "stamped": self.stamped, "fmt": self.fmt}
+                "phases": list(self.phases), "roles": list(self.roles), "stamped": self.stamped, "fmt": self.fmt,
+                **({"cta_jobs": list(self.cta_jobs)} if self.cta_jobs else {})}
 
     @classmethod
     def from_json(cls, d: Mapping) -> "Slot":
         return cls(d["name"], d.get("kind", ""), tuple(d.get("grid", (1, 1, 1))), int(d.get("warps", 4)),
                    tuple(d.get("phases", ())), tuple(d.get("roles", ())), bool(d.get("stamped", True)),
-                   d.get("fmt", "ctamap1"))
+                   d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())))
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,9 @@ class Layout:
 
     def __post_init__(self):
         for s in self.slots:
+            if s.cta_jobs and (len(s.cta_jobs) != s.ctas or
+                               any(not isinstance(j, str) or not j.strip() for j in s.cta_jobs)):
+                raise ValueError(f"{s.name}: cta_jobs needs one nonempty label per CTA")
             if s.fmt not in FORMATS:
                 raise ValueError(f"{s.name}: unknown record format {s.fmt!r}")
             if s.fmt == "ctamap1" and len(s.phases) > MAX_NAMED:
