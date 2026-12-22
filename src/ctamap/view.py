@@ -210,7 +210,7 @@ def cta_label(node, job):
     return f"CTAs {job['ctas']} · n={job['n']}" + (" *" if job.get("note") else "")
 
 
-def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: int = 3,
+def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: Optional[int] = None,
                ranks: Optional[Mapping] = None, title: str = "ctamap") -> dict:
     whole = whole or m
     names = [n["name"] for n in m["nodes"]]
@@ -796,23 +796,26 @@ function drawLaunch(n,W,ys,header,top,bottom){
   hits.push({x:0,y,w:LEFT,h:42,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
     (j.note?"\n"+j.note:"")+"\n"+laneText(n)});
   for(const c of j.path_ctas)row.set(c,cy);
-  const rep=j.reps.find(r=>r.cs!=null||r.ls!=null)||j.reps[0];
-  if(!rep)return;
-  const desc=n.name+" · CTA "+rep.cta;
-  if(rep.cs==null&&rep.ls==null){
-   const msg=n.source==="cupti"?"CUPTI interval only":"No warp marks";
-   bar(j.s,j.e,cy,height,T.res,msg,msg);return;
-  }
   for(const type of ["compute","loader"]){
-   const compute=type==="compute",a=compute?rep.cs:rep.ls,b=compute?rep.ce:rep.le;
-   if(a==null||b==null)continue;
-   const yy=compute?cy:ly,h=compute?height:11;
-   text(type,LEFT-55,yy+h/2+3,53,T.muted,10);
-   const spans=rep.ph[type]||[];
-   if(!spans.length)bar(a,b,yy,h,n.color,type,desc+" · "+type);
-   for(const [phase,start,end] of spans){
-    const col=phCol(phase);
-    bar(start,end,yy,h,col,phase,desc+" · "+type+" · "+phase,dark(col)?"#fff":"#111");
+   const compute=type==="compute",yy=compute?cy:ly,h=compute?height:11;
+   let labeled=false;
+   for(const rep of j.reps){
+    const a=compute?rep.cs:rep.ls,b=compute?rep.ce:rep.le;
+    const desc=n.name+" · CTA "+rep.cta;
+    if(a==null||b==null){
+     if(compute&&rep.cs==null&&rep.ls==null){
+      const msg=n.source==="cupti"?"CUPTI interval only":"No warp marks";
+      bar(rep.s,rep.e,yy,h,T.res,msg,desc+" · "+msg);
+     }
+     continue;
+    }
+    if(!labeled){text(type,LEFT-55,yy+h/2+3,53,T.muted,10);labeled=true;}
+    const spans=rep.ph[type]||[];
+    if(!spans.length)bar(a,b,yy,h,n.color,type,desc+" · "+type);
+    for(const [phase,start,end] of spans){
+     const col=phCol(phase);
+     bar(start,end,yy,h,col,phase,desc+" · "+type+" · "+phase,dark(col)?"#fff":"#111");
+    }
    }
   }
  });
