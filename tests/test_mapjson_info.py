@@ -8,6 +8,22 @@ from ctamap import info as MI
 from ctamap import mapjson, summary
 
 
+def test_phase_lanes_match_role_words_not_substrings():
+    from ctamap import overlay, query
+
+    m = small_map()
+    n = m["nodes"][0]
+    for compute, loader in [("softmax_reduce", "TmaLoader"), ("payload", "loadKV"),
+                            ("SoftMax", "TMA0"), ("postmath", "kv_prefetcher_1")]:
+        n["warps"]["0"][0][1], n["warps"]["0"][1][1] = compute, loader
+        lanes = MI.lanes(n, 0)
+        assert lanes["compute"]["roles"] == [compute] and lanes["loader"]["roles"] == [loader]
+        assert set(overlay.phase_spans(n, 0)) == {"compute", "loader"}
+        rows = query.phase_table(m, query.Filter())["rows"]
+        assert {(r["role"], r["lane"]) for r in rows if r["group"] == "big_gemm"} == {
+            (compute, "compute"), (loader, "loader")}
+
+
 def test_roundtrip_and_validate(tmp_path):
     m = small_map()
     for name in ("m.json", "m.json.gz"):

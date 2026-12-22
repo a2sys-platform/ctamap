@@ -21,6 +21,8 @@ map viewer (Figure 13, App. H) that the viewer, ``summary`` and ``diff`` show.
 """
 from __future__ import annotations
 
+import re
+from functools import lru_cache
 from typing import Mapping, Optional, Sequence
 
 # "opaque" hint: opaque span >= 5 % of the walked path, per map (relative; OPAQUE_MIN_US is an optional absolute
@@ -30,7 +32,7 @@ OPAQUE_MIN_US = 0.0
 OPAQUE_TOP_BELOW = 5  # the text output also lists this many opaque kernels below the threshold
 OPAQUE_ADVICE = "add CTAMAP_ROLE / CTAMAP_PHASE marks (instrumentation Level 2-3) to see inside"
 BASE_PHASES = ("start", "waited", "main", "end")  # what Level 1 records without any named phase
-LOADER_ROLES = ("load", "tma", "producer", "dma", "copy", "prefetch")  # role names of a loader (thin-lane) warp
+LOADER_ROLES = ("load", "loader", "tma", "producer", "dma", "copy", "prefetch", "prefetcher")  # role names of a loader (thin-lane) warp
 COMM_PREFIXES = ("ar_", "ag_", "allgather", "allreduce", "bulk_ar", "all_reduce", "all_gather", "a2a", "alltoall",
                  "comm", "send", "recv", "nccl")
 
@@ -219,9 +221,11 @@ def role_of(warp_row: Sequence) -> str:
     return str(warp_row[1])
 
 
+@lru_cache(maxsize=512)
 def is_loader(role: str) -> bool:
-    r = role.lower()
-    return any(k in r for k in LOADER_ROLES)
+    # Match words in snake_case and CamelCase, never the "tma" inside "softmax".
+    words = re.findall(r"[A-Z]+(?=[A-Z][a-z]|[^a-zA-Z]|$)|[A-Z]?[a-z]+", role)
+    return any(word.lower() in LOADER_ROLES for word in words)
 
 
 def _ranges(ids: Sequence[int]) -> str:
