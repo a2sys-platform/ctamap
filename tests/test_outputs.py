@@ -271,3 +271,11 @@ def test_viewer_page_controls():
               "function spot("):
         assert s in h, s
     assert "@import" not in h and "url(" not in h and "src=" not in h.split("const D=")[0]
+
+
+def test_viewer_nests_few_launches_under_rank_and_worker_rows():
+    """With few launches in view the step view draws rank -> worker -> CTA rows; each worker row folds on its own."""
+    h = view.render_html(small_map(), title="x")
+    for s in ("function drawRank(", "function drawWorker(", "const hier=!one", 'foldKey=r=>"w:"', 'group:"launches"'):
+        assert s in h, s
+    assert '"worker"' in h  # every launch carries its worker label (or its own name)
