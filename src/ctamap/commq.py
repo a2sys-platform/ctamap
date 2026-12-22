@@ -95,6 +95,11 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
         "late_rank": "inferred in the stamped run; not evidence of unstamped rank imbalance",
         "floor_fields": "fitted latency and observed clock-free minimum; not proven physical limits",
     }
+    if not has_marks:
+        out["totals"] = {key: None for key in tot}
+        out["rows"], out["n_rows"] = [], 0
+        out["warning"] = "No sent/received marks: communication phase totals and rank skew are unknown."
+        return out
     if by:
         keyf = {"op": lambda r: r["op"], "kind": lambda r: r["kind"], "layer": lambda r: str(r["layer"]),
                 "late": lambda r: str(r["late"])}[by]
@@ -136,8 +141,9 @@ def render(d: Mapping) -> str:
     L.append("aggregation: path totals/medians use selected critical CTAs; *_med_us uses all recorded events. "
              "Do not substitute one population for the other. Rank lateness describes the stamped run only.")
     if not d.get("has_comm_marks"):
-        L.append("no comm marks (sent / received) in this map: its waits inside communication kernels are work; "
-                 "an older map's skew list is the arrival spread of the per-peer fit")
+        L.append("No sent/received marks: communication phase totals and rank skew are unknown. "
+                 "Unsplit communication intervals do not prove useful computation or rank imbalance.")
+        return "\n".join(L)
     us = lambda ns: "-" if ns is None else f"{ns / 1000.0:.3f}"  # noqa: E731
     L.append(f"clock: transit+poll estimate {us(c.get('latency_ns'))} µs (fitted; residual MAD "
              f"{c.get('residual_mad_ns')} ns, {c.get('pairs')} pairs"

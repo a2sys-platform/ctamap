@@ -342,3 +342,15 @@ def test_audit_prefill_empty_comm_envelope_is_unknown_not_zero():
     evidence = summary.summarize(m)['communication']
     assert 'unknown' in evidence['interpretation']
     assert 'boundary_cost_us' not in evidence
+
+
+def test_unmeasured_comm_json_and_text_never_report_zero_cost():
+    from common import small_map
+    from ctamap.commq import comm_query, render
+    m = small_map()
+    m['comm'] = {'clock': None}
+    result = comm_query(m)
+    assert not result['has_comm_marks']
+    assert all(value is None for value in result['totals'].values())
+    text = render(result)
+    assert 'unknown' in text and 'totals:' not in text
