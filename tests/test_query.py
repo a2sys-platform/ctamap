@@ -158,7 +158,7 @@ def test_ctas_real_slice():
     assert d["ctas"] == 1404 and d["median"]["end"] == pytest.approx(20.096, abs=0.01)
     top = d["late"][0]
     assert top["cta"] == 714 and top["on_path"] and top["end"] == pytest.approx(28.29, abs=0.01)
-    assert top["reason"] == "worked long"
+    assert top["reason"] == "longer release-to-end interval"
     q = Q.ctas_query(m, Q.Filter(), launch="layers.10.ffn.moe.w13", group_by="mod:4", late=0)
     assert [g["ctas"] for g in q["groups"]] == [351, 351, 351, 351]
     assert "x,y,z" in Q.render_ctas(d)
@@ -395,3 +395,15 @@ def test_grouped_timing_counts_are_filtered_before_top_and_not_zero_overhead():
     m["perturbation"] = {"kernel_comparisons": {"l0.attn": {"PM": perturb.paired_steps({0: [1]}, {0: [2]})}}}
     grouped = Q.launches(m, Q.Filter(), by="kind", top=1)
     assert grouped["totals"]["timed_launches"] == 1 and grouped["groups"][0]["timed_launches"] == 0
+
+
+def test_missing_cta_release_is_not_zero_wait_or_full_work():
+    m = _late_map()
+    for n in (1, 2):
+        m["nodes"][-1]["ctas"][-n][3] = None
+        d = Q.ctas_query(m, Q.Filter(), launch="l1.late")
+        assert d["late"][0]["work"] is d["late"][0]["wait"] is None
+        assert d["groups"][0]["work"]["n"] == 2 - n
+        assert d["median"]["work"] == (29 if n == 1 else None)
+        assert "Missing release" in Q.render_ctas(d)
+        assert len(Q.ctas_query(m, Q.Filter(), launch="l1.late", late_by="wait")["late"]) == 2 - n
