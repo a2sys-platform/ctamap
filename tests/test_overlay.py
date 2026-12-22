@@ -199,9 +199,9 @@ def test_view_and_launch_use_the_same_phase_sample_windows():
     m["nodes"][0]["warps"]["0"][1][-2] = 16.0  # loader [5, 16] straddles two 10 us bins
     lanes = overlay.launch_detail(m, "l0.gemm")["jobs"][0]["lanes"]
     missing = {lane["lane"]: [r["phase"] for r in lane["rows"]
-                              if r["phase"] != "waited" and r["intervals_without_full_sample"]]
+                              if r.get("intervals_without_full_sample")]
                for lane in lanes}
-    assert missing == {"compute": [], "loader": ["main"]}
+    assert missing == {"compute": [], "loader": ["waited", "main"]}
     assert view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]["no_full_sample"] == missing
 
 
@@ -282,6 +282,7 @@ def test_median_lane_cannot_create_a_pm_sample_between_two_warps():
     assert row["warp_intervals"] == row["intervals_without_full_sample"] == 2
     assert row["counters"]["tensor_pct"]["full_bin_mean"] is None
     rep = view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]
+    assert rep["pm_support"]["compute"]["main"] == [0, 2]
     assert "main" in rep["no_full_sample"]["compute"]
     rows = overlay.kind_phases(m, overlay.Overlay(m), ["big_gemm"])[0]["rows"]
     assert next(r for r in rows if r["phase"] == "main")["intervals_without_full_sample"] == 2

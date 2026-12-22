@@ -273,29 +273,27 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                     phases = phase_spans(n, c)
                     ph = {lane: [[p, _r(a), _r(b)] for p, a, b in d["spans"]]
                           for lane, d in phases.items()}
-                    missing, partial = {}, {}
+                    missing, partial, support = {}, {}, {}
                     for lane, data in phases.items() if pm else ():
                         missing[lane] = []
                         for phase, a, b in data["spans"]:
-                            if phase == "waited":
+                            intervals = data["warp_intervals"][phase]
+                            full, total = pm.support(intervals)
+                            support.setdefault(lane, {})[phase] = [full, total]
+                            if full < total:
+                                missing[lane].append(phase)
                                 continue
-                            # The drawn lane is a median, not a measured interval.
                             absent = set()
-                            for start, end in data["warp_intervals"][phase]:
+                            for start, end in intervals:
                                 if end <= start:
                                     continue
-                                if not pm.contains_bin(start, end):
-                                    missing[lane].append(phase)
-                                    break
                                 means = []
                                 counter_means(ctr, start, end, starts, full_mean=means, windows=pm)
                                 absent.update(k for k, v in zip(ctr["labels"], means) if v is None)
-                            if phase in missing[lane]:
-                                continue
                             absent = sorted(absent)
                             if absent:
                                 partial.setdefault(lane, {})[phase] = absent
-                    reps.append({"no_full_sample": missing, "missing_metrics": partial,
+                    reps.append({"pm_support": support, "no_full_sample": missing, "missing_metrics": partial,
                                  "cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
@@ -1135,7 +1133,8 @@ function draw(){
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
 function partialPM(rp,lane,p){
- if(rp.no_full_sample?.[lane]?.includes(p))return " · at least one warp lacks a full PM sample";
+ const counts=rp.pm_support?.[lane]?.[p];
+ if(counts&&counts[0]<counts[1])return " · full device sample (any metric) in "+counts.join("/")+" warp intervals";
  const absent=rp.missing_metrics?.[lane]?.[p];
  return Array.isArray(absent)?" · at least one warp lacks a full PM sample: "+absent.map(slab).join(", "):"";
 }
@@ -1245,10 +1244,15 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   "<p class='muted'>No path segment in this launch: it is off the critical path"+(D.window?" (in this window)":"")+".</p>");
  // phases of the CTAs on the path (or the representative CTA)
  let ph="";for(const j of n.jobs)for(const rp of j.reps){const cph=(rp.ph&&rp.ph.compute)||[],lph=(rp.ph&&rp.ph.loader)||[];
-  const rows=[];if(rp.cta>=0&&rp.w!=null)rows.push(["wait (start → released)",rp.w-rp.s,T.res]);
-  for(const [p,a,b] of cph)if(p!=="waited")rows.push(["compute · "+esc(p)+(partialPM(rp,"compute",p)?" *":""),b-a,phCol(p)]);
-  for(const [p,a,b] of lph)if(p!=="waited")rows.push(["loader · "+esc(p)+(partialPM(rp,"loader",p)?" *":""),b-a,phCol(p)]);
-  if(!cph.length&&rp.cta>=0)rows.push(["work (released → end)",rp.e-(rp.w!=null?rp.w:rp.s),n.color]);
+  const rows=[];
+  if(!cph.length&&!lph.length&&rp.cta>=0){
+   if(rp.w!=null)rows.push(["wait (start → released)",rp.w-rp.s,T.res]);
+   rows.push(["work (released → end)",rp.e-(rp.w!=null?rp.w:rp.s),n.color]);
+  }
+  for(const [lane,spans] of [["compute",cph],["loader",lph]])for(const [p,a,b] of spans){
+   const note=partialPM(rp,lane,p);
+   rows.push([lane+" · "+esc(p)+(note?" *":""),b-a,phCol(p),lane+" · "+p+note]);
+  }
   if(rp.cta<0)rows.push(["kernel interval (CUPTI)",rp.e-rp.s,n.color]);
   ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm)+
    " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}

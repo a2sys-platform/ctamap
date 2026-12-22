@@ -72,6 +72,15 @@ class SampleWindows:
         i = bisect_left(self.starts, lo)
         return i < len(self.ends) and self.ends[i] <= hi
 
+    def support(self, intervals):
+        """Count positive spans and those containing a complete device sample."""
+        n = full = 0
+        for a, b in intervals:
+            if b > a:
+                n += 1
+                full += self.contains_bin(a, b)
+        return full, n
+
 
 class Strips:
     """One GPU's counter samples (``counters`` block of a map: ``labels``, ``samples`` [[t0, t1, v...], ...] µs)."""
@@ -201,9 +210,10 @@ class Overlay:
         ivs = [(a, b) for a, b in ivs if a is not None and b is not None and b > a]
         out = {"counters": (self.me.stats(ivs, coverage=True) if self.me else None) or {}}
         if self.me:
-            out["positive_intervals"] = len(ivs)
-        if self.me and ivs:
-            out["intervals_without_full_sample"] = sum(not self.me.windows.contains_bin(a, b) for a, b in ivs)
+            full, n = self.me.windows.support(ivs)
+            out["positive_intervals"] = n
+            if n:
+                out["intervals_without_full_sample"] = n - full
         if self.interval_ns:
             out["subsample_intervals"] = sum(0 < (b - a) * 1000 < self.interval_ns for a, b in ivs)
         if len(self.ranks) > 1:
