@@ -59,6 +59,9 @@ assert m['counters']['samples'] and not m['counters']['overflow']
 fit = m['capture_axis']['stamp_clock']
 assert fit['consistent'] and fit['error_bound_ns'] < 2000, fit
 assert m['counters']['meta']['pass'] == 'same'
+assert 'fma_pct' in m['counters']['labels'], m['counters']
+fma = m['counters']['labels'].index('fma_pct')+2
+assert max(row[fma] for row in m['counters']['samples']) > 10, 'FMA workload missing FMA activity'
 print('INSTALLED_SELECTIVE_WARPS_AND_PM_PASS', json.dumps(fit))
 PY
 fi

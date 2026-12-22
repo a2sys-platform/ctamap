@@ -37,6 +37,11 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
     clk = comm.get("clock") or m.get("clock") or {}
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     path = m.get("path", [])
+    # A builder may emit an empty comm envelope even when no sent/received marks exist.
+    # Metadata alone must not turn "unknown" into measured zero (map-audit L29).
+    has_marks = any(f.get("skew_us") is not None and f.get("handoff_us") is not None
+                    for f in facts.values()) or any(s.get("transit") or s.get("part") == "after_receive"
+                                                   for s in path)
     rows: dict = {}
     for i, s in enumerate(path):
         nm = s["node"]
@@ -83,7 +88,7 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
     out = {"schema": SCHEMA, "map": Q.map_head(m), "units": "us", "model": comm.get("model"),
            "clock": {k: clk.get(k) for k in ("latency_ns", "residual_mad_ns", "pairs", "last_rank_agree",
                                               "clockfree_min_wait_ns", "latency_from_prior") if k in clk},
-           "has_comm_marks": bool(comm), "totals": tot, "by": by}
+           "has_comm_marks": has_marks, "totals": tot, "by": by}
     out["aggregation"] = {
         "totals_and_medians": "selected critical-path CTA/warp for each launch on this GPU",
         "row_med_us": "all recorded CTA/warp events of that launch; a different population",

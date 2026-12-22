@@ -328,3 +328,17 @@ def test_build_engine_dump(tmp_path):
     m0 = mapjson.load(res["ranks"][0]["map"])
     assert m0["nodes"][1]["kind"] == "cu_ar_lam"
     assert any(s["kind"] == "skew" and s["node"] == "ar0" for s in m0["path"])
+
+
+def test_audit_prefill_empty_comm_envelope_is_unknown_not_zero():
+    from common import small_map
+    from ctamap import commq, summary
+    m = small_map()
+    m['skew'] = []
+    m['comm'] = {'model': 'received = last sent + latency',
+                 'clock': {'latency_ns': None, 'pairs': None, 'events': None}, 'split_segments': 0}
+    m['path'] = [s for s in m['path'] if s['kind'] != 'skew' and not s.get('transit')]
+    assert commq.comm_query(m)['has_comm_marks'] is False
+    evidence = summary.summarize(m)['communication']
+    assert 'unknown' in evidence['interpretation']
+    assert 'boundary_cost_us' not in evidence
