@@ -161,6 +161,7 @@ def _timeline(run):
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
+            "parent_wall_ns": report.get("parent_wall_ns", {}),
             "pm_worker_windows": [{"pm_worker_wall_ns": w.get("worker_wall_ns", {}),
                                    "pm_worker_cost_ns": _worker_costs(w.get("worker_wall_ns"))}
                                   for w in receipt.get("windows", [])],
@@ -260,7 +261,7 @@ h1{font-size:19px;margin:0;letter-spacing:-.3px}header p{margin:5px 0 0;color:#9
 button{cursor:pointer}button:hover{background:#2b3c50}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #6cb7ff}input{width:260px}#status{margin-left:auto;border:1px solid #46576b;border-radius:20px;padding:5px 12px;text-transform:uppercase;font-size:11px;letter-spacing:.6px}
 .toolbar button,#range{white-space:nowrap}.toolbar{padding:10px 24px;display:flex;gap:8px;align-items:center;border-bottom:1px solid #303947}.muted{color:#9aa9ba}.hint{margin-left:auto;font-size:12px}.section{margin:16px 24px;border:1px solid #303947;border-radius:8px;overflow:hidden;background:#141b24}.section h2{font-size:13px;margin:0;padding:11px 14px;background:#1b2532;display:flex;align-items:center;gap:14px}.section h2 span{font-size:12px;font-weight:400;color:#9aa9ba}#scroll{max-height:440px;overflow:auto}canvas{display:block;position:sticky;top:0;width:100%;touch-action:none}#detail{padding:12px 14px;min-height:61px;line-height:1.8;border-top:1px solid #303947;overflow-wrap:anywhere}#notice{padding:10px 24px;color:#e4b978;background:#2a251c;white-space:pre-wrap}#notice:empty{display:none}#map-frame{width:100%;height:750px;border:0;background:white}#map-picker{max-width:600px}#tip{position:fixed;display:none;pointer-events:none;background:#223246;border:1px solid #7389a3;padding:8px;border-radius:5px;max-width:500px;z-index:5;font-size:12px}#range{font-variant-numeric:tabular-nums;color:#b8cadb}a{color:#80bdff}
 </style><header><div><h1>__TITLE__</h1><p>GPU activity → critical path → CTA and warp phases</p></div><div id="stats"></div><div id="status"></div></header>
-<details id="worker" hidden style="padding:8px 24px"><summary>PM worker · host time (ms)</summary><p class="muted"></p></details>
+<details id="worker" hidden style="padding:8px 24px"><summary>Host time (ms) · CLI and PM worker</summary><p class="muted"></p></details>
 <div id="notice"></div><div class="toolbar"><select id="gpu" aria-label="Select GPU"><option value="all">All GPUs</option></select><input id="search" aria-label="Find kernel" placeholder="Find kernel by name…"><button id="reset">Fit capture</button><button id="zin" aria-label="Zoom in">＋</button><button id="zout" aria-label="Zoom out">−</button><span id="range"></span><label><input id="compact" type="checkbox" style="width:auto"> Active streams</label><span class="hint muted">Wheel: zoom · drag: pan</span></div>
 <div class="section"><h2>Capture timeline <span>CUPTI activity · GPU / process / stream · time in µs · amber: no recorded kernel on this GPU</span></h2><div id="scroll"><div id="surface"><canvas id="timeline" aria-label="GPU stream timeline"></canvas></div></div><div id="detail" aria-live="polite">Select a kernel to see its exact interval, launch shape and correlation ID. Internal waits require a stamped map below.</div></div>
 <div class="section"><h2>Step analysis <select id="map-picker" aria-label="Select step map"></select><button hidden id="focus-map">Locate on timeline</button><span>Step-relative time · CTA and warp phases</span></h2><iframe id="map-frame" title="Critical path and CTA warp detail" sandbox="allow-scripts allow-same-origin allow-downloads"></iframe><div id="empty" class="muted" style="padding:16px;display:none">No step map was built. Raw activity remains available above; no critical path is inferred without dependency evidence.</div></div><div id="tip"></div>
@@ -306,6 +307,12 @@ const workerRows=D.pm_worker_windows?.length?D.pm_worker_windows.flatMap((w,i)=>
  const costs=workerLines(w,allCounters.map(c=>({gpu:c.gpu,meta:c.meta?.windows?.[i]})));
  return [`Window ${i+1} · pm-${i}`,...(costs.length?costs:['No timing recorded'])];
 }):workerLines(D,allCounters);
+const parentStages=Object.entries(D.parent_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns)&&ns>=0);
+if(parentStages.length){
+  const stages=parentStages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ');
+  if(workerRows.length)workerRows.unshift('PM worker runs concurrently. Do not add its durations to the CLI stages.');
+  workerRows.unshift('CLI stages (includes target runtime; excludes capture page rendering): '+stages);
+}
 if(workerRows.length){
   $('#worker').hidden=false;
   $('#worker p').innerText=[...workerRows,'Host durations, not added GPU step time.'].join('\n');
