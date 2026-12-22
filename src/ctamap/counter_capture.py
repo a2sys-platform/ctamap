@@ -124,7 +124,7 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
                 sampler.start()
                 active.append((sampler, begin))
             started = clock()
-            _write(run / 'pm-started', {'devices': devices})
+            _write(run / 'pm-started', {'devices': devices, 'started_monotonic_ns': started})
             while not (run / 'disarm').exists():
                 time.sleep(.002)
             disarmed = clock()

@@ -185,7 +185,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 raise RuntimeError(f"counter worker exited {code} before producing {name}")
             if time.monotonic() >= until:
                 raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for {name}")
-            pause(0.02)
+            # PM already consumes its finite image while waiting to arm Activity.
+            pause(0.0005 if name == "pm-started" else 0.02)
         if name == "pm-done":
             # Preserve diagnostics even if the worker fails after publishing.
             with open(os.path.join(folder, name)) as f:
@@ -259,20 +260,31 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
         if not manual:
             while proc.poll() is None:
-                if arm_when and os.path.exists(arm_when):
-                    break
-                if not arm_when and time.monotonic() - command_start >= delay_s:
-                    break
-                pause(0.1)
+                if arm_when:
+                    if os.path.exists(arm_when):
+                        break
+                    pause(0.002)
+                else:
+                    delay_left = delay_s - (time.monotonic() - command_start)
+                    if delay_left <= 0:
+                        break
+                    pause(min(delay_left, 0.1))
             if proc.poll() is None:
                 if pm_proc is not None:
                     open(os.path.join(run, "pm-start"), "w").close()
                     pm_wait("pm-started", 30, windows[0])
+                arm_begin = time.monotonic_ns()
                 open(os.path.join(run, "arm"), "w").close()
                 report["arm_ns"] = time.time_ns()
                 pause(window_ms / 1000.0)
                 open(os.path.join(run, "disarm"), "w").close()
                 report["disarm_ns"] = time.time_ns()
+                if pm_proc is not None:
+                    # Host lead before issuing arm, not a GPU clock or step overhead.
+                    info = json.loads((windows[0] / "pm-started").read_text() or "{}")
+                    started = info.get("started_monotonic_ns")
+                    if type(started) is int and spawn_ns <= started <= arm_begin:
+                        report["pm_start_to_arm_ns"] = arm_begin - started
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
                 if pm_proc is not None:

@@ -152,7 +152,7 @@ r=pathlib.Path(sys.argv[1])
 (r/'pm-ready').write_text('{}')
 while not (r/'pm-start').exists(): time.sleep(.005)
 assert not (r/'arm').exists()
-(r/'pm-started').write_text('{}')
+(r/'pm-started').write_text(json.dumps({'started_monotonic_ns':time.monotonic_ns()}))
 while not (r/'disarm').exists(): time.sleep(.005)
 (r/'counters-device-0.json').write_text('{}')
 (r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[], 'worker_wall_ns':{'decode':65536}}))
@@ -190,6 +190,7 @@ time.sleep(.1)
     assert result['counter_devices'] == [0]
     assert result['counter_focus'] == 'fma'
     assert result['counter_image_samples'] == 40000
+    assert 0 <= result['pm_start_to_arm_ns'] < result['parent_wall_ns']['command_to_disarm_or_exit']
     assert result['hook']['seen'] == result['hook']['done'] and result['hook']['done']
     assert not result['collection_errors']
     if failure:
