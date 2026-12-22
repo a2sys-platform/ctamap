@@ -5,7 +5,7 @@
 - ``off_identity(src, kernels)``: the normal build (CTAMAP off) of the instrumented source against the build of the
   stripped source; the kernels' machine code (the ``.text.<kernel>`` sections of the two cubins) must be byte-identical.
   That is the "default build is free of instrumentation" guarantee.
-- ``compare(normal, stamped, block_threads)``: registers, local memory (spills), static shared memory and occupancy
+- ``compare(normal, stamped)``: registers, local memory, shared memory and occupancy
   of the two builds; ``occupancy_changed`` is a failure (``ctamap check-kernel --build`` exits non-zero), more
   registers within the same occupancy is reported.
 """
@@ -118,9 +118,25 @@ def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
     out = {k: [normal.get(k), stamped.get(k)] for k in ("regs", "local_bytes", "static_smem", "occupancy")}
     out["occupancy_changed"] = (normal.get("occupancy") is not None
                                 and normal.get("occupancy") != stamped.get("occupancy"))
-    out["spills_added"] = (stamped.get("local_bytes") or 0) > (normal.get("local_bytes") or 0)
-    out["smem_changed"] = normal.get("static_smem") != stamped.get("static_smem")
+    # Local storage includes private arrays and stack frames, not just register spills.
+    a, b = out["local_bytes"]
+    out["local_bytes_delta"] = b - a if a is not None and b is not None else None
+    if "dynamic_smem" in normal or "dynamic_smem" in stamped:
+        out["dynamic_smem"] = [normal.get("dynamic_smem"), stamped.get("dynamic_smem")]
+    out["smem_changed"] = any(out[k][0] != out[k][1] for k in ("static_smem", "dynamic_smem") if k in out)
     out["regs_added"] = (stamped.get("regs") or 0) - (normal.get("regs") or 0)
     out["over_reg_budget"] = out["regs_added"] > reg_budget
     out["ok"] = not (out["occupancy_changed"] or out["smem_changed"])
     return out
+
+
+def resource_line(row):
+    """Original → instrumented; occupancy is the launch limit, not measured utilization."""
+    labels = {"regs": "regs/thread", "local_bytes": "local B/thread", "static_smem": "static shared B/CTA",
+              "dynamic_smem": "dynamic shared B/CTA", "occupancy": "max CTAs/SM"}
+    parts = []
+    for key, label in labels.items():
+        values = row.get(key)
+        if values and None not in values:
+            parts.append(f"{label} {values[0]} → {values[1]}")
+    return " · ".join(parts)

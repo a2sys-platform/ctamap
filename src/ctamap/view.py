@@ -29,6 +29,7 @@ from typing import Mapping, Optional
 
 from . import info as MI
 from .overlay import SampleWindows, phase_spans
+from .codegen import resource_line
 from .perturb import comparison_lines, flagged_kinds, paired_lines, timing_key
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
@@ -359,6 +360,9 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
     gaps = MI.compute_gaps(m)
     comparisons = (pert or {}).get("kernel_comparisons") or {}
     for node in nodes:
+        record = ((pert or {}).get("kernels") or {}).get(node["timing_key"], {})
+        if line := resource_line(record.get("codegen") or {}):
+            node["resources"] = line
         if comparisons.get(node["name"]):
             node["timings"] = list(paired_lines(comparisons[node["name"]]))
     identity = MI.gpu_identity(whole)
@@ -692,7 +696,7 @@ function tables(){
  const p=D.pert;
  if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Kernel overhead<span class='sub'>CUPTI, median</span></h3>"+
   "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>samples (before → after)</th><th>unstamped µs</th><th>stamped µs</th><th>Δ µs</th><th>Δ %</th>"+
-  "<th>own delta %</th><th>regs</th><th>occupancy</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
+  "<th>own delta %</th><th>regs/thread</th><th>max CTAs/SM</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
   " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+sampleInfo(v)+"</td><td>"+(v.unstamped_us?.toFixed(3)??"—")+"</td><td>"+
   (v.stamped_us?.toFixed(3)??"—")+"</td><td>"+signed(v.delta_us,3)+"</td><td>"+signed(v.delta_pct,2)+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
   "</td><td>"+(cg.regs?esc(cg.regs.join(" → ")):"-")+
@@ -1211,13 +1215,14 @@ function sampleInfo(v){
 }
 function kernelTiming(n){
  const matched=(n.timings||[]).map(line=>"<p><b>Kernel</b> · "+esc(line)+"</p>").join("");
- return matched+kernelMedians(n);
+ const resources=n.resources?"<p><b>Original → stamped</b> · "+esc(n.resources)+"</p>":"";
+ return resources+matched+kernelMedians(n);
 }
 function kernelMedians(n){
  const ks=D.pert?.kernels||{};
  const key=n.timing_key;
  const v=key==null?null:ks[key],a=v?.unstamped_us,b=v?.stamped_us;
- if(!v&&n.timings)return "";
+ if(n.timings&&a==null&&b==null)return "";
  if(!Number.isFinite(a)||!Number.isFinite(b))
   return "<p class='muted'>Kernel overhead · "+(!v?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
  if(v.sample_issue)return "<p>Kernel medians · "+a.toFixed(3)+" → "+b.toFixed(3)+" µs · "+sampleInfo(v)+"</p>";

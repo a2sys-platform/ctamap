@@ -658,7 +658,7 @@ def render(rep: Report) -> str:
             L.append(f"  build: {rep.build['error']}")
         for k, c in (rep.build.get("kernels") or {}).items():
             L.append(f"  build {k} (block {c['block']}): regs {c['regs'][0]} -> {c['regs'][1]}, smem "
-                     f"{c['static_smem'][0]} -> {c['static_smem'][1]}, stack {c['local_bytes'][0]} -> "
+                     f"{c['static_smem'][0]} -> {c['static_smem'][1]}, local B/thread {c['local_bytes'][0]} -> "
                      f"{c['local_bytes'][1]}, CTAs/SM {c['occupancy'][0]} -> {c['occupancy'][1]}"
                      + ("  OCCUPANCY CHANGED" if c["occupancy_changed"] else "")
                      + ("  SMEM CHANGED" if c["smem_changed"] else ""))
