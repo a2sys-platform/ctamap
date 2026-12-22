@@ -324,7 +324,7 @@ def test_consumer_overhead_needs_matched_producer_and_nonzero_own_reference():
 
 
 def test_step_comparison_preserves_outlier_and_matches_by_id():
-    from ctamap import perturb, summary
+    from ctamap import perturb, query, summary
 
     control = {"a": [10, 10, 10], "b": [20, 20, 20]}
     measured = {"b": [20, 20, 20], "a": [10, 10, 100]}
@@ -336,7 +336,9 @@ def test_step_comparison_preserves_outlier_and_matches_by_id():
     report = summary.summarize(m)
     assert report["perturbation"]["step_comparisons"]["PM"] == row
     line, = view.view_model(m)["comparison_lines"]
-    assert "+100.000%" in line and line in summary.render_text(report)
+    text = summary.render_text(report)
+    assert "+100.000%" in line and line in text and "not measured for both" not in text
+    assert "no complete" not in query.caveat(m) and "step_comparisons" in query.caveat(m)
     for bad in [dict(a=[1]), dict(measured, b=[20]), dict(measured, b=[20, 0, 20])]:
         with pytest.raises(ValueError):
             perturb.paired_steps(control, bad)

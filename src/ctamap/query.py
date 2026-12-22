@@ -190,7 +190,7 @@ def caveat(m: Mapping, window=None, unit="launches") -> str:
     if st.get("sample_issue"):
         timing = f"step samples not comparable: {st['sample_issue']}"
     return ("stamped build: the map explains, the unstamped step time decides"
-            + f" ({timing})"
+            + (f" ({timing})" if st or not pert.get("step_comparisons") else "")
             + ("; see summary perturbation.step_comparisons for matched repeats and sensitivity"
                if pert.get("step_comparisons") else "")
             + (f"; window selects overlapping {unit}, without clipping their measurements" if window else ""))

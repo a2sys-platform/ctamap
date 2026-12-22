@@ -317,7 +317,7 @@ def render_text(s: Mapping) -> str:
         delta = st.get("delta_pct")
         L.append(f"perturbation: step unstamped {st['unstamped_us']} µs, stamped {st['stamped_us']} µs"
                  + (f", delta {delta}%" if delta is not None else ""))
-    else:
+    elif st or not (pt or {}).get("step_comparisons"):
         L.append("perturbation: not measured for both step passes")
     L.extend(comparison_lines(pt))
     issues = (pt or {}).get("sample_issues", {})

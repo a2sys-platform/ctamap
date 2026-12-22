@@ -607,6 +607,7 @@ function summary(){
  if(hasStep(p)){const s=p.step;chips+="<span class='chip' title='Step durations before and after instrumentation'>unstamped step <b>"+
   f2(s.unstamped_us)+" µs</b> · stamped "+f2(s.stamped_us)+" ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+esc(s.delta_pct)+"%")+")</span>";
  }
+ else if(!p?.step&&D.comparison_lines.length)chips+="<span class='chip'>Matched step comparisons: "+D.comparison_lines.length+" · Legend &amp; notes</span>";
  else chips+="<span class='chip warn' title='No unstamped vs stamped step measurements.'>&#9888; No unstamped vs stamped step measurements</span>";
  if(p?.flagged?.length)chips+="<span class='chip warn' title='Timing threshold or occupancy change'>&#9888; "+flagLabels(p)+"</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
@@ -639,7 +640,7 @@ function notesHTML(){
  if(hasStep(p)){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
   " µs</b>, stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
   esc(s.delta_pct)+"%")+").</p>";}
- else h+="<p class='warn'>No unstamped vs stamped step measurements. "+sampleInfo(p?.step)+"</p>";
+ else if(p?.step||!D.comparison_lines.length)h+="<p class='warn'>No unstamped vs stamped step measurements. "+sampleInfo(p?.step)+"</p>";
  for(const line of D.comparison_lines)h+="<p>"+esc(line)+"</p>";
  if(p?.flagged?.length)h+="<p class='warn'>Flagged (timing threshold "+esc(p.threshold_pct)+"% or occupancy change): "+flagLabels(p)+"</p>";
  if(D.note)h+="<p class='muted'>"+esc(D.note)+"</p>";
