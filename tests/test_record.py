@@ -207,3 +207,22 @@ def test_direct_globaltimer_records_remain_readable_but_warn_about_barriers():
     assert st.phase_clocks == ['globaltimer']
     evidence = phase_clock_evidence({'nodes':[{'name':'k','warps':{'0':[1]},'phase_clock':'globaltimer'}]})
     assert 'deferred barriers' in evidence['warnings'][0]
+
+
+def test_packed_marks_wrap_and_missing_halves():
+    lay = Layout((Slot("k", warps=1, phases=tuple(f"p{i}" for i in range(48)), fmt="ctamap1-packed"),))
+    raw = synth.ctamap1(lay, {(0, 0): dict(sm=7, warps={0: W(0, 1, 500)})}, header=False)
+    b = R.HDR_WORDS
+    raw[b] = synth._s64((R.PACKED_MAGIC << 48) | (7 << 16))
+    start = (1 << 54) - 100
+    for lane, delta in [(29, 0), (30, 1), (31, 500)]:
+        raw[b + lane] = start + delta
+    raw[b + 5] = synth._s64((0x80000000 << 32) | 0xfffffff0)
+    raw[b + 28] = synth._s64(0x80000040 << 32)
+    st = parse(raw, Layout.from_json(lay.to_json()))
+    w = st.ctas[0][0].warps[0]
+    assert not w.acc and st.phase_clocks == ["globaltimer_ordered"]
+    assert [(i, t) for i, t in enumerate(w.t[4:]) if t is not None] == [(0, 84), (24, 100), (47, 164)]
+    raw[b + 31] = start + (1 << 31)
+    with pytest.raises(ValueError, match="ambiguous"):
+        parse(raw, lay)
