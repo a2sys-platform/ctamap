@@ -113,6 +113,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
                 counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
+    if collector == "stamps" and not (manual and wait):
+        print("ctamap profile: --collector stamps requires --manual --wait", file=sys.stderr)
+        return 2
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
         return 2
@@ -172,6 +175,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         report["collector"] = collector
         if collector == "native":
             from .native_inject import child_env as injected_env
+        elif collector == "stamps":
+            def injected_env(run):
+                return dict(os.environ, CTAMAP_RUN_DIR=run, CTAMAP_OASIS_DIR=run)
         elif collector == "python":
             injected_env = child_env
         else:
@@ -214,8 +220,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             if report["counters"]["errors"]:
                 raise RuntimeError("; ".join(report["counters"]["errors"]))
         budget = remaining()
-        report["hook"] = wait_collected(
-            run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
+        if collector != "stamps":
+            report["hook"] = wait_collected(
+                run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
         budget = remaining()
         if wait:
             report["exit"] = proc.wait(timeout=budget)
@@ -254,7 +261,11 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         report["counters"] = {"files": sorted(n for n in os.listdir(run)
                                              if n.startswith("counters-device-") and n.endswith(".json")),
                               "errors": ["PM completion receipt missing"], "complete": False}
-    report["collection_errors"] = collection_errors(run, hook)
+    if collector == "stamps":
+        raw = [name for name in os.listdir(run) if name.endswith(".raw.json")]
+        report["collection_errors"] = [] if raw else ["stamps collector requires *.raw.json in CTAMAP_RUN_DIR"]
+    else:
+        report["collection_errors"] = collection_errors(run, hook)
     rc = 0
     if build:
         from . import profile_build

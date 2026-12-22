@@ -529,8 +529,9 @@ def main(argv=None) -> int:
                    help="prioritize tensor or full FMA pipe counters alongside HBM in one execution")
     p.add_argument("--counter-interval-ns", type=int, default=20000,
                    help="PM sampling period in ns; raw clocks retained until alignment is verified")
-    p.add_argument("--collector", choices=("python", "native"), default="native",
-                   help="native CUDA injection (default; Linux, CUPTI 12.8/13.0), or explicit Python startup hook")
+    p.add_argument("--collector", choices=("python", "native", "stamps"), default="native",
+                   help="native CUDA injection (default; Linux, CUPTI 12.8/13.0), Python startup hook, or stamps "
+                        "(--manual --wait; engine writes *.raw.json to CTAMAP_RUN_DIR; no Activity injection)")
     p.set_defaults(fn=None)
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = []

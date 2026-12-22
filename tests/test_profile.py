@@ -217,3 +217,22 @@ def test_stop_permission_error_requires_confirmed_child_exit(monkeypatch, exited
         with pytest.raises(PermissionError):
             P.stop(Child())
     assert len(calls) == 1  # no alternative signal or retry against a denied group
+
+
+def test_stamps_only_collects_raw_without_activity_injection(tmp_path):
+    import synth
+    from ctamap.cli import main
+    from ctamap.record import Layout, Slot
+
+    lay = Layout((Slot("work", grid=(1,), warps=1),))
+    words = synth.ctamap1(lay, {(0, 0): dict(sm=0, warps={0: dict(start=1000, waited=1100, end=4500)})})
+    data = json.dumps({"schema": "ctamap.raw/1", "layout": lay.to_json(), "words": words})
+    run = tmp_path / "run"
+    code = ("import os,sys,pathlib; assert 'ctamap.hook' not in sys.modules; "
+            "p=pathlib.Path(os.environ['CTAMAP_RUN_DIR']); "
+            f"(p/'work.raw.json').write_text({data!r})")
+    args = ["profile", "--collector", "stamps", "--manual", "--wait", "--out"]
+    assert main(args + [str(run), "--", sys.executable, "-c", code]) == 0
+    report = json.loads((run / "profile.json").read_text())
+    assert not report["hook"]["seen"] and report["maps"] == ["work.map.json.gz"]
+    assert main(args + [str(tmp_path / "empty"), "--", sys.executable, "-c", "pass"]) == 1
