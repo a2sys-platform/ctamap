@@ -474,6 +474,8 @@ def _ftext(f: Mapping) -> str:
 def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, around: Optional[str] = None) -> list:
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     P = m.get("path", [])
+    from .commq import comm_query
+    excluded = comm_query(m, top=0)["path_coverage"]["excluded"]
     lo, hi = 0, len(P)
     if around and flt.node_filters():
         raise ValueError("--around lists the path around one node: drop --kernel / --name / --layer (--seg and "
@@ -496,7 +498,7 @@ def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, arou
         if not _overlaps(min(s["start"], s["end"]), max(s["start"], s["end"]), flt.window):
             continue
         prod = (s.get("producer") or [None, None])
-        out.append({"i": i, "kind": s["kind"], **MI.path_detail(s), "node": s["node"], "node_kind": n.get("kind", s["node"]),
+        out.append({"i": i, "kind": s["kind"], **MI.path_detail(s, excluded), "node": s["node"], "node_kind": n.get("kind", s["node"]),
                     "cta": s["cta"], "start": _r(s["start"]), "end": _r(s["end"]), "us": _r(s["end"] - s["start"]),
                     "producer": prod[0], "producer_cta": prod[1] if len(prod) > 1 else None,
                     "producer_kind": (nodes.get(prod[0]) or {}).get("kind") if prod[0] else None,

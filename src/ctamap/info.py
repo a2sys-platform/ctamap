@@ -41,9 +41,12 @@ def kernel_of(node: Mapping) -> str:
     return k[3:] if k.startswith("cu_") else k
 
 
-def path_detail(segment: Mapping) -> dict:
+def path_detail(segment: Mapping, excluded: Mapping) -> dict:
     """Keep the raw path kind for totals, and the measured communication phase for inspection."""
     detail = {k: segment[k] for k in ("part", "transit", "producer_rank") if k in segment}
+    reason = excluded.get(segment["node"])
+    if reason:
+        return {**detail, "comm_excluded": reason, "phase_label": f"{segment['kind']} (comm split unknown: {reason})"}
     phase = {"send": "send", "after_receive": "after receive"}.get(segment.get("part"))
     if segment.get("transit"):
         phase = "transit + poll"

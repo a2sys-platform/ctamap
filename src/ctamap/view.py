@@ -292,7 +292,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
     path = []
     for s in m.get("path", []):
         pr = s.get("producer")
-        path.append({"k": s["kind"], **MI.path_detail(s), "n": idx.get(s["node"], -1), "c": s["cta"], "s": _r(s["start"]),
+        path.append({"k": s["kind"], **MI.path_detail(s, comm_coverage["excluded"]), "n": idx.get(s["node"], -1), "c": s["cta"], "s": _r(s["start"]),
                      "e": _r(s["end"]), "wp": _r(s.get("wait_producer") or 0.0),
                      "p": idx.get(pr[0], -1) if pr else -1, "pc": pr[1] if pr else None})
     warps = []

@@ -403,6 +403,15 @@ def test_audit_path_counts_only_complete_observed_splits():
     c = result['communication']
     from collections import Counter
     coverage = c['path_coverage']
+    from ctamap import query, view
+    vm = view.view_model(m)
+    rows = query.path_rows(m, query.Filter())
+    for row in rows:
+        seg = vm['path'][row['i']]
+        reason = coverage['excluded'].get(row['node'])
+        assert seg.get('comm_excluded') == row.get('comm_excluded') == reason
+        if reason:
+            assert 'unknown: ' + reason in seg['phase_label'] == row['phase_label']
     assert coverage['candidates'] == 83
     assert Counter(coverage['excluded'].values()) == {'inverted': 16, 'unsplit': 5}
     assert c['path_us']['launches_on_path'] == 62
