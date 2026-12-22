@@ -90,3 +90,14 @@ def test_incomplete_pm_is_not_a_zero_or_a_sampling_gap(tmp_path):
     (tmp_path/'profile.json').write_text(json.dumps(report))
     model = capture_model(tmp_path)
     assert model['status'] == 'failed' and 'worker exited 3' in model['errors']
+
+
+def test_kernel_gaps_merge_streams_and_processes_but_not_other_devices(tmp_path):
+    base = 1_700_000_000_000_000_000
+    for pid, spans in [(11, [(0, 3, 0, 5000), (0, 4, 4000, 7000), (0, 3, 10000, 11000)]),
+                       (12, [(0, 3, 6000, 8123), (1, 4, 7000, 10000)])]:
+        rows = [["op", base+a, base+b, 1, stream, gpu, 1, [1]*3, [32, 1, 1]]
+                for gpu, stream, a, b in spans]
+        (tmp_path/f"kernels-{pid}.json").write_text(json.dumps(dict(pid=pid, records=rows)))
+    model = capture_model(tmp_path)
+    assert model["kernel_gaps_us"] == {"0": [[8.123, 10.0]], "1": []}
