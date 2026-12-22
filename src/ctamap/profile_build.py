@@ -273,8 +273,14 @@ def main(argv):
             continue
         step, count, same = pick(steps)
         key = f"{a.key}.gpu{dev}"
-        meta = {"level": 0, "device": dev, "steps_in_window": len(steps), "steps_like_this": same,
-                "kernels": count, "split": how, "edges": "chain in issue order"}
+        names = [row["name"] for row in step]
+        matches = sum(len(group) == count and [r["name"] for r in group] == names for group in steps)
+        meta = {"level": 0, "device": dev, "split": how,
+                "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
+                "steps_in_window": len(steps), "same_kernel_name_order": matches,
+                "selection": "most frequent kernel count (first in tie), upper median span",
+                "steps_like_this": same, "steps_like_this_basis": "kernel count only",
+                "kernels": count, "edges": "chain in issue order"}
         try:
             doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
         except ValueError as exc:
