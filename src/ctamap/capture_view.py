@@ -92,10 +92,20 @@ def _timeline(run):
     if not rows:
         # A bracketed run has stamp maps and PM samples but no launch records.
         sources = list(sources)
-        valid = [t for _, _, t in sources if len(t)]
-        if valid:
-            origin = min(min(t.t0) for t in valid)
-            span = (max(max(t.t1) for t in valid) - origin) / 1000
+        # A full decode image can lose the tail without a gap between retained samples.
+        # Keep the measured acquisition envelope visible, even when no bins survived.
+        bounds = []
+        for _, _, t in sources:
+            a, b = t.meta.get("acquisition_begin_ns"), t.meta.get("acquisition_end_ns")
+            data = (min(t.t0), max(t.t1)) if len(t) else None
+            if type(a) is int and type(b) is int and 0 < a < b and (
+                    not data or a <= data[0] <= data[1] <= b):
+                bounds.append((a, b))
+            elif data:
+                bounds.append(data)
+        if bounds:
+            origin = min(a for a, _ in bounds)
+            span = (max(b for _, b in bounds) - origin) / 1000
     for device, path, timeline in sources:
         if not len(timeline):
             errors.append(f"GPU {device}: PM file contains no samples.")
@@ -117,7 +127,7 @@ def _timeline(run):
     for device in sorted(missing):
         errors.append(f"GPU {device}: requested PM file missing.")
     status = report.get("status", "unknown")
-    if status == "complete" and (missing or failed):
+    if status in ("complete", "unknown") and (missing or failed):
         status = "partial"
     return {"kernel_gaps_us": gaps, "lanes": [_capture_lane(k, sorted(v)) for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
@@ -222,7 +232,7 @@ $('#stats').textContent=`${D.gpus} GPU${D.gpus===1?'':'s'} · ${D.maps.length} m
 $('#status').textContent=D.status;
 if(D.axis_source==='pm'){
   $('#search').hidden=true;
-  $('.section h2 span').textContent='PM sample time · µs from the first sample';
+  $('.section h2 span').textContent='PM time · µs from capture start';
   $('#detail').textContent='No kernel activity recorded. Device counters do not identify individual streams or launches.';
 }
 const stages=Object.entries(D.pm_worker_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns));

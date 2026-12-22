@@ -140,6 +140,20 @@ def test_pm_without_kernel_activity_uses_one_device_counter_axis(tmp_path):
     assert [c['samples'] for c in model['counters']] == [[[1.234, 3.234, 0]], [[0, 2, 0]]]
 
 
+def test_truncated_pm_only_capture_preserves_unmeasured_tail(tmp_path):
+    from ctamap.counters import Timeline, save
+    base = 1_700_000_000_000_000_001
+    t = Timeline(['dram'], ['dram_read_pct'], [base+1000], [base+3000], [[0]], overflow=True,
+                 meta={'device': 0, 'pass': 'same', 'acquisition_begin_ns': base,
+                       'acquisition_end_ns': base+10000})
+    save(t, str(tmp_path/'counters-device-0.json'))
+    model = capture_model(tmp_path)
+    assert model['status'] == 'partial' and model['span'] == 10
+    c, = model['counters']
+    assert c['samples'] == [[1, 3, 0]]
+    assert c['evidence']['unmeasured_us']['dram_read_pct'] == [[0, 1], [3, 10]]
+
+
 def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_path):
     from common import small_map
     from ctamap import mapjson
