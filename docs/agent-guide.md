@@ -171,7 +171,11 @@ After the change: measure the unstamped step (decides), map the new version, `ct
 The default build compiles every mark to nothing (verified by `ctamap check-kernel --sass`), so add marks once and
 never remove them.
 
-1. **Level 1** (every kernel you own): `#include <ctamap/ctamap.cuh>`; `CTAMAP_PARAM` as the last parameter;
+Begin with Level 0 and captured graph edges. Use a whole-step CTA map only if a measured comparison shows it
+changes the optimization decision enough to justify its overhead. Select Level 3 for the kernel under study;
+instrument its neighbours only when their waits or handoffs remain ambiguous.
+
+1. **Level 1** (selected kernels whose internal waits need explanation): `#include <ctamap/ctamap.cuh>`; `CTAMAP_PARAM` as the last parameter;
    `CTAMAP_START();` first; `CTAMAP_WAITED();` right after `griddepcontrol.wait` (or the dependency spin);
    `CTAMAP_END();` last and before every `return`.
 2. **Level 2** (warp-specialized kernels): `CTAMAP_ROLES(loader, mma);` at file scope, `CTAMAP_ROLE(loader);` at the

@@ -22,9 +22,11 @@ carries the measured perturbation (see [Overhead model](#overhead-model)).
 | 2 | + `CTAMAP_ROLE(name)` per warp | CTAs grouped into jobs (Figure 13 rows), thick compute lane vs thin loader lane | one select per warp |
 | 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one `%clock64` read + compare + select per mark, no memory access |
 
-Pick the lowest level that answers your question. Start with Level 1 on every kernel you own (it is what the walk
-needs), add Level 2 to warp-specialized kernels, and Level 3 only to the kernel you are optimizing. The same source
-can be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
+Start with Level 0 and the captured dependency graph. Add Level 3 only to the kernel under study, and Level 1-2
+to its producer or consumer when a specific wait or warp-role question needs those marks. A whole-step CTA map
+is optional: compare its decision-relevant information and measured overhead against Level 0 plus graph edges
+before enabling it broadly. Level 0 cannot separate a kernel's internal work from its waits. The same source can
+be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
 
 ## How phases are named
 
