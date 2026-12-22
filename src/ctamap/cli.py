@@ -259,13 +259,10 @@ def cmd_view(a) -> int:
     from .view import render_html
 
     if os.path.isdir(a.map):
-        from .capture_view import render_capture
+        from .capture_view import write_capture
         if a.launch or a.window:
             raise ValueError("--launch and --window select a step map, not a capture directory")
-        out = a.out or os.path.join(a.map, "index.html")
-        with open(out, "w") as f:
-            f.write(render_capture(a.map, title=a.title or "ctamap capture"))
-        print(out)
+        print(write_capture(a.map, title=a.title or "ctamap capture", out=a.out))
         return 0
     m = mapjson.load(a.map)
     out = a.out or (a.map.split(".json")[0] + ".html")

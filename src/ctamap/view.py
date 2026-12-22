@@ -153,7 +153,20 @@ def _merge_unrecorded(node: Mapping, jobs: list) -> list:
              "note": f"roles from the {rec['n']} CTAs with warp records"}]
 
 
-def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
+RANK_LABELS = ("dram_read_pct", "sm_active_pct", "tensor_pct")
+
+
+def _rank_strip(c, span):
+    strip = _strip_order(c, span) or {}
+    strip = dict(strip, labels=strip.get("labels") or [], samples=strip.get("samples") or [])
+    gaps = strip.setdefault("evidence", {}).setdefault("unmeasured_us", {})
+    for label in RANK_LABELS:
+        if label not in strip["labels"]:
+            gaps[label] = [[0, span]]
+    return strip
+
+
+def _strip_order(c: Optional[Mapping], span_us=None) -> Optional[dict]:
     """Counter strips with DRAM read first (Figure 5: the HBM strip right under the kernels)."""
     if not c or not c.get("labels"):
         return c or None
@@ -162,7 +175,7 @@ def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     order = [labs.index(x) for x in first] + [i for i, x in enumerate(labs) if x not in first]
     out = dict(c)
     from .counters import evidence
-    out["evidence"] = evidence(c)
+    out["evidence"] = evidence(c, span_us)
     out["labels"] = [labs[i] for i in order]
     if c.get("metrics") and len(c["metrics"]) == len(labs):
         out["metrics"] = [c["metrics"][i] for i in order]
@@ -227,7 +240,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         if e[0] in idx and e[1] in idx:
             preds.setdefault(idx[e[1]], []).append(idx[e[0]])
     colors = kind_colors(m, whole)
-    ctr = _strip_order(m.get("counters"))
+    ctr = _strip_order(m.get("counters"), m.get("span_us"))
     starts = None
     if ctr and ctr.get("samples"):
         ctr = dict(ctr)
@@ -341,7 +354,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "by_kind": whole.get("by_kind_us", {}), "nodes": nodes, "lanes": lanes, "path": path, "warps": warps,
         "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
-        "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
+        "rank_labels": list(RANK_LABELS),
+        "rank_counters": {r: _rank_strip(c, m["span_us"]) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
         "rank": me, "device": identity["device"],
         "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert,
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
@@ -512,6 +526,7 @@ tr.warn td{color:var(--warn)}
 const D=__DATA__;
 let focusId=-1,priorWindow=null;
 const axisShift=()=>focusId<0?D.shift:-D.nodes[focusId].s;
+const axisTime=t=>t==null?"-":(Math.round((t+axisShift())*1000)/1000).toFixed(3);
 let TRACKS=__TRACKS__;
 const FONT='-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
 const fnt=(px,b)=>(b?"600 ":"")+px+"px "+FONT;
@@ -541,7 +556,7 @@ function pat(col){const c=document.createElement("canvas");c.width=c.height=6;co
 const WNAME={producer:"producer still working",handoff:"handoff (producer done)",skew:"skew (late GPU)",slot:"SM slot",launch:"launch"};
 function setTheme(t,store){theme=THEMES[t]?t:"light";T=THEMES[theme];RED=T.red;
  WAITC={producer:T.prod,handoff:"#f28e2b",skew:T.skew,slot:T.slot,launch:T.launch};
- P={producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew)};
+ P={unmeasured:pat(T.faint),producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew)};
  document.documentElement.setAttribute("data-theme",theme);miniCache=null;
  if(store)try{localStorage.setItem("ctamap-theme",theme);}catch(e){}
  if(ready){summary();legendBar();if($("pop").style.display==="block")info(true);drawAll();}}
@@ -574,6 +589,7 @@ function summary(){
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
+ if(D.meta.pm_warning)chips+="<span class='chip warn'>"+esc(D.meta.pm_warning)+"</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
  h+="<div style='display:flex;flex-wrap:wrap;gap:6px'>"+chips+"</div>";
@@ -586,8 +602,7 @@ function summary(){
 function notesHTML(){
  const t=D.totals,parts=pathKinds.filter(k=>t[k]!=null).map(k=>k+" "+f1(t[k]));
  let h="<h4>Legend</h4><canvas id='leg'></canvas><h4>This map</h4>";
- if(D.counters){h+="<h4>Counter evidence</h4><p>Device-wide samples; SM active is not compute throughput. "+
-  "Tensor-pipe activity does not cover every compute unit.</p>";
+ if(D.counters){h+="<h4>Counter evidence</h4><p>"+esc(D.counters.evidence?.scope_note||"")+"</p>";
   const ev=D.counters.evidence||{};
   for(const message of ev.warnings||[])h+="<p class='warn'>"+esc(message)+"</p>";
   if(ev.alignment)h+="<p>Alignment: "+esc(JSON.stringify(ev.alignment))+"</p>";}
@@ -735,7 +750,7 @@ const COLL={rank:false,worker:false,path:false,launches:false,counters:false};
 const SUCC={};D.nodes.forEach((n,i)=>(n.preds||[]).forEach(p=>(SUCC[p]=SUCC[p]||[]).push(i)));
 // counter strips that stay below 1 % over the whole step are drawn as thin rows (no empty 0-100 % boxes)
 const FLAT=new Set();if(D.counters)D.counters.labels.forEach((l,i)=>{let mx=0;for(const s of D.counters.samples)
- if(s[2+i]!=null)mx=Math.max(mx,+s[2+i]);if(mx<1)FLAT.add(l);});
+ if(s[2+i]!=null)mx=Math.max(mx,+s[2+i]);if(mx<1&&!D.counters.evidence.unmeasured_us[l])FLAT.add(l);});
 const width=()=>Math.max(600,$("wrap").clientWidth||window.innerWidth);
 let pxu=1;const X=t=>LEFT+(t-t0)*pxu,tAt=x=>t0+(x-LEFT)/pxu;
 function ticks(W){const shift=axisShift(),span=t1-t0;let tick=1e-3;for(const t of [.001,.002,.005,.01,.02,.05,.1,.2,.5,1,2,5,10,20,50,100,200,500,1e3,2e3,5e3,1e4,2e4,5e4,1e5,2e5,5e5])
@@ -857,7 +872,7 @@ function draw(){
  const sh=l=>FLAT.has(l)?FLATH:(l==="dram_read_pct"?36:STRIPH);
  if(cn){L.counters=y;y+=GH;if(!COLL.counters){L.sy0=y+3;y=L.sy0+cn.labels.reduce((a,l)=>a+sh(l)+(FLAT.has(l)?2:STRIPGAP),0)+2;}}
  const stripsBottom=y;
- const ranks=rc?Object.keys(rc).sort((a,b)=>a-b):[],GL=["dram_read_pct","sm_active_pct","tensor_pct"];
+ const ranks=rc?Object.keys(rc).sort((a,b)=>a-b):[],GL=D.rank_labels;
  if(ranks.length){L.gpus=y;y+=GH;L.gy0=y+3;y=L.gy0+(showGpus?ranks.length*(GL.length*17+8):ranks.length*11+4);}
  // warp rows: one block per CTA on the path (heading "<launch> CTA c" above it, "w<i> <role>" left of each row),
  // blocks packed into bands by time like the launches: blocks that do not overlap (labels included) share a band
@@ -1033,10 +1048,18 @@ function draw(){
  }
  }
  // ---- counter strips of this GPU, right under the lanes
- function strip(c,li,y,h,col,name,small){ctx.fillStyle=T.strip;ctx.fillRect(LEFT,y,W-LEFT-RPAD,h);
+ function counterGaps(c,label,y,h,name){
+  for(const [a,b] of c.evidence?.unmeasured_us?.[label]||[]){
+   const x=clipL(X(a)),w=clipR(X(b))-x;if(w<=0)continue;
+   ctx.fillStyle=P.unmeasured;ctx.fillRect(x,y,w,h);
+   hits.push({x,y,w,h,z:1,tip:name+" · unmeasured ["+axisTime(a)+", "+axisTime(b)+"] µs"});
+  }
+ }
+ function strip(c,li,y,h,col,name,small,label=c.labels[li]){ctx.fillStyle=T.strip;ctx.fillRect(LEFT,y,W-LEFT-RPAD,h);
   ctx.strokeStyle=T.stripMid;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(LEFT,Math.round(y+h/2)+.5);ctx.lineTo(W-RPAD,Math.round(y+h/2)+.5);ctx.stroke();
+  counterGaps(c,label,y,h,name);
   ctx.fillStyle=col;
-  for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;const a=clipL(X(s[0])),b=clipR(X(s[1]));
+  if(li>=0)for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;const a=clipL(X(s[0])),b=clipR(X(s[1]));
    if(b<=a)continue;const hh=Math.max(0,Math.min(100,v))/100*h;ctx.fillRect(a,y+h-hh,Math.max(b-a,.5),hh);
    hits.push({x:a,y,w:Math.max(b-a,1),h,z:1,tip:()=>name+" "+(+v).toFixed(1)+"% ["+f2(s[0]+axisShift())+", "+f2(s[1]+axisShift())+
     "] µs\n"+c.labels.map((l,q)=>slab(l)+" "+(s[2+q]==null?"-":(+s[2+q]).toFixed(1))+"%").join(", ")});}
@@ -1051,7 +1074,7 @@ function draw(){
    ctx.fillStyle=T.amber;ctx.globalAlpha=T.amberA*.6;
    for(const [a,b] of D.gaps)if(vis(a,b)&&(b-a)*pxu>=3){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,L.sy0,w,stripsBottom-L.sy0);}
    ctx.globalAlpha=1;
-   cn.labels.forEach((l,i)=>{const h=sh(l);strip(cn,i,yy,h,scol(l,i),slab(l)+" %"+(FLAT.has(l)?" (<1% all step)":""),FLAT.has(l));
+   cn.labels.forEach((l,i)=>{const h=sh(l);strip(cn,i,yy,h,scol(l,i),slab(l)+" %"+(FLAT.has(l)?" (<1% measured)":""),FLAT.has(l));
     yy+=h+(FLAT.has(l)?2:STRIPGAP);});}}
  // ---- every GPU's strips: collapsed = one DRAM-read heat row per GPU; expanded = DRAM read, SM, tensor per GPU
  if(ranks.length){groupHead(L.gpus,W,"gpus","Every GPU on this axis",ranks.length+" GPUs"+(showGpus?" · DRAM read, SM active, tensor":
@@ -1059,13 +1082,14 @@ function draw(){
   let gy=L.gy0;
   for(const r of ranks){const c=rc[r],me=r===D.rank;
    if(!showGpus){const li=c.labels.indexOf("dram_read_pct");ctx.fillStyle=T.strip;ctx.fillRect(LEFT,gy,W-LEFT-RPAD,10);
+    counterGaps(c,"dram_read_pct",gy,10,"GPU "+r+" DRAM read");
     if(li>=0)for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;
      const a=clipL(X(s[0])),b=clipR(X(s[1]));if(b<=a)continue;ctx.fillStyle=(theme==="dark"?"rgba(88,166,255,":"rgba(47,109,181,")+(.05+.95*Math.max(0,Math.min(100,v))/100)+")";
      ctx.fillRect(a,gy,Math.max(b-a,.5),10);hits.push({x:a,y:gy,w:Math.max(b-a,1),h:10,z:1,tip:"GPU "+r+" DRAM read "+(+v).toFixed(1)+
       "% ["+f2(s[0]+axisShift())+", "+f2(s[1]+axisShift())+"] µs"});}
     ctx.fillStyle=me?T.fg:T.muted;ctx.font=fnt(9,me);ctx.textBaseline="middle";
     ctx.fillText("GPU "+r+(me?" (this map)":""),14,gy+5);ctx.textBaseline="alphabetic";ctx.font=fnt(10);gy+=11;}
-   else{GL.forEach((l,k)=>{const li=c.labels.indexOf(l);if(li>=0)strip(c,li,gy,14,scol(l,k),"GPU "+r+(me?"*":"")+" "+slab(l),true);gy+=17;});gy+=8;}}}
+   else{GL.forEach((l,k)=>{const li=c.labels.indexOf(l);strip(c,li,gy,14,scol(l,k),"GPU "+r+(me?"*":"")+" "+slab(l),true,l);gy+=17;});gy+=8;}}}
  // ---- warp rows of the path CTAs
  if(warpRows.length){groupHead(L.warps,W,"warps","Warp rows",warpRows.length+" CTAs on the critical path · one row per warp, "+
    "color = phase (named by the mark that ends it)",showWarps);

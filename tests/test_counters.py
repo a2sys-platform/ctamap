@@ -42,6 +42,11 @@ def test_viewer_strips_preserve_overflow_and_measurement_provenance():
     assert strips['meta'] == timeline.meta
 
 
+def test_counter_gaps_clip_padding_and_distinguish_zero_from_missing():
+    c = {"labels": ["a", "b"], "samples": [[4, 7, 0, None], [-1, 1, 0, 0], [1, 3, None, 0], [2, 4, None, 0]]}
+    assert counters.evidence(c, 5)["unmeasured_us"] == {"a": [[1, 4]], "b": [[4, 5]]}
+
+
 def test_summary_overlay_and_view_share_counter_provenance():
     from common import small_map
     from ctamap import overlay, summary, view
@@ -51,11 +56,11 @@ def test_summary_overlay_and_view_share_counter_provenance():
                      'interval_ns': 2000, 'overflow': True,
                      'meta': {'missing_metrics': {'tensor_pct': {'reason': 'unavailable'}}}}
     m['counters']['meta'].update(dropped_samples=2, excluded_samples=[{'index': 0}])
-    expected = counters.evidence(m['counters'])
+    expected = counters.evidence(m['counters'], m['span_us'])
     assert expected['dropped_samples'] == 2 and expected['excluded_sample_count'] == 1
     assert any('2 invalid timestamps' in msg for msg in expected['warnings'])
     assert expected['pass'] == 'unknown'
-    assert len(expected['warnings']) == 5
+    assert expected['unmeasured_us'] == {'sm_active_pct': [[10, 1000]]}
     for result in (summary.summarize(m)['counters'], overlay.Overlay(m).meta(),
                    view.view_model(m)['counters']['evidence']):
         assert all(result[k] == v for k, v in expected.items())
@@ -142,6 +147,11 @@ def test_stale_first_pm_sample_is_excluded_not_clipped_or_hidden():
     assert rejected == [{'index': 0, 'start_ns': 1000, 'end_ns': 2200002000, 'values': [99],
                          'reason': 'outside acquisition bounds'}]
     assert counters.Timeline.from_json(timeline.to_json()).meta['excluded_samples'] == rejected
+    info = counters.evidence(timeline.to_json())
+    assert info["excluded_start_crossing"] and info["excluded_sample_count"] == 1
+    assert any("crossed the capture start" in msg for msg in info["warnings"])
+    rejected[0]["end_ns"] = 2200000000
+    assert not counters.evidence(timeline.to_json())["excluded_start_crossing"]
 
 
 def test_stamp_overlay_uses_matching_process_device_and_bounded_offset(tmp_path):
@@ -292,6 +302,8 @@ def test_touching_samples_and_missing_metrics_are_not_observations(tmp_path):
     result = summary.summarize(m)
     json.dumps(result, allow_nan=False)
     assert result["counters"]["coverage_pct"]["dram_read_pct"] == 0.1
+    gaps = {"dram_read_pct": [[0, 1], [2, 1000]], "dram_write_pct": [[1, 1000]]}
+    assert result["counters"]["unmeasured_us"] == view.view_model(m)["counters"]["evidence"]["unmeasured_us"] == gaps
     assert result["overlay"]["hbm_idle"] is None
     low = result["overlay"]["dram_low"]
     assert low["covered_us_by_metric"]["read_and_write"] == 0
@@ -309,3 +321,19 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+def test_rank_strips_distinguish_missing_metric_empty_rank_and_zero():
+    from common import small_map
+    from ctamap import view
+    m = small_map()
+    m["rank_counters"] = {"0": {"labels": ["dram_read_pct"], "samples": [[0, 1000, 0]]},
+                          "1": {"labels": ["tensor_pct"], "samples": [[0, 1000, 0]]}, "2": {}}
+    model = view.view_model(m)
+    ranks = model["rank_counters"]
+    assert ranks["1"]["samples"] == [[0, 1000, 0]]
+    assert "dram_read_pct" not in ranks["0"]["evidence"]["unmeasured_us"]
+    assert ranks["1"]["evidence"]["unmeasured_us"] == {
+        "dram_read_pct": [[0, 1000]], "sm_active_pct": [[0, 1000]]}
+    assert ranks["2"]["samples"] == []
+    assert set(ranks["2"]["evidence"]["unmeasured_us"]) == set(model["rank_labels"])

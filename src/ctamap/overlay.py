@@ -118,7 +118,7 @@ class Overlay:
     def __init__(self, m: Mapping):
         c = m.get("counters") or {}
         from .counters import evidence
-        self.evidence = evidence(c)
+        self.evidence = evidence(c, m.get("span_us"))
         self.me = Strips(c) if c.get("samples") else None
         self.labels = self.me.labels if self.me else []
         self.interval_ns = c.get("interval_ns")
@@ -132,7 +132,7 @@ class Overlay:
         if self.me is None and self.rank in self.ranks:
             self.me = self.ranks[self.rank]
             self.labels = self.me.labels
-            self.evidence = evidence(m["rank_counters"][self.rank])
+            self.evidence = evidence(m["rank_counters"][self.rank], m.get("span_us"))
             self.interval_ns = self.me.interval_ns
 
     def __bool__(self) -> bool:

@@ -65,7 +65,7 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # ------------------------------------------------------------------------------------------- timeline (CPU)
 
 
-def evidence(c: Mapping) -> dict:
+def evidence(c: Mapping, span_us=None) -> dict:
     """Shared provenance for summaries and viewers; missing provenance is not same-pass proof."""
     meta = c.get("meta") or {}
     capture_pass = c.get("pass", meta.get("pass", "unknown"))
@@ -90,15 +90,37 @@ def evidence(c: Mapping) -> dict:
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
     dropped = meta.get("dropped_samples", 0)
-    excluded = len(meta.get("excluded_samples") or [])
-    if dropped or excluded:
+    rejected = meta.get("excluded_samples") or []
+    excluded = len(rejected)
+    first = rejected[0] if rejected and isinstance(rejected[0], dict) else {}
+    bounds = first.get("start_ns"), meta.get("acquisition_begin_ns"), first.get("end_ns")
+    crosses_start = (first.get("index") == 0 and all(type(t) is int for t in bounds)
+                     and 0 < bounds[0] < bounds[1] < bounds[2])
+    if crosses_start and excluded == 1 and not dropped:
+        warnings.append("First PM sample crossed the capture start and was excluded in full.")
+    elif dropped or excluded:
         warnings.append(f"PM capture: {dropped} invalid timestamps, {excluded} samples outside acquisition bounds "
                         "removed before slicing.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
-    return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+    gaps = {}
+    if span_us and c.get("labels"):
+        from .info import _union, interval_gaps
+        for i, label in enumerate(c["labels"], 2):
+            valid = _union([(r[0], r[1]) for r in c.get("samples", [])
+                            if len(r) > i and r[0] is not None and r[1] is not None and _finite(r[i]) is not None])
+            missing_us = interval_gaps(valid, span_us)
+            if missing_us:
+                gaps[label] = [list(pair) for pair in missing_us]
+        if gaps:
+            warnings.append("PM coverage is partial. Hatched counter intervals are unmeasured, not zero.")
+    return {"unmeasured_us": gaps, "metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+            "scope_note": ("Device-wide samples, not per CTA. SM active is not compute throughput. "
+                           "Tensor and FMA pipes cover only their own operations. "
+                           "DRAM read and write percentages are separate, not total HBM utilization."),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "dropped_samples": dropped, "excluded_sample_count": excluded,
+            "excluded_start_crossing": crosses_start,
             "missing_metrics": missing, "warnings": warnings}
 
 
@@ -592,6 +614,10 @@ def save(tl: Timeline, path: str) -> None:
 def load_capture(path, device: int) -> Timeline:
     """Validate identity and provenance before putting PM data on a live capture axis."""
     timeline = load(path)
+    if not (len(timeline.t0) == len(timeline.t1) == len(timeline.values)):
+        raise ValueError("inconsistent PM timestamp and sample counts")
+    if len(timeline.metrics) != len(timeline.labels) or any(len(v) != len(timeline.labels) for v in timeline.values):
+        raise ValueError("inconsistent PM metric and value counts")
     if timeline.meta.get("device") != device:
         raise ValueError(f"counter device mismatch for GPU {device}")
     if timeline.offset_ns != 0 or timeline.meta.get("pass") != "same":

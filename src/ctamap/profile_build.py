@@ -265,7 +265,7 @@ def attach_pm_window(run, doc, device, origin, alignment=None):
     doc["counters"] = strips
 
 
-def main(argv):
+def main(argv, report=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
     ap.add_argument("--key", default="step")
@@ -274,6 +274,28 @@ def main(argv):
     run = Path(a.run)
     built, failed, table = 0, 0, []
     errors = []
+    if report is None:
+        path = run / "profile.json"
+        report = json.loads(path.read_text()) if path.exists() else {}
+    receipt = report.get("counters") or {}
+
+    def attach(doc, device, fn, *args):
+        # A broken counter overlay must not discard the underlying activity or other devices.
+        issues = []
+        requested = device in report.get("counter_devices", [])
+        try:
+            fn(run, doc, *args)
+            if requested and not doc.get("counters"):
+                issues.append("requested PM file missing")
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            issues.append(f"overlay unavailable: {type(exc).__name__}: {exc}")
+        if (requested or doc.get("counters")) and (receipt.get("complete") is False or receipt.get("errors")):
+            issues.append("PM worker incomplete; retained samples are partial evidence")
+        if issues:
+            warning = f"GPU {device}: " + "; ".join(issues)
+            doc.setdefault("meta", {})["pm_warning"] = warning
+            errors.append(warning)
+
     edges_by_pid = graph_edges(run)
     activity = records(run)
     for dev, rows in sorted(activity.items()):
@@ -296,7 +318,7 @@ def main(argv):
         doc["capture_axis"] = {"origin_ns": origin, "device": dev, "pid": step[0]["pid"],
                                "clock": "CUPTI activity timestamps",
                                "correlations": sorted({r["correlation"] for r in step})}
-        attach_pm_window(run, doc, dev, origin)
+        attach(doc, dev, attach_pm_window, dev, origin)
         outputs(run, key, doc)
         built += 1
     for raw in sorted(run.glob("*.raw.json")):
@@ -311,7 +333,7 @@ def main(argv):
                                       perturbation=d.get("perturbation"), comm=d.get("comm", ()),
                                        counters=d.get("counters"))
         if d.get("clock_probes"):
-            attach_sampled_counters(run, doc, d["clock_probes"], activity)
+            attach(doc, int(d["clock_probes"]["device"]), attach_sampled_counters, d["clock_probes"], activity)
         doc = strip_private(doc)
         outputs(run, raw.name[: -len(".raw.json")], doc)
         built += 1

@@ -154,3 +154,27 @@ def test_missing_edges_leave_other_gpu_maps_available(tmp_path, monkeypatch):
     assert "GPU 5" in json.dumps(perfetto.to_trace(doc))
     text = summary.render_text(summary.summarize(doc))
     assert "GPU 5" in text and "rank 0" not in text
+
+
+def test_broken_pm_keeps_activity_and_other_devices(tmp_path, monkeypatch):
+    import json
+    from ctamap import profile_build as builder, query, mapjson
+    rows = {d: [dict(kernel('op', 1, 1000, 3000), device=d, pid=d+1)] for d in range(3)}
+    monkeypatch.setattr(builder, 'records', lambda _: rows)
+    (tmp_path/'counters-device-0.json').write_text('{}')
+    with pytest.raises(ValueError, match='GPU 0'):
+        builder.main(['build', str(tmp_path)], report={'counter_devices': [0, 1], 'counters': {'complete': False}})
+    for d in range(3):
+        name = f'step.gpu{d}'
+        doc = mapjson.load(str(tmp_path/f'{name}.map.json.gz'))
+        head = query.map_head(doc)
+        if d == 2:
+            assert 'pm_warning' not in head
+            continue
+        warning = head['pm_warning']
+        assert 'PM worker incomplete' in warning
+        assert warning in query.map_text(head)
+        assert warning == json.loads((tmp_path/f'{name}.summary.json').read_text())['map']['meta']['pm_warning']
+        assert warning in (tmp_path/f'{name}.summary.txt').read_text()
+        assert warning in (tmp_path/f'{name}.html').read_text()
+    assert 'requested PM file missing' in (tmp_path/'window.txt').read_text()
