@@ -292,7 +292,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
     path = []
     for s in m.get("path", []):
         pr = s.get("producer")
-        path.append({"k": s["kind"], "n": idx.get(s["node"], -1), "c": s["cta"], "s": _r(s["start"]),
+        path.append({"k": s["kind"], **MI.path_detail(s), "n": idx.get(s["node"], -1), "c": s["cta"], "s": _r(s["start"]),
                      "e": _r(s["end"]), "wp": _r(s.get("wait_producer") or 0.0),
                      "p": idx.get(pr[0], -1) if pr else -1, "pc": pr[1] if pr else None})
     warps = []
@@ -840,7 +840,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
   prev={x:end,y:y+7};
   if(s.wp>0)bar(s.s-s.wp,s.s,y,15,P.producer,"waiting","Producer still working");
   const work=s.k==="work",color=work?RED:P[s.k]||T.res;
-  const detail=work?"work":WNAME[s.k]||s.k;
+  const detail=s.phase_label||(work?"work":WNAME[s.k]||s.k);
   const label=f2(s.e-s.s)+(hi(s.e)-lo(s.s)>135?" · "+(work?"work":s.k):"");
   bar(s.s,s.e,y,15,color,label,"CTA "+s.c+" · "+detail,work?"#fff":T.fg,k);
   if(!work&&hi(s.e)>lo(s.s)){
@@ -903,8 +903,8 @@ function draw(){
     ctx.globalAlpha=dim?.25:1;ctx.fillStyle=C[s.k]||"#999";ctx.fillRect(a,ry,w,10);
     ctx.fillStyle=s.k==="work"?n.color:(P[s.k]||"#999");ctx.fillRect(a,ky,w,14);ctx.globalAlpha=1;
     if(s.k==="work"){const L0=runs[runs.length-1];if(L0&&L0.kind===n.kind&&a-L0.b<2)L0.b=b;else runs.push({kind:n.kind,a,b,col:n.color});}
-    const tip="path segment "+k+": "+s.k+" "+n.name+" "+f2(s.e-s.s)+" µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+
-     (s.k==="work"?"\nkind "+n.kind:"")+(s.p>=0&&D.nodes[s.p]?"\nproducer "+D.nodes[s.p].name:"")+"\nclick: producer chain + launch details";
+    const tip="path segment "+k+": "+(s.phase_label||s.k)+" "+n.name+" "+f2(s.e-s.s)+" µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+
+     (s.k==="work"?"\nkind "+n.kind:"")+(s.p>=0&&s.p!==s.n&&D.nodes[s.p]?"\nproducer "+D.nodes[s.p].name:"")+"\nclick: producer chain + launch details";
     hits.push({x:a,y:ry,w:Math.max(w,1),h:27,z:4,seg:k,tip});});
    ctx.font=fnt(9,1);ctx.textBaseline="middle";
    for(const r of runs){const t=fitText(r.kind,r.b-r.a-4);if(!t)continue;ctx.fillStyle=dark(r.col)?"#fff":"#111";ctx.fillText(t,r.a+2,ky+7.5);}
@@ -1014,11 +1014,11 @@ function draw(){
    else if(xb-xa>=2){ctx.fillStyle=P[s.k]||"#ccc";ctx.fillRect(xa,y-1,xb-xa,rh+1.5);if(xb-xa>=3){ctx.strokeStyle=RED;
     ctx.lineWidth=k===selSeg?2:.7;ctx.strokeRect(xa,y-1,xb-xa,rh+1.5);}}
    if(xb-xa>=14)plabels.push({r:rowof[s.n+":"+s.c],xa,xb,d,k});
-   const what={work:"work",handoff:"handoff (producer finished, consumer not yet released)",slot:"previous CTA end to release (includes resident time)",
+   const what=s.phase_label||{work:"work",handoff:"handoff (producer finished, consumer not yet released)",slot:"previous CTA end to release (includes resident time)",
     launch:"launch"}[s.k]||WNAME[s.k]||s.k;
    const ctaT=c=>c==null||c<0?" (CUPTI interval)":" CTA "+c;
    hits.push({x:xa,y:y-1,w:Math.max(xb-xa,3),h:rh+2,z:4,seg:k,tip:"path segment "+k+": "+what+"\n"+n.name+ctaT(s.c)+
-    ": "+f2(d)+" µs ["+f2(s.s)+", "+f2(s.e)+"]"+(s.p>=0?"\nproducer "+D.nodes[s.p].name+ctaT(s.pc):"")+
+    ": "+f2(d)+" µs ["+f2(s.s)+", "+f2(s.e)+"]"+(s.p>=0&&s.p!==s.n?"\nproducer "+D.nodes[s.p].name+ctaT(s.pc):"")+
     (n.opaque?"\nopaque (dashed): "+(n.source==="cupti"?"CUPTI only, waits inside count as work":"no named phases"):"")+
     (s.wp?"\nalso waited "+f2(s.wp)+" µs while the producer worked":"")+(n.flag?"\nPERTURBED kernel: read with care":
     "")+"\nclick: highlight its producer chain"});}
@@ -1191,7 +1191,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
  h+=kernelTiming(n)+commDetail(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
-  esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
+  esc(s.phase_label||s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0&&s.p!==s.n?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}
  h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+axisShift()),"µs")+met("end",f2(n.e+axisShift()),"µs")+
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
@@ -1257,7 +1257,7 @@ function setChainFromSeg(k){const segs=new Set(),nodes=new Set();const tot={};fo
  const s=D.path[i];nodes.add(s.n);if(s.p>=0)nodes.add(s.p);tot[s.k]=(tot[s.k]||0)+(s.e-s.s);
  if(s.wp)tot.wait_producer=(tot.wait_producer||0)+s.wp;}
  chain={segs,nodes};const s=D.path[k],n=D.nodes[s.n];
- $("sel").innerHTML="<b>Producer chain of segment "+k+"</b> ("+esc(s.k)+" "+esc(n.name)+" CTA "+esc(s.c)+", "+f2(s.e-s.s)+
+ $("sel").innerHTML="<b>Producer chain of segment "+k+"</b> ("+esc(s.phase_label||s.k)+" "+esc(n.name)+" CTA "+esc(s.c)+", "+f2(s.e-s.s)+
   " µs): path start .. this segment = "+Object.entries(tot).map(([a,b])=>esc(a)+" "+f1(b)).join(" + ")+" µs."+clr();bindClr();}
 function setChainFromNode(i){const nodes=new Set([i]);const st=[i];while(st.length&&nodes.size<200){const j=st.pop();
  for(const p of D.nodes[j].preds||[])if(!nodes.has(p)){nodes.add(p);st.push(p);}}

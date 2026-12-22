@@ -241,6 +241,17 @@ def test_build_maps_comm_marks_split_the_path():
     from ctamap.view import view_model
     vm = view_model(m0)
     assert vm["comm_coverage"] == q["path_coverage"]
+    from ctamap import query
+    path = query.path_query(m0, query.Filter(), top=0)
+    for row in path["rows"]:
+        displayed = vm["path"][row["i"]]
+        assert displayed.get("phase_label") == row.get("phase_label")
+        assert displayed.get("producer_rank") == row.get("producer_rank")
+    text = query.render_path(path)
+    assert "transit + poll (last sender: rank 1)" in text and "after receive" in text
+    assert f"+ skew {path['totals']['skew']}" in text
+    grouped = query.render_path(query.path_query(m0, query.Filter(), by="kind"))
+    assert any("skew" in line and "segs" in line for line in grouped.splitlines())
     detail = next(n for n in vm["nodes"] if n["name"] == "ar1")
     assert detail["comm_split"] == {k: r1[k] for k in ("send", "skew", "transit", "after", "handoff_in")}
     assert r1["floor_transit_poll_us"] == pytest.approx((L + 50) / 1000, abs=0.1)

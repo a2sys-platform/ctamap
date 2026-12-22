@@ -41,6 +41,20 @@ def kernel_of(node: Mapping) -> str:
     return k[3:] if k.startswith("cu_") else k
 
 
+def path_detail(segment: Mapping) -> dict:
+    """Keep the raw path kind for totals, and the measured communication phase for inspection."""
+    detail = {k: segment[k] for k in ("part", "transit", "producer_rank") if k in segment}
+    phase = {"send": "send", "after_receive": "after receive"}.get(segment.get("part"))
+    if segment.get("transit"):
+        phase = "transit + poll"
+    elif segment["kind"] == "skew":
+        phase = "rank skew"
+    if phase:
+        rank = segment.get("producer_rank")
+        detail["phase_label"] = phase + (f" (last sender: rank {rank})" if rank is not None else "")
+    return detail
+
+
 def is_comm(node: Mapping) -> bool:
     """Communication kernels do not count as compute for the no-compute bands: ``"comm": true`` on the node (set by
     ``build_map(..., comm=[names])``), else a kind with a communication prefix / suffix."""

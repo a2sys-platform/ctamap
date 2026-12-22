@@ -496,7 +496,7 @@ def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, arou
         if not _overlaps(min(s["start"], s["end"]), max(s["start"], s["end"]), flt.window):
             continue
         prod = (s.get("producer") or [None, None])
-        out.append({"i": i, "kind": s["kind"], "node": s["node"], "node_kind": n.get("kind", s["node"]),
+        out.append({"i": i, "kind": s["kind"], **MI.path_detail(s), "node": s["node"], "node_kind": n.get("kind", s["node"]),
                     "cta": s["cta"], "start": _r(s["start"]), "end": _r(s["end"]), "us": _r(s["end"] - s["start"]),
                     "producer": prod[0], "producer_cta": prod[1] if len(prod) > 1 else None,
                     "producer_kind": (nodes.get(prod[0]) or {}).get("kind") if prod[0] else None,
@@ -576,20 +576,20 @@ def render_path(d: Mapping) -> str:
          + (f"; around {d['around']}" if d["around"] else ""),
          f"note: {d['note']}",
          "units: µs on the map's axis; path segments are contiguous and sum to the span; work = the launch's own "
-         "CTA work, handoff = producer done, consumer not yet released, slot = previous CTA end to release (includes resident time), launch = before "
+         "CTA work, handoff = release delay or transit + poll, skew = waiting for the last sender, slot = previous CTA end to release (includes resident time), launch = before "
          "the first kernel; prodw = consumer resident while its producer still worked (overlapped, not on the span)",
          f"matched: {t['segments']} segments, {t['on_span_us']} µs ({t['pct_of_span']}% of the span) = work "
-         f"{t['work']} + handoff {t['handoff']} + slot {t['slot']} + launch {t['launch']}; prodw "
+         f"{t['work']} + handoff {t['handoff']} + skew {t['skew']} + slot {t['slot']} + launch {t['launch']}; prodw "
          f"{t['producer_working_us']}"]
     if d.get("groups") is not None:
         gs = d["groups"]
         W = _w([str(g["key"]) for g in gs], 8, 60)
         L.append(f"by {d['by']} ({d['n_groups']} groups):")
         L.append(f"  {d['by']:<{W}} {'segs':>5} {'launch':>6} {'on_span':>9} {'%span':>6} {'work':>9} {'handoff':>8} "
-                 f"{'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
+                 f"{'skew':>7} {'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
         for g in gs:
             L.append(f"  {_cut(g['key'], W):<{W}} {g['segments']:>5} {g['launches']:>6} {g['on_span_us']:>9.1f} "
-                     f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['slot']:>7.1f} "
+                     f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['skew']:>7.1f} {g['slot']:>7.1f} "
                      f"{g['launch']:>7.1f} {g['producer_working']:>8.1f} {_f(g['per_launch_us'], '8.2f', 8)}")
         L += _more(d["n_groups"], len(gs))
         return "\n".join(L)
@@ -601,7 +601,7 @@ def render_path(d: Mapping) -> str:
     for r in rows:
         L.append(f"  {r['i']:>5} {r['kind']:<8} {_cut(r['node'], W):<{W}} {_cta(r['cta']):>5} {r['start']:>10.2f} "
                  f"{r['end']:>10.2f} {r['us']:>8.2f} {_cut(r['producer'] or '-', P):<{P}} "
-                 f"{_cta(r['producer_cta']):>5} {r['producer_working_us']:>8.2f}")
+                 f"{_cta(r['producer_cta']):>5} {r['producer_working_us']:>8.2f}" + (f"  {r['phase_label']}" if r.get("phase_label") else ""))
     L += _more(d["n_rows"], len(rows))
     return "\n".join(L)
 
