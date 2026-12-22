@@ -334,7 +334,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "span": float(m.get("span_us") or 0.0), "whole_span": float(whole.get("span_us") or 0.0),
         "shift": float(ax.get("shift_us") or 0.0), "axis_ref": ax.get("ref"), "totals": whole.get("totals_us", {}),
         "by_kind": whole.get("by_kind_us", {}), "nodes": nodes, "lanes": lanes, "path": path, "warps": warps,
-        "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
+        "gaps": gaps["gaps"], "nc_scope": MI.compute_scope(m), "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
         "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
         "rank": me, "device": identity["device"],
@@ -558,7 +558,7 @@ function summary(){
   k+" <b>"+f1(t[k])+"</b> <span>("+pc(+t[k],tot)+")</span>").join(" &nbsp;")+"</div></div>";
  if(t.wait_producer)h+="<div class='kpi' title='CTAs on the path waited this long, resident, while their producer still worked (overlapped, not added to the path)'><span class='k'>producer working</span><span class='v'>"+
   f1(t.wait_producer)+"<small>µs overlapped</small></span></div>";
- h+="<div class='kpi' title='no compute CTA on the GPU works (amber); communication kernels do not count'><span class='k'>no compute</span><span class='v'>"+f1(D.nc_us)+"<small>µs · "+f1(D.nc_pct)+
+ h+="<div class='kpi' title='Non-loader warp spans: "+D.nc_scope.warp_nodes+" nodes; CTA fallback: "+D.nc_scope.cta_nodes+". "+esc(D.nc_scope.note)+" '><span class='k'>no compute</span><span class='v'>"+f1(D.nc_us)+"<small>µs · "+f1(D.nc_pct)+
   "%</small></span></div>";
  h+="<div class='kpi' title='path work in kernels without named phases (dashed outline); CUPTI-only: the whole kernel interval, waits included'><span class='k'>opaque on path</span><span class='v'>"+pc(D.opaque_us,D.whole_span)+
   "<small>"+(D.opaque_cupti_us?"CUPTI only "+pc(D.opaque_cupti_us,D.whole_span):"")+"</small></span></div>";
@@ -899,7 +899,7 @@ function draw(){
    for(const r of runs){const t=fitText(r.kind,r.b-r.a-4);if(!t)continue;ctx.fillStyle=dark(r.col)?"#fff":"#111";ctx.fillText(t,r.a+2,ky+7.5);}
    ctx.textBaseline="alphabetic";
    ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
-    hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
+    hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no recorded compute span "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
  // ---- launches group
  if(one)drawLaunch(focus,W,rowY,L.launches,lanesTop,lanesBottom);
  else{
@@ -911,7 +911,7 @@ function draw(){
  ctx.fillStyle=T.amber;ctx.globalAlpha=T.amberA*.6;
  for(const [a,b] of D.gaps)if(vis(a,b)&&(b-a)*pxu>=3){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);
   ctx.fillRect(x,lanesTop,w,lanesBottom-lanesTop);hits.push({x,y:lanesTop,w,h:lanesBottom-lanesTop,z:0,
-  tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}
+  tip:"no recorded compute span "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}
  ctx.globalAlpha=1;
  for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const g=PK.rows[r],lane=D.lanes[g.lane];
   const top=rowY[r],sub=lane.device==null&&lane.stream==null?"":lane.label;

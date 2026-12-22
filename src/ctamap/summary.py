@@ -219,7 +219,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         "overlapped_waits": overlapped,
         "by_kind": by_kind[:top],
         "no_compute": {"us": gaps["no_compute_us"], "pct": gaps["pct"], "gaps": gaps["n_gaps"],
-                       "longest_us": round(longest, 3)},
+                       "longest_us": round(longest, 3), "scope": info.compute_scope(m)},
         "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["hints"]
                    if not krx or krx.search(h["kernel"])],
         "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["below"]
@@ -361,6 +361,8 @@ def render_text(s: Mapping) -> str:
     nc = s["no_compute"]
     L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
              f"{nc['longest_us']:.1f} µs")
+    if scope := nc.get("scope"):
+        L.append(f"  non-loader warp spans: {scope['warp_nodes']} nodes; CTA fallback: {scope['cta_nodes']}. {scope['note']}")
     if s["opaque"]:
         L.append(f"opaque (kernels on the path the map cannot see inside, >= {100 * info.OPAQUE_FRAC:.0f}% of the path; "
                  "CUPTI only: stamp it (Level 1); stamped: add Level 2-3 marks): " + "; ".join(

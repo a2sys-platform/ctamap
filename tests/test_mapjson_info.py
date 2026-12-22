@@ -135,3 +135,24 @@ def test_cta_jobs_independent_of_warp_roles():
     jobs = view_model(doc)["nodes"][0]["jobs"]
     assert [(j["role"], j["ctas"]) for j in jobs] == [("input+query", "0-1"), ("query", "2-3")]
     assert all(set(j["reps"][0]["ph"]) == {"compute", "loader"} for j in jobs)
+
+
+def test_loader_only_tail_and_pruned_compute_warp_intervals():
+    from ctamap.record import Layout, Slot, CtaStamp, WarpStamp, StampSet
+    from ctamap.walk import Path
+    from ctamap.view import view_model
+
+    slot = Slot("fused", grid=(2,), warps=2, roles=("softmax", "loader"))
+    cs = [CtaStamp(0, i, i, 0, 0, None, 10000+i,
+                   (WarpStamp(0, 0, (0, a, None, b)), WarpStamp(1, 1, (0, 0, None, 10000+i))))
+          for i, (a, b) in enumerate([(1000, 3000), (4000, 7000)])]
+    st = StampSet(Layout((slot,)), [cs], 0, [], 1, phase_clocks=["globaltimer_ordered"])
+    doc = mapjson.build_map(None, st, Path(10001, []))
+    assert set(doc["nodes"][0]["warps"]) == {"1"}
+    vm = view_model(doc)
+    assert vm["gaps"] == [[0, 1], [3, 4], [7, 10.001]]
+    assert MI.compute_gaps(MI.window(doc, 2, 5))["gaps"] == [[1, 2]]
+    assert vm["nc_scope"]["warp_nodes"] == 1
+    st.phase_clocks[0] = "mixed"
+    fallback = mapjson.build_map(None, st, Path(10001, []))
+    assert MI.compute_gaps(fallback)["gaps"] == []

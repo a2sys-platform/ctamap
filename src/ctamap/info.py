@@ -183,11 +183,21 @@ def _union(ivs: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
     return [(a, b) for a, b in out]
 
 
+def compute_scope(m: Mapping) -> dict:
+    nodes = [n for n in m.get("nodes", []) if not is_comm(n)]
+    warp = sum("compute_warp_intervals_us" in n for n in nodes)
+    return {"warp_nodes": warp, "cta_nodes": len(nodes) - warp,
+             "note": "Recorded non-communication [waited, end] intervals include internal waits; not GPU utilization."}
+
+
 def compute_intervals(m: Mapping) -> list[tuple[float, float]]:
-    """Union of the work intervals [waited, end] (µs) of every CTA of every compute node."""
+    """Union of recorded non-loader warp [waited, end] spans, falling back to CTA envelopes."""
     ivs = []
     for n in m.get("nodes", []):
         if is_comm(n):
+            continue
+        if "compute_warp_intervals_us" in n:
+            ivs.extend(n["compute_warp_intervals_us"])
             continue
         for c in n.get("ctas", []):
             w, e = c[3], c[5]
@@ -197,7 +207,7 @@ def compute_intervals(m: Mapping) -> list[tuple[float, float]]:
 
 
 def compute_gaps(m: Mapping, min_us: float = 0.0) -> dict:
-    """Times in [0, span] when no compute CTA works: {"gaps": [[t0, t1], ...] (>= ``min_us`` each), "no_compute_us",
+    """Times in [0, span] without a recorded compute span: {"gaps": [[t0, t1], ...] (>= ``min_us`` each), "no_compute_us",
     "pct" of the span}."""
     span = float(m.get("span_us") or 0.0)
     busy = compute_intervals(m)
@@ -346,6 +356,8 @@ def window(m: Mapping, t0: float, t1: float) -> dict:
         if not cs:
             continue
         n2 = dict(n)
+        if "compute_warp_intervals_us" in n:
+            n2["compute_warp_intervals_us"] = [[sh(a), sh(b)] for a, b in n["compute_warp_intervals_us"]]
         n2["ctas"] = [[c[0], c[1], sh(c[2]), sh(c[3]), sh(c[4]), sh(c[5])] for c in n["ctas"]]
         if n.get("warps"):
             n2["warps"] = {k: [[r[0], r[1], *[sh(t) for t in r[2:]]] for r in rows] for k, rows in n["warps"].items()}
