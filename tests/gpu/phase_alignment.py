@@ -19,6 +19,10 @@ from ctamap.build import strip_private
 timer_flags = ['CTAMAP_LOCAL_HEADER=1'] if os.environ.get('CTAMAP_LOCAL_HEADER') == '1' else []
 
 
+if os.environ.get('CTAMAP_EARLY') == '0':
+    timer_flags.append('CTAMAP_EARLY=0')
+
+
 def check_delayed_barrier(out):
     """A delayed producer publishes a lower bound *before* it releases the consumers."""
     from ctamap.record import parse, Layout
