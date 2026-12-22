@@ -59,7 +59,7 @@ def render_capture(run, title="ctamap capture", model=None):
     maps = []
     for path in sorted(run.glob("*.map.json.gz")):
         m = mapjson.load(str(path))
-        maps.append({"name": path.name, "html": render_html(m, title=path.name)})
+        maps.append({"name": path.name, "device": m.get("meta", {}).get("device"), "html": render_html(m, title=path.name)})
     model["maps"] = maps
     data = json.dumps(model, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     return _PAGE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data, 1)
@@ -74,17 +74,22 @@ h1{font-size:19px;margin:0;letter-spacing:-.3px}header p{margin:5px 0 0;color:#9
 button{cursor:pointer}button:hover{background:#2b3c50}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #6cb7ff}input{width:260px}#status{margin-left:auto;border:1px solid #46576b;border-radius:20px;padding:5px 12px;text-transform:uppercase;font-size:11px;letter-spacing:.6px}
 .toolbar{padding:10px 24px;display:flex;gap:8px;align-items:center;border-bottom:1px solid #303947}.muted{color:#9aa9ba}.hint{margin-left:auto;font-size:12px}.section{margin:16px 24px;border:1px solid #303947;border-radius:8px;overflow:hidden;background:#141b24}.section h2{font-size:13px;margin:0;padding:11px 14px;background:#1b2532;display:flex;align-items:center;gap:14px}.section h2 span{font-size:12px;font-weight:400;color:#9aa9ba}#scroll{max-height:440px;overflow:auto}canvas{display:block;width:100%;touch-action:none}#detail{padding:12px 14px;min-height:61px;line-height:1.8;border-top:1px solid #303947;overflow-wrap:anywhere}#notice{padding:10px 24px;color:#e4b978;background:#2a251c;white-space:pre-wrap}#notice:empty{display:none}#map-frame{width:100%;height:750px;border:0;background:white}#map-picker{max-width:600px}#tip{position:fixed;display:none;pointer-events:none;background:#223246;border:1px solid #7389a3;padding:8px;border-radius:5px;max-width:500px;z-index:5;font-size:12px}#range{font-variant-numeric:tabular-nums;color:#b8cadb}a{color:#80bdff}
 </style><header><div><h1>__TITLE__</h1><p>GPU activity → critical path → CTA and warp phases</p></div><div id="stats"></div><div id="status"></div></header>
-<div id="notice"></div><div class="toolbar"><input id="search" aria-label="Find kernel" placeholder="Find kernel by name…"><button id="reset">Fit capture</button><button id="zin" aria-label="Zoom in">＋</button><button id="zout" aria-label="Zoom out">−</button><span id="range"></span><span class="hint muted">Wheel: zoom · drag: pan · click: inspect · double-click: focus</span></div>
+<div id="notice"></div><div class="toolbar"><select id="gpu" aria-label="Select GPU"><option value="all">All GPUs</option></select><input id="search" aria-label="Find kernel" placeholder="Find kernel by name…"><button id="reset">Fit capture</button><button id="zin" aria-label="Zoom in">＋</button><button id="zout" aria-label="Zoom out">−</button><span id="range"></span><span class="hint muted">Wheel: zoom · drag: pan · click: inspect · double-click: focus</span></div>
 <div class="section"><h2>Capture timeline <span>CUPTI activity · GPU / process / stream · time in µs</span></h2><div id="scroll"><canvas id="timeline" aria-label="GPU stream timeline"></canvas></div><div id="detail" aria-live="polite">Select a kernel to see its exact interval, launch shape and correlation ID. Internal waits require a stamped map below.</div></div>
 <div class="section"><h2>Step analysis <select id="map-picker" aria-label="Select step map"></select><span>Selected step’s own time axis; critical path and in-kernel phases</span></h2><iframe id="map-frame" title="Critical path and CTA warp detail" sandbox="allow-scripts allow-same-origin allow-downloads"></iframe><div id="empty" class="muted" style="padding:16px;display:none">No step map was built. Raw activity remains available above; no critical path is inferred without dependency evidence.</div></div><div id="tip"></div>
 <script>
 const D=__DATA__, canvas=document.querySelector('#timeline'), ctx=canvas.getContext('2d'), tip=document.querySelector('#tip');
 const $=s=>document.querySelector(s), LEFT=190, ROW=34, TOP=35;
-const tracks=D.counters.flatMap(c=>c.labels.map((label,index)=>({c,label,index})));
+const allLanes=D.lanes,allCounters=D.counters;
+let tracks=D.counters.flatMap(c=>c.labels.map((label,index)=>({c,label,index})));
 let lo=0,hi=Math.max(D.span,1),query='',selected=null,down=null,hits=[];
 $('#stats').textContent=`${D.gpus} GPUs · ${D.lanes.length} streams · ${D.kernels.toLocaleString()} launches`;
 $('#status').textContent=D.status;
-$('#notice').textContent=(D.status!=='complete'?`Capture status: ${D.status}. Treat this as partial or unverified evidence.\n`:'')+D.errors.join('\n');
+const warnings=new Map();
+for(const message of D.errors){const match=/^GPU (\d+): (.*)$/.exec(message);const key=match?match[2]:message;if(!warnings.has(key))warnings.set(key,[]);if(match)warnings.get(key).push(match[1]);}
+$('#notice').textContent=(D.status!=='complete'?`Capture status: ${D.status}. Treat this as partial or unverified evidence.\n`:'')+Array.from(warnings,([message,gpus])=>(gpus.length?`GPU ${gpus.join(', ')}: `:'')+message).join('\n');
+for(const gpu of [...new Set(allLanes.map(l=>l.gpu))].sort((a,b)=>a-b)){const option=document.createElement('option');option.value=gpu;option.textContent=`GPU ${gpu}`;$('#gpu').append(option);}
+$('#gpu').onchange=()=>{const gpu=$('#gpu').value;D.lanes=allLanes.filter(l=>gpu==='all'||String(l.gpu)===gpu);tracks=allCounters.filter(c=>gpu==='all'||String(c.gpu)===gpu).flatMap(c=>c.labels.map((label,index)=>({c,label,index})));selected=null;$('#scroll').scrollTop=0;if(gpu!=='all'){const index=D.maps.findIndex(m=>String(m.device)===gpu);if(index>=0){$('#map-picker').value=index;showMap();}}draw();};
 for(const lane of D.lanes){let end=-Infinity;lane.ends=lane.rows.map(r=>end=Math.max(end,r[1]));}
 function firstAfter(xs,v){let a=0,b=xs.length;while(a<b){let m=(a+b)>>1;if(xs[m]<v)a=m+1;else b=m;}return a;}
 function color(r){return D.symbols[r[2]].color;}

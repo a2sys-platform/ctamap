@@ -35,7 +35,7 @@ def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
     assert model['counters'][0]['evidence']['pass'] == 'same'
     assert any('not been validated' in error for error in model['errors'])
     page = render_capture(tmp_path, model=model)
-    assert 'const tracks=D.counters.flatMap' in page
+    assert 'let tracks=D.counters.flatMap' in page
     assert 'maps' not in model  # rendering does not mutate the JSON model
     timeline.t0 = [base-1000000]
     timeline.t1 = [base-998000]
