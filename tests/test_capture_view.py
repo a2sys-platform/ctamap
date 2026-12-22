@@ -164,3 +164,17 @@ def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_p
     assert snapshot == embedded
     window = snapshot['maps'][0]['window']
     assert window['start'] == .333 and window['error_us'] == .075 and not window['correlations']
+
+
+def test_map_only_device_is_selectable_without_claiming_activity(tmp_path):
+    from common import small_map
+    from ctamap import mapjson
+
+    for i, gpu in enumerate((7, 1, 7)):
+        m = small_map()
+        m.setdefault("meta", {})["device"] = gpu
+        mapjson.save(m, str(tmp_path / f"{i}.map.json.gz"))
+    model = capture_model(tmp_path)
+    assert model["devices"] == [1, 7] and model["gpus"] == 2
+    assert len(model["maps"]) == 3 and not model["lanes"] and model["axis_source"] is None
+    assert all(m["window"] is None for m in model["maps"])

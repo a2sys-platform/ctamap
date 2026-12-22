@@ -113,7 +113,7 @@ def _timeline(run):
         status = "partial"
     return {"kernel_gaps_us": gaps, "lanes": [_capture_lane(k, sorted(v)) for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
-            "kernels": len(rows), "gpus": len(set(per_device) | {c["gpu"] for c in counters}), "status": status,
+            "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
             "pm_worker_wall_ns": receipt.get("worker_wall_ns", {}),
             "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
@@ -148,10 +148,17 @@ def _maps(run, model, pages=None):
                "window": map_window(m, model["origin_ns"]) if model.get("axis_source") else None}
 
 
-def capture_model(run):
-    model = _timeline(run)
-    model["maps"] = list(_maps(run, model))
+def _index_maps(run, model, pages=None):
+    model["maps"] = list(_maps(run, model, pages))
+    devices = {row["gpu"] for row in model["lanes"] + model["counters"]}
+    devices.update(m["device"] for m in model["maps"] if m["device"] is not None)
+    model["devices"] = sorted(devices)
+    model["gpus"] = len(devices)
     return model
+
+
+def capture_model(run):
+    return _index_maps(run, _timeline(run))
 
 
 def write_capture(run, title="ctamap capture", out=None):
@@ -177,7 +184,7 @@ def render_capture(run, title="ctamap capture", model=None):
 def _capture_page(run, title, model=None):
     model = _timeline(run) if model is None else dict(model)
     pages = []
-    model["maps"] = list(_maps(run, model, pages))
+    _index_maps(run, model, pages)
     embedded = dict(model, maps=[dict(entry, html=page) for entry, page in zip(model["maps"], pages)])
     data = json.dumps(embedded, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     return model, _PAGE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data, 1)
@@ -202,7 +209,8 @@ const $=s=>document.querySelector(s), LEFT=190, ROW=34, TOP=35;
 const allLanes=D.lanes,allCounters=D.counters;
 let tracks=D.counters.flatMap(c=>c.labels.map((label,index)=>({c,label,index})));
 let lo=0,hi=Math.max(D.span,1),query='',selected=null,down=null,hits=[];
-$('#stats').textContent=`${D.gpus} GPUs · ${D.lanes.length} streams · ${D.kernels.toLocaleString()} launches`;
+const activity=D.axis_source==='activity'?`${D.lanes.length} streams · ${D.kernels.toLocaleString()} launches`:'No Activity records';
+$('#stats').textContent=`${D.gpus} GPU${D.gpus===1?'':'s'} · ${D.maps.length} map${D.maps.length===1?'':'s'} · ${activity}`;
 $('#status').textContent=D.status;
 if(D.axis_source==='pm'){
   $('#search').hidden=true;
@@ -217,7 +225,7 @@ if(stages.length){
 const warnings=new Map();
 for(const message of D.errors){const match=/^GPU (\d+): (.*)$/.exec(message);const key=match?match[2]:message;if(!warnings.has(key))warnings.set(key,[]);if(match)warnings.get(key).push(match[1]);}
 $('#notice').textContent=(D.status!=='complete'?`Capture status: ${D.status}. Treat this as partial or unverified evidence.\n`:'')+Array.from(warnings,([message,gpus])=>(gpus.length?`GPU ${gpus.join(', ')}: `:'')+message).join('\n');
-for(const gpu of [...new Set([...allLanes,...allCounters].map(l=>l.gpu))].sort((a,b)=>a-b)){const option=document.createElement('option');option.value=gpu;option.textContent=`GPU ${gpu}`;$('#gpu').append(option);}
+for(const gpu of D.devices){const option=document.createElement('option');option.value=gpu;option.textContent=`GPU ${gpu}`;$('#gpu').append(option);}
 function selectGpu(){const gpu=$('#gpu').value;D.lanes=allLanes.filter(l=>gpu==='all'||String(l.gpu)===gpu);tracks=allCounters.filter(c=>gpu==='all'||String(c.gpu)===gpu).flatMap(c=>c.labels.map((label,index)=>({c,label,index})));selected=null;$('#detail').textContent='';$('#scroll').scrollTop=0;Array.from($('#map-picker').options).forEach((o,i)=>{o.disabled=gpu!=='all'&&String(D.maps[i].device)!==gpu;});
 }
 $('#gpu').onchange=()=>{selectGpu();const gpu=$('#gpu').value;
