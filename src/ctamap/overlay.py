@@ -760,14 +760,16 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
     next_s = next((path[k] for k in range(max(idx) + 1, len(path)) if path[k]["node"] != name), None) if idx else None
     on_path = {s["cta"] for s in path if s["node"] == name}
     jobs = []
-    for j in MI.cta_jobs(node)[:max_jobs]:
+    cupti = MI.is_cupti_only(node)
+    groups = [] if cupti else MI.cta_jobs(node)
+    for j in groups[:max_jobs]:
         ids = set(j["ids"])
         cs = [c for c in node.get("ctas", []) if c[0] in ids]
         spans = {"wait": [(c[2], c[3]) for c in cs if c[3] is not None and c[3] > c[2]],
                  "work": [(c[3], c[4] if c[4] is not None else c[5]) for c in cs],
                  "tail": [(c[4], c[5]) for c in cs if c[4] is not None and c[5] > c[4]]}
         cta_rows = []
-        for ph, ivs in (() if MI.is_cupti_only(node) else spans.items()):
+        for ph, ivs in spans.items():
             ivs = [(a, b) for a, b in ivs if b is not None and a is not None and b >= a]
             if not ivs:
                 continue
@@ -784,14 +786,12 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
                                         "warp_intervals": len(d["warp_intervals"][ph]), **over(d["warp_intervals"][ph])}
                                        for ph, a, b in d["spans"]]})
         jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "first_start": round(j["first_start"], 3),
-                     "first_waited": None if j["first_waited"] is None or MI.is_cupti_only(node)
-                     else round(j["first_waited"], 3), "last_end": round(j["last_end"], 3),
+                     "first_waited": None if j["first_waited"] is None else round(j["first_waited"], 3), "last_end": round(j["last_end"], 3),
                      "path_ctas": sorted(ids & on_path), "cta_spans": cta_rows, "warp_ctas": len(warp_ctas),
                      "lanes": lanes})
     sname = lambda s: None if s is None else f"{s['kind']} {s['node']}"  # noqa: E731
-    cupti = MI.is_cupti_only(node)
     return {"schema": "ctamap.launch/1", "node": name, "kind": node.get("kind", name), "grid": node.get("grid"),
-            "ctas": (MI.grid_ctas(node) or len(node.get("ctas", []))) if cupti else len(node.get("ctas", [])),
+            "ctas": MI.grid_ctas(node) if cupti else len(node.get("ctas", [])),
             "source": "cupti" if cupti else "stamp", "start": round(t0, 3), "end": round(t1, 3), "us": round(t1 - t0, 3),
             "launch_index": order.index(name) if name in order else None, "launches_on_path": len(order),
             "phase_flow": node.get("phase_flow"),
@@ -803,8 +803,9 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
 
 def render_launch(d: Mapping) -> str:
     ov = d["overlay"]
+    grid = f"grid {d['grid']}, {d['ctas']} CTAs" if d["ctas"] is not None else "grid unknown"
     L = [f"schema: {d['schema']}",
-         f"launch: {d['node']} ({d['kind']}), grid {d['grid']}, {d['ctas']} CTAs"
+         f"launch: {d['node']} ({d['kind']}), {grid}"
          f"{' (CUPTI interval only: no stamps, no CTA records; waits inside count as work)' if d.get('source') == 'cupti' else ''}"
          f", [{d['start']:.2f}, {d['end']:.2f}] "
          f"µs = {d['us']:.2f} µs; launch {d['launch_index']} of {d['launches_on_path']} of this kernel on the path",
@@ -820,13 +821,12 @@ def render_launch(d: Mapping) -> str:
     for s in d["segments"]:
         L.append(table_row(ov, s["segment"], W, s, f"{s['us']:9.2f}"))
     L.append(table_row(ov, "whole launch (first start..last end)", W, ov.get("launch", {}), f"{d['us']:9.2f}"))
+    if d.get("source") == "cupti":
+        L.append("No CTA rows; stamp the kernel at Level 1 to see them.")
+        return "\n".join(L)
     L.append("row groups (jobs: CTAs whose warps have the same roles); CTA spans: wait = start..waited, work = "
              "waited..main (or end), tail = main..end; µs median [max] over the CTAs; counters over all of them:")
     for j in d["jobs"]:
-        if d.get("source") == "cupti":
-            L.append(f"  CUPTI interval {j['first_start']:.2f} .. {j['last_end']:.2f} µs (no CTA rows; stamp the kernel, "
-                     "Level 1, to see them)")
-            continue
         pc = f"; on the path: CTA {','.join(map(str, j['path_ctas']))}" if j["path_ctas"] else ""
         jn = j["job"] + (" (CTAs without warp records)" if j["job"] == "unrecorded" else "")
         release = "-" if j["first_waited"] is None else f"{j['first_waited']:.2f}"

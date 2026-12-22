@@ -427,6 +427,14 @@ def test_launch_without_release_keeps_duration_only(cupti):
     assert row["us"] == 310 and row["cta_work_n"] == 0
     assert row["cta_work_med_us"] is row["released_us"] is row["waited_first"] is None
     assert node["name"] in Q.render_launches(d)
-    job = overlay.launch_detail(m, node["name"])["jobs"][0]
+    detail = overlay.launch_detail(m, node["name"])
+    if cupti:
+        assert not detail["jobs"] and row["tail_us"] is None
+        del node["grid"]
+        detail = overlay.launch_detail(m, node["name"])
+        assert detail["ctas"] is None and "grid unknown" in overlay.render_launch(detail)
+        assert Q.launches(m, Q.Filter())["rows"][0]["ctas"] is None
+        return
+    job = detail["jobs"][0]
     assert job["first_waited"] is None
     assert not any(r["phase"] == "work" for r in job["cta_spans"])
