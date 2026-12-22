@@ -166,7 +166,8 @@ def test_replay_durations_match_full_ids_across_parallel_branches():
             for c, g, t, d in [(9, a, 1, 4), (9, b, 2, 7), (8, b, 12, 3), (8, a, 13, 2)]]
     assert replay_durations(reversed(rows), nodes, 2) == {"left": [4, 2], "right": [7, 3]}
     for change in (dict(correlation=8), dict(graph_node=b), dict(device=0), dict(pid=6),
-                   dict(correlation=0), dict(end=1)):
+                   dict(correlation=0), dict(end=1), dict(name="replacement"),
+                   dict(grid=[2, 1, 1]), dict(block=[32, 1, 1])):
         with pytest.raises(ValueError):
             replay_durations([dict(rows[0], **change), *rows[1:]], nodes, 2)
     with pytest.raises(ValueError):

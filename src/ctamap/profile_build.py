@@ -102,10 +102,16 @@ def replay_durations(rows, nodes, repeats):
     _, groups = steps_of(rows, 0)
     if len(groups) != repeats:
         raise ValueError("unexpected number of graph replays")
+    signatures = {}
     steps = []
     for group in groups:
         if len(group) != len(nodes) or {r["graph_node"] for r in group} != nodes.keys():
             raise ValueError("missing, duplicate or unexpected graph node in replay")
+        # A graph update can change the workload without changing its node ID.
+        for r in group:
+            signature = (r.get("name"), r.get("grid"), r.get("block"))
+            if signatures.setdefault(r["graph_node"], signature) != signature:
+                raise ValueError("kernel name or launch dimensions changed across replays")
         steps.append({nodes[r["graph_node"]]: (r["start"], r["end"]) for r in group})
     return durations(steps)
 
