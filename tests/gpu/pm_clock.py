@@ -11,7 +11,7 @@ import time
 
 import torch
 
-from ctamap.counters import PmSampler, save, base_metrics
+from ctamap.counters import PmSampler, save, base_metrics, accepts, sub_metrics, STRIPS
 from ctamap.cupti import KernelTracer
 from ctamap.clocks import bound_stamp_offset
 from ctamap.nvrtc import ClockProbe
@@ -22,10 +22,34 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
     parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--metric-compatibility-only", action="store_true")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     torch.cuda.set_device(args.device)
+    if args.metric_compatibility_only:
+        torch.cuda.init()
+        available = base_metrics(args.device)
+        (out / "available-metrics.json").write_text(json.dumps(available))
+        base = [STRIPS[0][1][0], STRIPS[1][1][0]]
+        tensor = "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        active = STRIPS[2][1][0]
+        report = []
+        for unit in ("sm", "smsp"):
+            for pipe in ("fma", "fmaheavy", "fmalite", "alu", "fp64"):
+                name = f"{unit}__pipe_{pipe}_cycles_active"
+                try:
+                    _, description = sub_metrics(name, args.device)
+                except RuntimeError as exc:
+                    description = str(exc)
+                metric = name + ".avg.pct_of_peak_sustained_elapsed"
+                for extra in ([], [tensor], [active], [tensor, active]):
+                    metrics = base + extra + [metric]
+                    report.append({"metric": metric, "description": description,
+                                   "metrics": metrics, "rejection": accepts(metrics, args.device)})
+        (out / "metric-compatibility.json").write_text(json.dumps(report, indent=2))
+        print(json.dumps(report), flush=True)
+        return
     matrix_left = torch.randn((2048, 2048), dtype=torch.float16, device="cuda")
     matrix_right = torch.randn_like(matrix_left)
     matrix_output = torch.empty_like(matrix_left)
