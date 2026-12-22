@@ -76,8 +76,10 @@ def compile_cubin(src: str, defines: Sequence[str] = (), arch: Optional[str] = N
     opts = [f"--gpu-architecture={arch}", "-std=c++17", "--ptxas-options=-v", "-lineinfo",
             f"-I{INCLUDE}", *[f"-I{d}" for d in include_dirs], *[f"-D{d}" for d in defines], *extra]
     cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
-    if os.path.isdir(os.path.join(cuda_home, "include")):
-        opts.append(f"-I{os.path.join(cuda_home, 'include')}")
+    for relative in ("include", "include/cccl"):
+        directory = os.path.join(cuda_home, relative)
+        if os.path.isdir(directory):
+            opts.append(f"-I{directory}")
     ob = [o.encode() for o in opts]
     res = nv.nvrtcCompileProgram(prog, len(ob), ob)
     n = _ck(nv.nvrtcGetProgramLogSize(prog), "log size")
