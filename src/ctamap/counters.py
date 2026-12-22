@@ -113,7 +113,8 @@ class Timeline:
                 continue
             rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + [round(x, 2) for x in v])
         return {"labels": list(self.labels), "metrics": list(self.metrics), "interval_ns": self.interval_ns,
-                "offset_ns": self.offset_ns, "samples": rows}
+                "offset_ns": self.offset_ns, "samples": rows,
+                "overflow": self.overflow, "meta": dict(self.meta)}
 
     def mean_in(self, start_ns: float, end_ns: float, base_ns: int = 0) -> list[Optional[float]]:
         """Overlap-weighted mean of each metric over [start, end] (%globaltimer ns, relative to ``base_ns``); None
@@ -366,17 +367,30 @@ def accepts(metrics: Sequence[str], device: int = 0) -> Optional[str]:
     return None
 
 
-def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS) -> list[tuple[str, str]]:
+def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS,
+                 diagnostics: Optional[dict] = None) -> list[tuple[str, str]]:
     """(label, metric) of each strip whose first accepted candidate exists, then pruned until the set fits one
     pass (dropping from the end)."""
-    chosen = []
+    chosen, missing = [], {}
     for label, cands in strips:
+        reasons = []
         for m in cands:
-            if accepts([m], device) is None:
+            reason = accepts([m], device)
+            if reason is None:
                 chosen.append((label, m))
                 break
-    while chosen and accepts([m for _, m in chosen], device) is not None:
-        chosen.pop()
+            reasons.append({"metric": m, "reason": reason})
+        else:
+            missing[label] = {"reason": "no accepted candidate", "candidates": reasons}
+    while chosen:
+        reason = accepts([m for _, m in chosen], device)
+        if reason is None:
+            break
+        label, metric = chosen.pop()
+        missing[label] = {"reason": "metric set rejected", "metric": metric, "detail": reason}
+    if diagnostics is not None:
+        diagnostics.update({"requested_labels": [label for label, _ in strips],
+                            "missing_metrics": missing})
     return chosen
 
 
@@ -392,7 +406,8 @@ class PmSampler:
     def __init__(self, device: int = 0, metrics: Optional[Sequence[tuple[str, str]]] = None,
                  interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000):
         self.lib = _Lib.get()
-        self.metrics = list(metrics) if metrics is not None else pick_metrics(device)
+        self.selection = {}
+        self.metrics = list(metrics) if metrics is not None else pick_metrics(device, diagnostics=self.selection)
         if not self.metrics:
             raise RuntimeError("no PM sampling metric accepted on this device")
         self.device, self.interval_ns = device, int(interval_ns)
@@ -435,14 +450,19 @@ class PmSampler:
         if L.pms_stop(self.h) < 0 or L.pms_decode(self.h) < 0:
             raise RuntimeError(self.lib.err())
         n = L.pms_count(self.h)
+        if n < 0:
+            raise RuntimeError(self.lib.err())
         m = len(self.metrics)
         t0 = (ctypes.c_uint64 * max(n, 1))()
         t1 = (ctypes.c_uint64 * max(n, 1))()
         vals = (ctypes.c_double * max(n * m, 1))()
         k = L.pms_read(self.h, t0, t1, vals, n)
+        if k < 0 or k > n:
+            raise RuntimeError(f"invalid PM sample count {k}: {self.lib.err()}")
         tl = Timeline([x for _, x in self.metrics], [x for x, _ in self.metrics], list(t0[:k]), list(t1[:k]),
                       [list(vals[i * m:(i + 1) * m]) for i in range(k)], self.interval_ns,
-                      overflow=bool(L.pms_overflow(self.h)), meta={"device": self.device})
+                      overflow=bool(L.pms_overflow(self.h)),
+                      meta={"device": self.device, "scope": "device", **self.selection})
         tl.clean()
         return tl
 
