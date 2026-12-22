@@ -140,8 +140,9 @@ def resource_line(row):
     parts = []
     for key, label in labels.items():
         values = row.get(key)
-        if values and None not in values:
-            parts.append(f"{label} {values[0]} → {values[1]}")
-    if row.get("unavailable"):
-        parts.append("unavailable: " + ", ".join(labels[k] for k in row["unavailable"] if k in labels))
+        if values:
+            pair = " → ".join("—" if v is None else str(v) for v in values)
+            parts.append(f"{label} {pair}")
+    if any(None in row[k] for k in labels if row.get(k)):
+        parts.append("— unavailable")
     return " · ".join(parts)

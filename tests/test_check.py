@@ -248,4 +248,6 @@ def test_usage_does_not_borrow_another_kernel_or_invent_zero_registers():
     assert usage == {"regs": 32, "static_smem": 0}
     row = codegen.compare(dict(usage, occupancy=4), _ptxas_info(log, 'missing'))
     assert row["regs_added"] is None and row["occupancy_changed"] is None and row["smem_changed"] is None
-    assert "unavailable: regs/thread" in codegen.resource_line(row)
+    line = codegen.resource_line(row)
+    assert "regs/thread 32 → —" in line and "static shared B/CTA 0 → —" in line
+    assert "max CTAs/SM 4 → —" in line and "— unavailable" in line
