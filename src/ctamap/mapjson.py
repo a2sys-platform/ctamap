@@ -104,6 +104,11 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
             flow = measure(sl, cs)
             if flow:
                 nd["phase_flow"] = flow
+            # Keep counts even for CTAs whose detailed timestamps are elided.
+            if (sl.flow or {}).get("loop"):
+                nd["warp_iterations"] = {
+                    str(x.cta): {str(w.warp): w.iterations for w in x.warps if w.iterations is not None}
+                    for x in cs if x.warps}
             keep = on_path.get(j, set()) | {c for _, c in last.values()}
             sel = [x for x in cs if x.warps and (warp_ctas == "all" or x.cta in keep)]
             nd["warps"] = {str(x.cta): [[w.warp, role_name(sl.roles, w.role, w.warp), *[_us(t) for t in w.t]]

@@ -256,6 +256,11 @@ def test_counted_loop_and_schema_drift(n):
     assert rows[0].warps[0].iterations == n
     assert measure(slot, rows)["counts"][0]["warps_by_count"] == {str(n): 1}
     assert loop.named_slot(slot, raw).cta_jobs == ("sum",)
+    from ctamap.build import build_map
+    from ctamap.view import view_model
+    doc = build_map(lay, raw)
+    assert doc["nodes"][0]["warp_iterations"] == {"0": {"0": n}}
+    assert view_model(doc)["warps"][0]["iterations"] == {"0": n}
     stale = Loop(source + "// changed kernel").slot("sum", warps=1)
     with pytest.raises(ValueError, match="stale"):
         parse(raw, Layout((stale,)))

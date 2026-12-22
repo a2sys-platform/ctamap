@@ -95,9 +95,11 @@ def annotate(node, spec):
             for w, phase, us, count in node.get("acc", {}).get(key, []):
                 acc[w].append((phases.index(phase), us * 1000, count))
             rows = node.get("warps", {}).get(key, [])
+            counts = node.get("warp_iterations", {}).get(key, {})
             if rows:
                 yield replace(cta, warps=tuple(
-                    WarpStamp(w, roles.index(role), tuple(None if v is None else v * 1000 for v in times), tuple(acc[w]))
+                    WarpStamp(w, roles.index(role), tuple(None if v is None else v * 1000 for v in times), tuple(acc[w]),
+                              counts.get(str(w)))
                     for w, role, *times in rows))
     result = measure(slot, retained())
     if not result:

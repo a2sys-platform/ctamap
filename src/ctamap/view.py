@@ -299,6 +299,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         if rows:
             seen.add((s["node"], s["cta"]))
             warps.append({"seg": k, "node": idx[s["node"]], "cta": s["cta"], "phases": n.get("phases", []),
+                          "iterations": n.get("warp_iterations", {}).get(str(s["cta"]), {}),
                           "rows": rows})
     opq = {"all": 0.0, "cupti": 0.0}
     for s in path:
@@ -860,13 +861,14 @@ function draw(){
  if(ranks.length){L.gpus=y;y+=GH;L.gy0=y+3;y=L.gy0+(showGpus?ranks.length*(GL.length*17+8):ranks.length*11+4);}
  // warp rows: one block per CTA on the path (heading "<launch> CTA c" above it, "w<i> <role>" left of each row),
  // blocks packed into bands by time like the launches: blocks that do not overlap (labels included) share a band
+ const warpLabel=(w,r)=>"w"+r[0]+" "+r[1]+(w.iterations[r[0]]==null?"":" · "+w.iterations[r[0]]+"×");
  const WG=[],bandEnd=[],bandRows=[];
  const warpRows=one?D.warps.filter(w=>w.node===focusId):D.warps;
  if(warpRows.length){L.warps=y;y+=GH;}
  if(showWarps&&warpRows.length){ctx.font=fnt(8);warpRows.forEach((w,g)=>{let a=Infinity,b=-Infinity;
   for(const r of w.rows)for(const t of r.slice(2))if(t!=null){a=Math.min(a,t);b=Math.max(b,t);}
   if(!(b>a)||!vis(a,b))return;const xa=X(a),xb=X(b),n=D.nodes[w.node];
-  const lw=Math.max(...w.rows.map(r=>ctx.measureText("w"+r[0]+" "+r[1]).width))+6;
+  const lw=Math.max(...w.rows.map(r=>ctx.measureText(warpLabel(w,r)).width))+6;
   ctx.font=fnt(9,1);const hw=ctx.measureText(n.name+" CTA "+w.cta).width+8;ctx.font=fnt(8);
   const s0=xa-lw,e0=Math.max(xb,xa+hw)+4;let k=bandEnd.findIndex(e=>e<=s0);
   if(k<0){k=bandEnd.length;bandEnd.push(-Infinity);bandRows.push(0);}
@@ -1073,7 +1075,7 @@ function draw(){
    ctx.fillStyle=isDim(w.node)?T.dimText:T.fg;ctx.font=fnt(9,1);ctx.fillText(n.name+" CTA "+w.cta,Math.max(B.xa,LEFT),gy+WHEAD/2+1);
    w.rows.forEach((r,i)=>{const y=gy+WHEAD+i*WROW;const ts=r.slice(2);
     ctx.fillStyle=T.muted;ctx.font=fnt(8);ctx.textAlign="right";
-    if(B.xa-B.lw>=LEFT-2)ctx.fillText("w"+r[0]+" "+r[1],B.xa-3,y+WROW/2);ctx.textAlign="left";
+    if(B.xa-B.lw>=LEFT-2)ctx.fillText(warpLabel(w,r),B.xa-3,y+WROW/2);ctx.textAlign="left";
     const pass=ts.map((t,k)=>[k,t]).filter(a=>a[1]!=null).sort((a,b)=>a[1]-b[1]);
     for(let q=0;q+1<pass.length;q++){const [k,t]=pass[q],[k2,t2]=pass[q+1];if(t2<=t||!vis(t,t2))continue;
      const nm=w.phases[k2]||String(k2),xa=clipL(X(t)),xb=clipR(X(t2));ctx.fillStyle=phCol(nm);
