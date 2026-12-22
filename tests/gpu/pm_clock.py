@@ -18,6 +18,18 @@ from ctamap.nvrtc import ClockProbe
 from ctamap.overlay import Strips
 
 
+def hot_time_outside(timeline, label, intervals, pad=0, threshold=10):
+    index = timeline.labels.index(label)
+    total = outside = 0
+    for a, b, values in zip(timeline.t0, timeline.t1, timeline.values):
+        if values[index] < threshold:
+            continue
+        total += b-a
+        overlap = sum(max(0, min(b, hi+pad)-max(a, lo-pad)) for lo, hi in intervals)
+        outside += max(0, b-a-overlap)
+    return outside/total if total else None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
@@ -119,21 +131,12 @@ def main():
                 phase["kernel_us"] = sum(b-a for a, b in intervals)/1000
                 phase["mean_pct"] = dict(zip(timeline.labels, timeline.mean_in(
                     phase["begin_ns"] - begin, phase["end_ns"] - begin, base_ns=begin)))
-            compute_index = timeline.labels.index(compute_label)
             compute_phase = phases[0]
             compute_kernels = [(k["start"], k["end"]) for k in kernels
                                if compute_phase["begin_ns"] <= k["start"] < compute_phase["end_ns"]]
             leakage = {}
             for pad in (0, timeline.interval_ns, 2*timeline.interval_ns):
-                total = outside = 0
-                for a, b, values in zip(timeline.t0, timeline.t1, timeline.values):
-                    if values[compute_index] < 10:
-                        continue
-                    width = b-a
-                    total += width
-                    overlap = sum(max(0, min(b, ke+pad)-max(a, ks-pad)) for ks, ke in compute_kernels)
-                    outside += max(0, width-overlap)
-                leakage[str(pad)] = outside/total if total else None
+                leakage[str(pad)] = hot_time_outside(timeline, compute_label, compute_kernels, pad)
             row[f"{args.counter_focus}_hot_time_outside_compute_kernels"] = leakage
             row["excluded_samples"] = timeline.meta.get("excluded_samples", [])
             report["runs"].append(row)

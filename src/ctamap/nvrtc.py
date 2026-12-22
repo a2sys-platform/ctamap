@@ -134,14 +134,20 @@ class Kernel:
                         or "registers" in ln or "spill" in ln]
         return out
 
-    def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False) -> None:
+    def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False,
+               cooperative: bool = False) -> None:
         """``args``: (value, ctype) pairs (``ptr``, ``i32``...). ``pdl``: programmatic dependent launch (the kernel
         may start before the previous kernel on the stream finished; it must call griddepcontrol.wait)."""
+        if cooperative and pdl:
+            raise ValueError("cooperative and PDL launches cannot be combined")
         cu = _cu()
         g = tuple(grid) + (1,) * (3 - len(tuple(grid)))
         b = tuple(block) + (1,) * (3 - len(tuple(block)))
         params = (tuple(a[0] for a in args), tuple(a[1] for a in args)) if args else 0
         st = cu.CUstream(int(stream))
+        if cooperative:
+            _ck(cu.cuLaunchCooperativeKernel(self.func, *g, *b, smem, st, params), f"launch(cooperative) {self.name}")
+            return
         if not pdl:
             _ck(cu.cuLaunchKernel(self.func, *g, *b, smem, st, params, 0), f"launch {self.name}")
             return
