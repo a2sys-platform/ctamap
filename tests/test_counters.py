@@ -134,3 +134,17 @@ def test_stamp_overlay_uses_matching_process_device_and_bounded_offset(tmp_path)
     probes['pid'] = 99
     with pytest.raises(ValueError, match='activity records'):
         attach_sampled_counters(tmp_path, {}, probes, activity)
+
+
+def test_incompatible_pipe_does_not_discard_other_counters(monkeypatch):
+    def accepts(metrics, device):
+        if 'wide_pipe' in metrics and 'tensor' in metrics:
+            return 'requires two passes'
+        return None
+    monkeypatch.setattr(counters, 'accepts', accepts)
+    selected = counters.pick_metrics(strips=[('tensor', ['tensor']),
+        ('fma', ['wide_pipe', 'narrow_pipe']), ('l2', ['l2'])])
+    assert selected == [('tensor', 'tensor'), ('fma', 'narrow_pipe'), ('l2', 'l2')]
+    selected = counters.pick_metrics(strips=[('tensor', ['tensor']),
+        ('fma', ['wide_pipe']), ('l2', ['l2'])])
+    assert selected == [('tensor', 'tensor'), ('l2', 'l2')]

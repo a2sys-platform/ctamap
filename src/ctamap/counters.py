@@ -415,25 +415,24 @@ def accepts(metrics: Sequence[str], device: int = 0) -> Optional[str]:
 
 def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS,
                  diagnostics: Optional[dict] = None) -> list[tuple[str, str]]:
-    """(label, metric) of each strip whose first accepted candidate exists, then pruned until the set fits one
-    pass (dropping from the end)."""
+    """Choose metrics in priority order, testing each candidate with the accepted set.
+
+    An incompatible strip must not discard later compatible strips. Alternative candidates
+    are tested with the complete set, not merely accepted in isolation.
+    """
     chosen, missing = [], {}
     for label, cands in strips:
         reasons = []
-        for m in cands:
-            reason = accepts([m], device)
+        for metric in cands:
+            reason = accepts([m for _, m in chosen] + [metric], device)
             if reason is None:
-                chosen.append((label, m))
+                chosen.append((label, metric))
                 break
-            reasons.append({"metric": m, "reason": reason})
+            reasons.append({"metric": metric, "reason": reason})
         else:
-            missing[label] = {"reason": "no accepted candidate", "candidates": reasons}
-    while chosen:
-        reason = accepts([m for _, m in chosen], device)
-        if reason is None:
-            break
-        label, metric = chosen.pop()
-        missing[label] = {"reason": "metric set rejected", "metric": metric, "detail": reason}
+            missing[label] = {"reason": "no candidate compatible with selected metrics",
+                              "candidates": reasons,
+                              "detail": reasons[-1]["reason"] if reasons else "no candidates"}
     if diagnostics is not None:
         diagnostics.update({"requested_labels": [label for label, _ in strips],
                             "missing_metrics": missing})
