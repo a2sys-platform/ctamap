@@ -357,6 +357,8 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
         nph = len(sl.all_phases)
         cs = []
         checked_shapes = set()
+        packed_fields = [(5 + i % MAX_NAMED, 32 * (i // MAX_NAMED)) for i in range(len(sl.phases))] \
+            if sl.fmt == "ctamap1-packed" else ()
         for kind, c, r, warps in rows:
             if kind == "w":
                 ws = []
@@ -381,20 +383,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     hi = (rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(gs, j) + (q[4] - cs0) / ghz) + 1000.0
                     lo = rel(gs, j) - 1000.0
                     ts, acc = [], []
-                    for k in range(nph):
-                        if packed and k >= 4:
-                            # Each half holds a presence bit and the low 31 ns bits. Restore
-                            # epoch from this warp's full start even across low-bit rollover.
-                            bank, lane = divmod(k - 4, MAX_NAMED)
-                            v = (q[5 + lane] >> (32 * bank)) & 0xffffffff
-                            if not v:
-                                ts.append(None)
-                                continue
-                            x = gs + ((v - gs) & 0x7fffffff)
-                            if v < 1 << 31 or x > q[LANE_GT_END]:
-                                raise ValueError(f"{sl.name}: invalid packed phase {k}")
-                            ts.append(rel(x, j))
-                            continue
+                    for k in range(len(BASE_PHASES) if packed else nph):
                         x = q[1 + k] if 1 + k < LANE_GT_START else 0
                         gt_lane = {0: LANE_GT_START, 1: LANE_GT_WAITED, 3: LANE_GT_END}.get(k)
                         if (global_phases and gt_lane is not None and q[gt_lane]) or (k == 1 and q[LANE_GT_WAITED]):
@@ -411,6 +400,16 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                             continue
                         t = rel(x, j) if global_phases and (k == 2 or k >= 4) else rel(gs, j) + (x - cs0) / ghz
                         ts.append(t if lo <= t <= hi else None)  # outside: a stale value from an earlier replay
+                    for lane, shift in packed_fields:
+                        # Recover the epoch even across low-bit rollover.
+                        v = (q[lane] >> shift) & 0xffffffff
+                        if not v:
+                            ts.append(None)
+                            continue
+                        x = gs + ((v - gs) & 0x7fffffff)
+                        if v < 1 << 31 or x > q[LANE_GT_END]:
+                            raise ValueError(f"{sl.name}: invalid packed phase {len(ts)}")
+                        ts.append(rel(x, j))
                     role1 = q[0] & 0xFFFF
                     role = role1 - 1 if 0 < role1 <= len(sl.roles) else -1
                     if loop:
