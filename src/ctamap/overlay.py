@@ -63,10 +63,14 @@ class SampleWindows:
         for i in range(len(bins) - 2, -1, -1):
             self.ends[i] = min(self.ends[i], self.ends[i + 1])
 
-    def contains_bin(self, start, end):
+    def interior(self, start, end):
         margin = (self.bound_ns or 0) / 1000
-        i = bisect_left(self.starts, start + margin - 1e-9)
-        return i < len(self.ends) and self.ends[i] <= end - margin + 1e-9
+        return start + margin - 1e-9, end - margin + 1e-9
+
+    def contains_bin(self, start, end):
+        lo, hi = self.interior(start, end)
+        i = bisect_left(self.starts, lo)
+        return i < len(self.ends) and self.ends[i] <= hi
 
 
 class Strips:
@@ -107,6 +111,12 @@ class Strips:
         i0 = np.searchsorted(self.t1, A, "right")  # first sample ending after a
         i1 = np.searchsorted(self.t0, B, "left")  # samples [i0, i1) start before b
         requested = (B - A).sum()
+        if coverage:
+            # Per-metric coverage from bins wholly inside the clock margin.
+            lo, hi = self.windows.interior(A, B)
+            first = np.searchsorted(self.t0, lo, "left")
+            last = np.maximum(first, np.searchsorted(self.t1, hi, "right"))
+            full = (self.cumw[last] - self.cumw[first]).sum(axis=0)
         keep = i1 > i0
         if not keep.any():
             return None
@@ -136,6 +146,7 @@ class Strips:
                         "min": round(min(float(mins[k]), mean), 1) if np.isfinite(mins[k]) else None}
             if coverage:
                 out[lab]["coverage_pct"] = round(100 * float(C[k] / requested), 3)
+                out[lab]["full_bin_pct"] = round(100 * float(full[k] / requested), 3)
         return out or None
 
 

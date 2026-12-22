@@ -203,3 +203,21 @@ def test_view_and_launch_use_the_same_phase_sample_windows():
                for lane in lanes}
     assert missing == {"compute": [], "loader": ["main"]}
     assert view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]["no_full_sample"] == missing
+
+
+def test_full_bin_time_is_per_metric_and_matches_view():
+    from ctamap import view
+    m = synth()
+    m["counters"] = {"labels": ["tensor_pct", "dram_read_pct"], "interval_ns": 2000,
+                     "samples": [[-1, 1, 50, 50], [1, 3, 60, None], [3, 5, 80, 90]],
+                     "meta": {"alignment": {"stamp_clock": {"consistent": True, "error_bound_ns": 400}}}}
+    ov = overlay.Overlay(m)
+    c = ov.over([(0, 5)])["counters"]
+    assert c["tensor_pct"]["coverage_pct"] == 100
+    assert c["tensor_pct"]["full_bin_pct"] == 40
+    assert c["dram_read_pct"]["coverage_pct"] == 60
+    assert c["dram_read_pct"]["full_bin_pct"] == 0
+    full = []
+    view.counter_means(m["counters"], 0, 5, full=full)
+    assert full == [40, 0]
+    assert ov.over([(0, 5), (6, 11)])["counters"]["tensor_pct"]["full_bin_pct"] == 20

@@ -107,7 +107,7 @@ def cta_stats(cs: list) -> Optional[dict]:
             "start": _q(start), "wait": _q(wait), "work": _q(work), "h_start": _hist(start), "h_work": _hist(work)}
 
 
-def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[list] = None, *, coverage=None) -> Optional[list]:
+def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[list] = None, *, coverage=None, full=None, windows=None) -> Optional[list]:
     """Per counter strip (``c["labels"]`` order): [time-weighted mean %, max %] over [a, b], None where no sample
     overlaps. ``starts``: the samples' start times, sorted (pass them when calling per launch)."""
     if not c or not c.get("samples") or b <= a:
@@ -116,6 +116,9 @@ def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[lis
     starts = starts if starts is not None else [r[0] for r in ss]
     nl = len(c["labels"])
     acc, wt, mx = [0.0] * nl, [0.0] * nl, [None] * nl
+    interior = [0.0] * nl
+    if full is not None:
+        lo, hi = (windows or SampleWindows(c)).interior(a, b)
     i = max(0, bisect_right(starts, a) - 1)
     while i < len(ss) and ss[i][0] < b:
         r = ss[i]
@@ -129,10 +132,14 @@ def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[lis
                 continue
             acc[q] += float(v) * ov
             wt[q] += ov
+            if full is not None and lo <= r[0] and r[1] <= hi:
+                interior[q] += ov
             mx[q] = float(v) if mx[q] is None else max(mx[q], float(v))
     out = [[round(acc[q] / wt[q], 1), round(mx[q], 1)] if wt[q] > 0 else None for q in range(nl)]
     if coverage is not None:
         coverage.extend(round(100 * weight / (b - a), 3) for weight in wt)
+    if full is not None:
+        full.extend(round(100 * weight / (b - a), 3) for weight in interior)
     return out if any(x is not None for x in out) else None
 
 
@@ -277,7 +284,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
         ns = _r(min((r[2] for r in cs), default=0.0))
         ne = _r(max((r[5] for r in cs), default=0.0))
-        coverage = []
+        coverage, full = [], []
         nodes.append({"name": n["name"], "worker": n.get("worker") or n["name"],
                       "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
@@ -287,8 +294,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                       "flag": n["name"] in flagged,
                       "flow": n.get("phase_flow"), "jobs": jobs, "preds": preds.get(i, []),
                       "s": ns, "e": ne, "cta": cta_stats(cs),
-                      "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage) if cs else None,
-                      "counter_coverage_pct": coverage})
+                      "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage, full=full, windows=pm) if cs else None,
+                      "counter_coverage_pct": coverage, "counter_full_bin_pct": full})
     path = []
     for s in m.get("path", []):
         pr = s.get("producer")
@@ -1232,7 +1239,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  else h+=sec("CTA timing","","<p class='muted'>No CTA records: "+(n.source==="cupti"?"a CUPTI-only launch (stamp it, Level 1, to see its CTAs).":"none stored.")+"</p>");
  if(D.counters&&!n.ctr)h+=sec("Counters during the launch","No overlapping samples","");
  if(D.counters&&n.ctr)h+=sec("Counters during the launch","Device mean · max, % of peak"+((n.e-n.s)*1000<D.counters.interval_ns?" · shorter than one sample, includes other work":""),
-  barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+" · "+f1(n.counter_coverage_pct[q])+"% covered</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
+  barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+" · "+f1(n.counter_coverage_pct[q])+"% covered · "+f1(n.counter_full_bin_pct[q])+"% in full bins</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
  const deps=n.preds||[],succ=SUCC[i]||[];
  h+=sec("Dependencies (edges)","",(deps.length?"<p style='margin:2px 0'>depends on: "+deps.slice(0,12).map(nlink).join(", ")+(deps.length>12?" …":"")+"</p>":"<p class='muted' style='margin:2px 0'>no incoming edges in the map</p>")+
   (succ.length?"<p style='margin:2px 0'>used by: "+succ.slice(0,12).map(nlink).join(", ")+(succ.length>12?" …":"")+"</p>":""));
