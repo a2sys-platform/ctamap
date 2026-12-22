@@ -277,14 +277,22 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                     for lane, data in phases.items() if pm else ():
                         missing[lane] = []
                         for phase, a, b in data["spans"]:
-                            if phase == "waited" or b <= a:
+                            if phase == "waited":
                                 continue
-                            if not pm.contains_bin(a, b):
-                                missing[lane].append(phase)
+                            # The drawn lane is a median, not a measured interval.
+                            absent = set()
+                            for start, end in data["warp_intervals"][phase]:
+                                if end <= start:
+                                    continue
+                                if not pm.contains_bin(start, end):
+                                    missing[lane].append(phase)
+                                    break
+                                means = []
+                                counter_means(ctr, start, end, starts, full_mean=means, windows=pm)
+                                absent.update(k for k, v in zip(ctr["labels"], means) if v is None)
+                            if phase in missing[lane]:
                                 continue
-                            means = []
-                            counter_means(ctr, a, b, starts, full_mean=means, windows=pm)
-                            absent = [label for label, mean in zip(ctr["labels"], means) if mean is None]
+                            absent = sorted(absent)
                             if absent:
                                 partial.setdefault(lane, {})[phase] = absent
                     reps.append({"no_full_sample": missing, "missing_metrics": partial,
@@ -1125,9 +1133,9 @@ function draw(){
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
 function partialPM(rp,lane,p){
- if(rp.no_full_sample?.[lane]?.includes(p))return " · no full PM sample";
+ if(rp.no_full_sample?.[lane]?.includes(p))return " · at least one warp lacks a full PM sample";
  const absent=rp.missing_metrics?.[lane]?.[p];
- return Array.isArray(absent)?" · no full PM sample: "+absent.map(slab).join(", "):"";
+ return Array.isArray(absent)?" · at least one warp lacks a full PM sample: "+absent.map(slab).join(", "):"";
 }
 function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+axisTime(n.s)+", "+axisTime(n.e)+"], "+n.nt+
  (n.source==="cupti"?"\nOPAQUE: CUPTI interval only":n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED":"")+"\nclick: details";}

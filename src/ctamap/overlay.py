@@ -302,7 +302,7 @@ def phase_spans(node: Mapping, cta: int) -> dict:
     for lane, d in acc.items():
         spans = [(ph, median(x[0] for x in v), median(x[1] for x in v)) for ph, v in d["p"].items()]
         spans.sort(key=lambda x: (x[1], x[2]))
-        out[lane] = {"warps": d["warps"], "roles": sorted(d["roles"]), "spans": spans}
+        out[lane] = {"warps": d["warps"], "roles": sorted(d["roles"]), "spans": spans, "warp_intervals": d["p"]}
     return out
 
 
@@ -327,7 +327,8 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
     out = []
     for kind in kinds:
         agg: dict = {}
-        launches, lanes = set(), {}
+        launches, lanes, recorded = set(), {}, set()
+        intervals = {}
         for (name, cta), windows in work.items():
             n = nodes.get(name)
             if n is None or n.get("kind", n["name"]) != kind:
@@ -344,19 +345,22 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
                     continue
                 c0 = min(x[1] for x in d["spans"])
                 for ph, a, b in d["spans"]:
+                    recorded.add((name, cta))
+                    intervals.setdefault((lane, ph), []).extend(d["warp_intervals"][ph])
                     on_path = _len(_intersect([(a, b)], windows))
                     agg.setdefault((lane, ph), []).append((a, b, a - c0, on_path))
         if not agg:
             continue
         rows = []
         for (lane, ph), v in agg.items():
-            o = ov.over([(a, b) for a, b, _, _ in v]) if ov else {"counters": {}}
-            rows.append({"lane": lane, "phase": ph, "ctas": len(v),
+            ivs = intervals[lane, ph]
+            o = ov.over(ivs) if ov else {"counters": {}}
+            rows.append({"lane": lane, "phase": ph, "ctas": len(v), "warp_intervals": len(ivs),
                          "us": round(sum(b - a for a, b, _, _ in v) / len(v), 3),
                          "path_work_overlap_us": round(sum(t for _, _, _, t in v), 3),
                          "at_us": round(sum(x for _, _, x, _ in v) / len(v), 3), **o})
         rows.sort(key=lambda r: (r["lane"] != "compute", r["at_us"]))
-        out.append({"kind": kind, "launches": len(launches), "ctas": max(r["ctas"] for r in rows),
+        out.append({"kind": kind, "launches": len(launches), "ctas": len(recorded),
                     "lanes": {k: {"warps": v["warps"], "roles": sorted(v["roles"])} for k, v in lanes.items()},
                     "rows": rows})
     return out
@@ -620,7 +624,7 @@ def render_text(ov: Mapping) -> list:
         L.append(table_row(ov, r["kind"], W, r, f"{r['work_us']:9.1f}{lc(r)}"))
     if ov.get("phases"):
         L.append("overlay_phases (CTAs on the path; a phase runs from the previous mark to its own; µs = mean over "
-                 "the path CTAs of the lane's median warp; waited = resident before release):")
+                 "path CTA lane medians; PM uses actual warp spans; waited = resident before release):")
         for k in ov["phases"]:
             lanes = ", ".join(f"{ln} {d['warps']} warps ({'+'.join(d['roles'])})" for ln, d in k["lanes"].items())
             L.append(f"  {k['kind']}: {k['launches']} launches, {k['ctas']} CTAs on the path; {lanes}")
@@ -698,7 +702,8 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             for lane, d in phase_spans(node, c).items():
                 lanes.append({"cta": c, "on_path": c in on_path, "lane": lane, "warps": d["warps"],
                               "roles": d["roles"],
-                              "rows": [{"phase": ph, "start": round(a, 3), "us": round(b - a, 3), **over([(a, b)])}
+                              "rows": [{"phase": ph, "start": round(a, 3), "us": round(b - a, 3),
+                                        "warp_intervals": len(d["warp_intervals"][ph]), **over(d["warp_intervals"][ph])}
                                        for ph, a, b in d["spans"]]})
         jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "first_start": round(j["first_start"], 3),
                      "first_waited": round(j["first_waited"], 3), "last_end": round(j["last_end"], 3),

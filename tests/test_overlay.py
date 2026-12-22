@@ -265,3 +265,28 @@ def test_hbm_wait_rejects_straddling_bins_and_applies_clock_bound():
     report = summary.summarize(m)
     assert report["overlay"]["hbm_idle"]["has_full_sample"] is False
     assert "hbm_idle_on_waits: unknown" in summary.render_text(report)
+
+
+def test_median_lane_cannot_create_a_pm_sample_between_two_warps():
+    from ctamap import view
+    m = synth()
+    m["nodes"][0]["warps"]["0"] = [[0, "wg0", 0, 11, 21, 310], [1, "wg0", 0, 29, 39, 310]]
+    # Display median [20,30] fits one bin. Neither recorded warp contains it.
+    lane = overlay.launch_detail(m, "l0.gemm")["jobs"][0]["lanes"][0]
+    row = next(r for r in lane["rows"] if r["phase"] == "main")
+    assert row["start"] == 20 and row["us"] == 10
+    assert row["warp_intervals"] == row["intervals_without_full_sample"] == 2
+    assert row["counters"]["tensor_pct"]["full_bin_mean"] is None
+    rep = view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]
+    assert "main" in rep["no_full_sample"]["compute"]
+    rows = overlay.kind_phases(m, overlay.Overlay(m), ["big_gemm"])[0]["rows"]
+    assert next(r for r in rows if r["phase"] == "main")["intervals_without_full_sample"] == 2
+
+
+def test_kind_counts_distinct_path_ctas_with_disjoint_lane_roles():
+    m = synth()
+    m["nodes"][-1]["warps"] = {"0": [[4, "tma_load", 740, 750, 810, 1000]]}
+    m["nodes"][0]["warps"]["0"].pop()
+    group = overlay.kind_phases(m, overlay.Overlay(m), ["big_gemm"])[0]
+    assert group["ctas"] == group["launches"] == 2
+    assert all(r["ctas"] == 1 for r in group["rows"])

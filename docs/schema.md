@@ -86,7 +86,8 @@ and `unresolved_us`; `same_launch` and `unknown_holder` count segments by inferr
 `top_segments` (`segment`, `us`, `counters`, `ranks`, `dram_read_low_pct`: % of the segment's time with DRAM read below
 the threshold), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`, `dram_read_low_pct`: during the kind's
 work segments on the path), `phases` (per kernel kind with warp records on the path: `kind`, `launches`, `ctas`, `lanes` (`compute` /
-`loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median warp,
+`loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median span,
+`warp_intervals` = number of individual warp spans used for counter queries,
 `path_work_overlap_us` = summed intersection with each CTA's own path work (lanes can overlap),
 `at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (text `hbm_idle_on_waits`; only the times when
 no compute span is recorded or the path waits. `us` counts low reads and writes in complete samples inside a
