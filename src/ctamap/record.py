@@ -188,6 +188,7 @@ class StampSet:
     resolution_ns: int  # smallest positive step between distinct raw timer values (0: unknown)
     clock_ghz: float = 0.0
     sources: list = field(default_factory=list)  # per node "stamp" | "cupti" | "none"
+    phase_clocks: list = field(default_factory=list)  # per node warp phase clock provenance
 
 
 def fit_clock_ghz(anchors: Sequence[tuple], min_ns: int = 2000) -> float:
@@ -382,7 +383,12 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                                    rel(r[G3], j), tuple(ws)))
         out.append(cs)
         sources.append("stamp" if cs else "none")
-    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources)
+    phase_clocks = []
+    for rows in rows_by_node:
+        clocks = {"globaltimer" if kind == "w" and q[0] >> 48 == WARP_MAGIC else "clock64_average_frequency"
+                  for kind, _, _, warps in rows for _, q in warps}
+        phase_clocks.append(next(iter(clocks)) if len(clocks) == 1 else "mixed" if clocks else "none")
+    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources, phase_clocks)
 
 
 def cupti_offset(st: StampSet, node_times: Mapping[int, tuple]) -> tuple:

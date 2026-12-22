@@ -64,7 +64,7 @@ def test_summary_text_and_json_stable():
     s = summary.summarize(m)
     assert s["schema"] == "ctamap.summary/1"
     assert list(s) == ["schema", "map", "path", "top_segments", "overlapped_waits", "by_kind", "no_compute", "opaque",
-                       "opaque_below", "clock", "perturbation", "counters", "decision_rule", "communication", "overlay"]
+                       "opaque_below", "clock", "warp_clock", "perturbation", "counters", "decision_rule", "communication", "overlay"]
     assert s["top_segments"][0] == {"segment": "work l0.gemm", "kind": "work", "us": 300.0, "pct_of_path": 30.0,
                                     "fix": "no named phases in l0.gemm: internal work and stalls are unresolved",
                                     "source": "stamp", "opaque": True}

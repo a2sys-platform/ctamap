@@ -148,6 +148,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                    "ranks": len(clk.get("offset_ns", {}) or {}) or len(m.get("ranks") or m.get("rank_counters") or {})
                    or None}
                   if clk else None),
+        "warp_clock": info.phase_clock_evidence(m),
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
@@ -207,6 +208,7 @@ def render_text(s: Mapping) -> str:
                  f"{', '.join(pt['flagged_kernels']) or 'none'}")
     else:
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+    L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
     L.append(f"decision: {s['decision_rule']}")
     comm = s.get("communication", {})
     if "boundary_cost_us" in comm:

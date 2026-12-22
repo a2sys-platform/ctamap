@@ -12,7 +12,7 @@ only added within a major version, never renamed or removed. Times are µs unles
 | `meta` | object | free-form: `key` (step shape), `rank`, `version`, model, GPU... |
 | `span_us` | number | the walked path: first CTA start to last CTA end of the step on this GPU |
 | `timer_resolution_ns` | int | smallest step between distinct `%globaltimer` values seen (32 ns on H100) |
-| `clock_ghz` | number | SM clock fitted from the records (`%clock64` -> ns) |
+| `clock_ghz` | number | SM clock fitted from anchors; used only for legacy `%clock64` phase conversion |
 | `missing_records` | int | CTAs that wrote no record (a sign of a missing `CTAMAP_END`) |
 | `columns` | list | `["cta", "sm", "start", "waited", "main", "end"]` |
 | `nodes` | list | one per launch, issue order (below) |
@@ -217,3 +217,5 @@ relative microsecond `span`, per-device `counters`, and evidence warnings. `coun
 retains original integer-nanosecond samples, acquisition bounds and excluded samples with reasons.
 Selected step maps retain their own origin; a viewer must not link a different replay as the selected
 invocation's phase detail. `ctamap.comm` uses null phase totals when sent/received marks are absent.
+
+Warp-bearing nodes include `phase_clock`: `globaltimer`, `clock64_average_frequency`, `mixed`, or `unknown`. Human and machine summaries expose the same `warp_clock` evidence and warnings: legacy cycle conversion assumes constant SM frequency; unknown provenance does not certify sub-kernel alignment.

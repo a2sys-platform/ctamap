@@ -296,6 +296,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
         "window": whole is not m, "note": whole.get("note") or "",
+        "warp_clock": MI.phase_clock_evidence(whole),
     }
 
 
@@ -515,7 +516,7 @@ function summary(){
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.'>&#9888; perturbation not measured: decide on an unstamped measurement</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
- for(const message of (D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[])
+ for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
  h+="<div style='display:flex;flex-wrap:wrap;gap:6px'>"+chips+"</div>";
  $("summary").innerHTML=h;

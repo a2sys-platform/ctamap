@@ -81,6 +81,7 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
         if src == "cupti":
             nd["cupti"] = True
         if any(x.warps for x in cs):
+            nd["phase_clock"] = st.phase_clocks[j] if j < len(st.phase_clocks) else "unknown"
             # every CTA's job (its warps' role set), kept for all CTAs: the warp rows below are kept for a few only
             jobs: dict = {}
             for x in cs:

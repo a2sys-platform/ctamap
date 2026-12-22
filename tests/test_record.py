@@ -175,8 +175,22 @@ def test_globaltimer_phases_ignore_frequency_and_preserve_integer_precision(cloc
     st = parse(raw, lay, clock_ghz=clock_ghz)
     c = st.ctas[0][0]
     w = c.warps[0]
+    assert st.phase_clocks == ["globaltimer"]
     assert w.t == (0.0, 101.0, 201.0, 5000.0, 2003.0, None)
     assert w.acc == ((5, 1007.0, 9),)
     assert w.role == 0 and c.sm == 7 and c.m == 201.0
     raw[b + 5] = synth.BASE - 900_000
     assert parse(raw, lay).ctas[0][0].warps[0].t[4] is None
+
+
+def test_legacy_phase_clock_evidence():
+    from ctamap.info import phase_clock_evidence
+    lay = Layout((Slot('k', grid=(1,), warps=1),))
+    st = parse(synth.ctamap1(lay, {(0, 0): dict(sm=0, warps={0: W(0, 1, 5000)})}, header=False), lay)
+    assert st.phase_clocks == ['clock64_average_frequency']
+    m = {'nodes': [{'name': 'k', 'warps': {'0': [1]}, 'phase_clock': st.phase_clocks[0]}]}
+    assert 'DVFS' in phase_clock_evidence(m)['warnings'][0]
+    m['nodes'][0]['phase_clock'] = 'globaltimer'
+    assert phase_clock_evidence(m)['warnings'] == []
+    del m['nodes'][0]['phase_clock']
+    assert 'unknown' in phase_clock_evidence(m)['warnings'][0]

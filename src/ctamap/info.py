@@ -365,3 +365,15 @@ def find_launch(m: Mapping, kernel: str, nth: Optional[int] = None) -> Optional[
     if nth is not None:
         return cands[nth] if nth < len(cands) else None
     return max(cands, key=lambda x: x[1] - x[0])
+
+
+def phase_clock_evidence(m: dict) -> dict:
+    """Keep clock64 frequency assumptions visible in human and machine summaries."""
+    clocks = {n["name"]: n.get("phase_clock", "unknown") for n in m.get("nodes", [])
+              if n.get("warps") or n.get("warp_summary")}
+    warnings = []
+    if any(v in ("clock64_average_frequency", "mixed") for v in clocks.values()):
+        warnings.append("Warp phase times assume constant SM frequency; DVFS can distort legacy clock64 records.")
+    if "unknown" in clocks.values():
+        warnings.append("Warp phase clock provenance is unknown; sub-kernel time alignment is not certified.")
+    return {"by_node": clocks, "warnings": warnings}
