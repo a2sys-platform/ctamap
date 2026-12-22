@@ -54,7 +54,7 @@ def validate(spec, phases, roles=()):
                 todo.extend(parents.get(src, ()))
 
 
-def check_loop(slot, times, count):
+def check_loop(slot, times, count, checked_shapes):
     loop = slot.flow["loop"]
     cap = loop["capacity"]
     t = {k: v for k, v in zip(slot.all_phases[4:], times[4:]) if v is not None}
@@ -62,10 +62,15 @@ def check_loop(slot, times, count):
         raise ValueError(f"{slot.name}: loop tail disagrees with count")
     if list(t.values()) != sorted(t.values()):
         raise ValueError(f"{slot.name}: out-of-order loop stamps")
-    for i in range(cap):
-        for group in loop["groups"]:
-            if sum(x + str(i) in t for x in group) != int(i < count):
-                raise ValueError(f"{slot.name}: missing or conflicting {group} at iteration {i}")
+    # Only the presence test is shared within one slot. Check timing on every warp.
+    shape = (count, tuple(t))
+    if shape not in checked_shapes:
+        for i in range(cap):
+            for group in loop["groups"]:
+                if sum(x + str(i) in t for x in group) != int(i < count):
+                    raise ValueError(f"{slot.name}: missing or conflicting {group} at iteration {i}")
+        if len(checked_shapes) < 64:
+            checked_shapes.add(shape)
     for src, dst in slot.flow.get("requires", []):
         if src in t and dst in t and t[src] > t[dst]:
             raise ValueError(f"{slot.name}: reversed dependency {src} -> {dst}")

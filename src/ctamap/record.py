@@ -356,6 +356,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
     for j, (sl, rows) in enumerate(zip(layout.slots, rows_by_node)):
         nph = len(sl.all_phases)
         cs = []
+        checked_shapes = set()
         for kind, c, r, warps in rows:
             if kind == "w":
                 ws = []
@@ -414,7 +415,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     role = role1 - 1 if 0 < role1 <= len(sl.roles) else -1
                     if loop:
                         from .flow import check_loop
-                        check_loop(sl, ts, count)
+                        check_loop(sl, ts, count, checked_shapes)
                     ws.append(WarpStamp(w, role, tuple(ts), tuple(acc), count))
                 s = min(x.t[0] for x in ws if x.t[0] is not None) if any(x.t[0] is not None for x in ws) else \
                     min(rel(q[LANE_GT_START], j) for _, q in warps)

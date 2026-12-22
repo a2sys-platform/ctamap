@@ -261,6 +261,13 @@ def test_counted_loop_and_schema_drift(n):
     doc = build_map(lay, raw)
     assert doc["nodes"][0]["warp_iterations"] == {"0": {"0": n}}
     assert view_model(doc)["warps"][0]["iterations"] == {"0": n}
+    if n == 1:
+        # Same phase set as warp 0, but fetch now finishes after add.
+        two = Layout((loop.slot("sum", warps=2),))
+        pair = raw + raw[b:b + R.WARP_WORDS]
+        pair[b + R.WARP_WORDS + 5] += 10
+        with pytest.raises(ValueError, match="out-of-order"):
+            parse(pair, two)
     stale = Loop(source + "// changed kernel").slot("sum", warps=1)
     with pytest.raises(ValueError, match="stale"):
         parse(raw, Layout((stale,)))
