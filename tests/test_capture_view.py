@@ -20,7 +20,8 @@ def test_capture_preserves_parallel_streams_and_absolute_offsets(tmp_path):
     assert main(["view", str(tmp_path)]) == 0
     snapshot = tmp_path / "capture.json"
     assert json.loads(snapshot.read_text()) == model
-    (tmp_path / "profile.json").write_text('{"status":"complete"}')
+    timings = {'sampling_window': 1234567, 'decode': 89000}
+    (tmp_path / "profile.json").write_text(json.dumps({'status': 'complete', 'counters': {'worker_wall_ns': timings}}))
     assert main(["view", str(tmp_path), "--out", str(tmp_path / "export.html")]) == 0
     assert json.loads(snapshot.read_text()) == model
     assert main(["view", str(tmp_path)]) == 0
@@ -29,6 +30,7 @@ def test_capture_preserves_parallel_streams_and_absolute_offsets(tmp_path):
     embedded.pop("maps")
     assert embedded == json.loads(snapshot.read_text())
     assert embedded["status"] == "complete"
+    assert embedded["pm_worker_wall_ns"] == timings
 
 
 def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
@@ -49,10 +51,19 @@ def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
     page = render_capture(tmp_path, model=model)
     assert 'let tracks=D.counters.flatMap' in page
     assert 'maps' not in model  # rendering does not mutate the JSON model
+    (tmp_path/'profile.json').write_text(json.dumps({'status': 'complete', 'counter_devices': [0]}))
+    assert capture_model(tmp_path)['status'] == 'complete'  # a limited PM window is supported
+    timeline.values = [[None]]
+    save(timeline, str(tmp_path/'counters-device-0.json'))
+    model = capture_model(tmp_path)
+    assert model['status'] == 'partial'
+    assert any('no valid samples' in e for e in model['errors'])
+    timeline.values = [[71]]
     timeline.t0 = [base-1000000]
     timeline.t1 = [base-998000]
     save(timeline, str(tmp_path/'counters-device-0.json'))
     model = capture_model(tmp_path)
+    assert model['status'] == 'partial'
     assert model['counters'][0]['samples'] == []
     assert model['counters'][0]['evidence']['unmeasured_us'] == {'dram_read_pct': [[0, 10]]}
     assert any('no offset inferred' in error for error in model['errors'])

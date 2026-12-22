@@ -84,7 +84,13 @@ def capture_model(run):
                          **strips, "evidence": provenance})
         errors.extend(f"GPU {timeline.meta.get('device')}: {message}" for message in provenance["warnings"])
         if len(timeline) and not strips["samples"]:
+            failed = True
             errors.append(f"{path.name}: PM timestamps do not overlap the activity window; no offset inferred.")
+        elif strips["samples"]:
+            absent = [label for label, gaps in provenance["unmeasured_us"].items() if gaps == [[0, span]]]
+            if absent:
+                failed = True
+                errors.append(f"GPU {device}: no valid samples in the activity window for {', '.join(absent)}.")
     for device in sorted(missing):
         errors.append(f"GPU {device}: requested PM file missing.")
     status = report.get("status", "unknown")
@@ -93,6 +99,7 @@ def capture_model(run):
     return {"kernel_gaps_us": gaps, "lanes": [_capture_lane(k, sorted(v)) for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "gpus": len(per_device), "status": status,
+            "pm_worker_wall_ns": receipt.get("worker_wall_ns", {}),
             "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
             "errors": errors}
 
@@ -155,6 +162,7 @@ h1{font-size:19px;margin:0;letter-spacing:-.3px}header p{margin:5px 0 0;color:#9
 button{cursor:pointer}button:hover{background:#2b3c50}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #6cb7ff}input{width:260px}#status{margin-left:auto;border:1px solid #46576b;border-radius:20px;padding:5px 12px;text-transform:uppercase;font-size:11px;letter-spacing:.6px}
 .toolbar button,#range{white-space:nowrap}.toolbar{padding:10px 24px;display:flex;gap:8px;align-items:center;border-bottom:1px solid #303947}.muted{color:#9aa9ba}.hint{margin-left:auto;font-size:12px}.section{margin:16px 24px;border:1px solid #303947;border-radius:8px;overflow:hidden;background:#141b24}.section h2{font-size:13px;margin:0;padding:11px 14px;background:#1b2532;display:flex;align-items:center;gap:14px}.section h2 span{font-size:12px;font-weight:400;color:#9aa9ba}#scroll{max-height:440px;overflow:auto}canvas{display:block;position:sticky;top:0;width:100%;touch-action:none}#detail{padding:12px 14px;min-height:61px;line-height:1.8;border-top:1px solid #303947;overflow-wrap:anywhere}#notice{padding:10px 24px;color:#e4b978;background:#2a251c;white-space:pre-wrap}#notice:empty{display:none}#map-frame{width:100%;height:750px;border:0;background:white}#map-picker{max-width:600px}#tip{position:fixed;display:none;pointer-events:none;background:#223246;border:1px solid #7389a3;padding:8px;border-radius:5px;max-width:500px;z-index:5;font-size:12px}#range{font-variant-numeric:tabular-nums;color:#b8cadb}a{color:#80bdff}
 </style><header><div><h1>__TITLE__</h1><p>GPU activity → critical path → CTA and warp phases</p></div><div id="stats"></div><div id="status"></div></header>
+<details id="worker" hidden style="padding:8px 24px"><summary>PM worker · host time (ms)</summary><p class="muted"></p></details>
 <div id="notice"></div><div class="toolbar"><select id="gpu" aria-label="Select GPU"><option value="all">All GPUs</option></select><input id="search" aria-label="Find kernel" placeholder="Find kernel by name…"><button id="reset">Fit capture</button><button id="zin" aria-label="Zoom in">＋</button><button id="zout" aria-label="Zoom out">−</button><span id="range"></span><span class="hint muted">Wheel: zoom · drag: pan · scroll on labels · double-click: focus</span></div>
 <div class="section"><h2>Capture timeline <span>CUPTI activity · GPU / process / stream · time in µs · amber: no recorded kernel on this GPU</span></h2><div id="scroll"><div id="surface"><canvas id="timeline" aria-label="GPU stream timeline"></canvas></div></div><div id="detail" aria-live="polite">Select a kernel to see its exact interval, launch shape and correlation ID. Internal waits require a stamped map below.</div></div>
 <div class="section"><h2>Step analysis <select id="map-picker" aria-label="Select step map"></select><span>Selected step’s own time axis; critical path and in-kernel phases</span></h2><iframe id="map-frame" title="Critical path and CTA warp detail" sandbox="allow-scripts allow-same-origin allow-downloads"></iframe><div id="empty" class="muted" style="padding:16px;display:none">No step map was built. Raw activity remains available above; no critical path is inferred without dependency evidence.</div></div><div id="tip"></div>
@@ -166,6 +174,11 @@ let tracks=D.counters.flatMap(c=>c.labels.map((label,index)=>({c,label,index})))
 let lo=0,hi=Math.max(D.span,1),query='',selected=null,down=null,hits=[];
 $('#stats').textContent=`${D.gpus} GPUs · ${D.lanes.length} streams · ${D.kernels.toLocaleString()} launches`;
 $('#status').textContent=D.status;
+const stages=Object.entries(D.pm_worker_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns));
+if(stages.length){
+  $('#worker').hidden=false;
+  $('#worker p').textContent=stages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ')+'. Host durations, not added GPU step time.';
+}
 const warnings=new Map();
 for(const message of D.errors){const match=/^GPU (\d+): (.*)$/.exec(message);const key=match?match[2]:message;if(!warnings.has(key))warnings.set(key,[]);if(match)warnings.get(key).push(match[1]);}
 $('#notice').textContent=(D.status!=='complete'?`Capture status: ${D.status}. Treat this as partial or unverified evidence.\n`:'')+Array.from(warnings,([message,gpus])=>(gpus.length?`GPU ${gpus.join(', ')}: `:'')+message).join('\n');
