@@ -35,7 +35,15 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     no_acc = src.replace("CTAMAP_ACC_BEGIN(load);", "").replace("CTAMAP_ACC_END(load);", "") \
         .replace("CTAMAP_ACC_BEGIN(compute);", "").replace("CTAMAP_ACC_END(compute);", "")
     coarse = no_acc.replace("CTAMAP_PHASE_FIRST(first_full);", "CTAMAP_PHASE_IF(first_full, t == 0);")
-    guarded = src  # the same information, marks only on sampled passes: ACC every 4th tile, FIRST via a t == 0 guard
+    first_guard = src.replace("CTAMAP_PHASE_FIRST(first_full);", "CTAMAP_PHASE_IF(first_full, t == 0);")
+    # Trial only: let the lane owning FIRST's record skip the ordered timer after the first call.
+    owner_first = src.replace("#include <ctamap/ctamap.cuh>", """#include <ctamap/ctamap.cuh>
+#if CTAMAP
+#undef CTAMAP_PHASE_FIRST
+#define CTAMAP_PHASE_FIRST(name) CTAMAP_ON_(if (ctamap_s.ln == 1u + ctamap_ph_##name && ctamap_s.r == 0) ctamap_s.r = ctamap::now(ctamap_buf))
+#endif
+""")
+    guarded = src  # Sampled ACC loses per-pass coverage; FIRST still records the same first boundary.
     for a_, b_ in (("CTAMAP_ACC_BEGIN(load);", "CTAMAP_ACC_BEGIN_IF(load, (t & 3) == 0);"),
                    ("CTAMAP_ACC_END(load);", "CTAMAP_ACC_END_IF(load, (t & 3) == 0);"),
                    ("CTAMAP_ACC_BEGIN(compute);", "CTAMAP_ACC_BEGIN_IF(compute, (t & 3) == 0);"),
@@ -48,6 +56,8 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L1-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=1", "CTAMAP_TIMER=1"]),
            "L2": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=2"]),
            "L3": Kernel.build(src, "pc_kernel", True, 5),
+           "L3-firstguard": Kernel.build(first_guard, "pc_kernel", True, 5),
+           "L3-ownerfirst": Kernel.build(owner_first, "pc_kernel", True, 5),
            "L3-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_TIMER=1"]),
            "L3-noacc": Kernel.build(no_acc, "pc_kernel", True, 5),
            "L3-coarse": Kernel.build(coarse, "pc_kernel", True, 5),
@@ -76,6 +86,36 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
         pcs[pv].launch((CTAS,), (160,), a, st, pdl=True)
         b = [ptr(y), ptr(part), u64(rows), i32(2000)] + ([ptr(rbuf)] if rv != "normal" else [])
         rds[rv].launch((132,), (256,), b, st, pdl=True)
+
+    # Validate the information retained by the full-detail candidates, outside the timed section.
+    from ctamap.record import Layout, Slot, parse
+    layout = Layout((Slot("pc", grid=(CTAS,), warps=5,
+                          phases=("load", "compute", "first_full", "mainloop"), roles=("loader", "consumer")),))
+    original_x = x.clone()
+    records = {}
+    expected_y = None
+    for pv in ("normal", "L3", "L3-firstguard", "L3-ownerfirst"):
+        x.copy_(original_x)
+        buf.zero_()
+        step(pv)
+        torch.cuda.synchronize()
+        if expected_y is None:
+            expected_y = y.clone()
+        else:
+            torch.testing.assert_close(y, expected_y, rtol=0, atol=0)
+            stamps = parse(buf.cpu().tolist(), layout)
+            assert not stamps.missing and len(stamps.ctas[0]) == CTAS
+            for cta in stamps.ctas[0]:
+                assert len(cta.warps) == 5
+                for warp in cta.warps:
+                    assert warp.t[0] <= warp.t[1] <= warp.t[6] <= warp.t[3]
+                    assert len(warp.acc) == 1 and warp.acc[0][2] == TILES
+                    assert warp.acc[0][1] > 0
+                    if warp.warp != 4:
+                        assert warp.t[6] <= warp.t[7] <= warp.t[3]
+            records[pv] = {"ctas": CTAS, "warps": CTAS * 5, "acc_count_per_warp": TILES,
+                           "missing": 0, "output_bitwise_equal": True}
+    del original_x, expected_y
 
     # tools: events without and with CUPTI (unstamped)
     def ev_time(n=200, pv="normal"):
@@ -122,7 +162,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     if os.environ.get("CTAMAP_PM_OVERHEAD") == "1":
         from ctamap.counters import PmSampler
         sampler = PmSampler(0, interval_ns=2000, focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
-        pm_variants = ("normal", "L3-coarse", "L3")
+        pm_variants = ("normal", "L3-coarse", "L3", "L3-firstguard", "L3-ownerfirst")
         samples = {f"{pv}|pm={enabled}": [] for pv in pm_variants for enabled in (False, True)}
         captures = []
         try:
@@ -161,7 +201,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                     "reduce_own_delta_pct": round(100 * (ro / median(base["reduce_own"]) - 1), 2),
                     "step_us": round(s / 1000, 3), "step_delta_pct": round(100 * (s / median(base["span"]) - 1), 2),
                     "n": len(d["own"])}
-    out = {"iters": iters, "table": table, "codegen": cg, "pm_overhead": pm_overhead,
+    out = {"iters": iters, "table": table, "codegen": cg, "pm_overhead": pm_overhead, "record_validation": records,
            "scope": {"workload": "synthetic producer-consumer", "always_level0": ["scale_kernel"],
                      "instrumented": ["pc_kernel", "reduce_kernel"], "full_engine": False},
            "tools": {"step_us_events_no_cupti": round(median(no_tracer), 3),
