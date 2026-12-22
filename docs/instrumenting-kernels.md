@@ -99,6 +99,10 @@ Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per
 nothing; the host `Slot(warps=...)` must match), optionally:
 
 - `-DCTAMAP_LEVEL=1|2|3`: compile out the marks above that level.
+- `-DCTAMAP_CTA_ACC=1` (CUDA C++, Level 3): use a private shared byte per thread for ACC, including
+  fused FIRST marks. Only for CTA-local loops. Never use at grid or peer synchronization boundaries;
+  a shared load cannot order global communication. Costs 1 KiB static per CTA. Check occupancy, spills
+  and timing against the default on your kernel. The strict checker still flags shared memory changes.
 - `-DCTAMAP_EARLY=0`: compute the record address at `CTAMAP_END()` instead of `CTAMAP_START()`. The default (1) keeps
   the warp's end short, which is what counts when the end is on the critical path (PDL consumers, reductions:
   `reduce_kernel` +0.06 µs vs +0.29 µs with 0); 0 starts the kernel's own work sooner and suits short kernels launched

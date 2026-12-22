@@ -10149,5 +10149,250 @@
         }
       }
     }
+  },
+  "cta_acc": {
+    "job": "j-c50949cb1b4e",
+    "ref": "25c08b8f10e95612e033f5394ad203f84c952165",
+    "scope": "One H100 synthetic producer-consumer. L3-shared: global ordered ACC. L3-scratch: CTA-local ACC. Baseline: activity only; PM: FMA + HBM.",
+    "barrier": {
+      "warps": 6336,
+      "minimum_release_margin_ns": 192,
+      "minimum_end_margin_ns": 32
+    },
+    "alignment": [
+      {
+        "warp_boundary_max_error_ns": 1632,
+        "stamp_barrier_order_margin_ns": [
+          960.0,
+          960.0,
+          928.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        },
+        "overflow": false
+      },
+      {
+        "warp_boundary_max_error_ns": 1216,
+        "stamp_barrier_order_margin_ns": [
+          960.0,
+          960.0,
+          928.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        },
+        "overflow": false
+      },
+      {
+        "warp_boundary_max_error_ns": 1184,
+        "stamp_barrier_order_margin_ns": [
+          864.0,
+          928.0,
+          928.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        },
+        "overflow": false
+      }
+    ],
+    "timings": {
+      "20": {
+        "sha256": "b8b9158a96fe17b3df28b7c6d5062c207dcf1005252170ae9e3d30a450afa423",
+        "baseline_us": [
+          64.41119909286499,
+          64.72319960594177,
+          64.46080207824707,
+          64.24480080604553,
+          64.65439796447754
+        ],
+        "L3-shared": {
+          "pm_us": [
+            69.98080015182495,
+            70.03359794616699,
+            70.22079825401306,
+            69.86560225486755,
+            70.03039717674255
+          ],
+          "pm_delta_pct": 8.640282030209168,
+          "kernel_delta_pct_without_pm": 21.12,
+          "validation": {
+            "ctas": 264,
+            "warps": 1320,
+            "acc_count_per_warp": 8,
+            "missing": 0,
+            "output_bitwise_equal": true,
+            "first_reference_max_error_ns": 224.0
+          },
+          "codegen": {
+            "regs": [
+              60,
+              62
+            ],
+            "local_bytes": [
+              0,
+              0
+            ],
+            "static_smem": [
+              33792,
+              33792
+            ],
+            "occupancy": [
+              4,
+              4
+            ],
+            "occupancy_changed": false,
+            "spills_added": false,
+            "smem_changed": false,
+            "regs_added": 2,
+            "over_reg_budget": false,
+            "ok": true
+          }
+        },
+        "L3-scratch": {
+          "pm_us": [
+            69.35200095176697,
+            69.10880208015442,
+            68.81279945373535,
+            68.96640062332153,
+            68.49600076675415
+          ],
+          "pm_delta_pct": 6.98967186229742,
+          "kernel_delta_pct_without_pm": 17.0,
+          "validation": {
+            "ctas": 264,
+            "warps": 1320,
+            "acc_count_per_warp": 8,
+            "missing": 0,
+            "output_bitwise_equal": true,
+            "first_reference_max_error_ns": 256.0
+          },
+          "codegen": {
+            "regs": [
+              60,
+              61
+            ],
+            "local_bytes": [
+              0,
+              0
+            ],
+            "static_smem": [
+              33792,
+              34816
+            ],
+            "occupancy": [
+              4,
+              4
+            ],
+            "occupancy_changed": false,
+            "spills_added": false,
+            "smem_changed": true,
+            "regs_added": 1,
+            "over_reg_budget": false,
+            "ok": false
+          }
+        }
+      },
+      "200": {
+        "sha256": "aefe3176eab350b8d1f67605896143dd55a6b914b198c8bf02ce2b7299f969b0",
+        "baseline_us": [
+          69.38719749450684,
+          69.98559832572937,
+          70.10719776153564,
+          69.62559819221497,
+          69.98080015182495
+        ],
+        "L3-shared": {
+          "pm_us": [
+            74.73599910736084,
+            75.09920001029968,
+            75.13920068740845,
+            74.82879757881165,
+            74.6720016002655
+          ],
+          "pm_delta_pct": 6.9276107396155195,
+          "kernel_delta_pct_without_pm": 14.33,
+          "validation": {
+            "ctas": 264,
+            "warps": 1320,
+            "acc_count_per_warp": 8,
+            "missing": 0,
+            "output_bitwise_equal": true,
+            "first_reference_max_error_ns": 224.0
+          },
+          "codegen": {
+            "regs": [
+              60,
+              62
+            ],
+            "local_bytes": [
+              0,
+              0
+            ],
+            "static_smem": [
+              33792,
+              33792
+            ],
+            "occupancy": [
+              4,
+              4
+            ],
+            "occupancy_changed": false,
+            "spills_added": false,
+            "smem_changed": false,
+            "regs_added": 2,
+            "over_reg_budget": false,
+            "ok": true
+          }
+        },
+        "L3-scratch": {
+          "pm_us": [
+            73.17759990692139,
+            73.00000190734863,
+            73.00800085067749,
+            72.7295994758606,
+            73.49280118942261
+          ],
+          "pm_delta_pct": 4.325758911422795,
+          "kernel_delta_pct_without_pm": 8.05,
+          "validation": {
+            "ctas": 264,
+            "warps": 1320,
+            "acc_count_per_warp": 8,
+            "missing": 0,
+            "output_bitwise_equal": true,
+            "first_reference_max_error_ns": 288.0
+          },
+          "codegen": {
+            "regs": [
+              60,
+              61
+            ],
+            "local_bytes": [
+              0,
+              0
+            ],
+            "static_smem": [
+              33792,
+              34816
+            ],
+            "occupancy": [
+              4,
+              4
+            ],
+            "occupancy_changed": false,
+            "spills_added": false,
+            "smem_changed": true,
+            "regs_added": 1,
+            "over_reg_budget": false,
+            "ok": false
+          }
+        }
+      }
+    }
   }
 }
