@@ -43,3 +43,13 @@ def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
     model = capture_model(tmp_path)
     assert model['counters'][0]['samples'] == []
     assert any('no offset inferred' in error for error in model['errors'])
+
+
+def test_map_link_uses_exact_capture_origin_process_and_device():
+    from ctamap.capture_view import map_window
+    base = 1_700_000_000_000_000_000
+    m = {'span_us': 2, 'capture_axis': {'origin_ns': base+1234, 'device': 7, 'pid': 99,
+                                      'stamp_clock': {'error_bound_ns': 432}}}
+    assert map_window(m, base) == {'gpu': 7, 'pid': 99, 'start': 1.234, 'end': 3.234,
+                                          'error_us': .432, 'correlations': []}
+    assert map_window({'span_us': 2}, base) is None

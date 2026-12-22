@@ -256,7 +256,8 @@ def main(argv):
         doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
         origin = min(r["start"] for r in step)
         doc["capture_axis"] = {"origin_ns": origin, "device": dev, "pid": step[0]["pid"],
-                               "clock": "CUPTI activity timestamps"}
+                               "clock": "CUPTI activity timestamps",
+                               "correlations": sorted({r["correlation"] for r in step})}
         attach_pm_window(run, doc, dev, origin)
         outputs(run, key, doc)
         built += 1

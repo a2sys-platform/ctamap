@@ -53,13 +53,25 @@ def capture_model(run):
             "errors": errors}
 
 
+def map_window(m, origin_ns):
+    """Relative capture coordinates; subtract integers before converting to microseconds."""
+    axis = m.get("capture_axis") or {}
+    if not all(key in axis for key in ("origin_ns", "device", "pid")):
+        return None
+    start = (int(axis["origin_ns"]) - int(origin_ns)) / 1000
+    return {"gpu": axis["device"], "pid": axis["pid"], "start": start,
+            "end": start + m["span_us"], "correlations": axis.get("correlations", []),
+            "error_us": (axis.get("stamp_clock", {}).get("error_bound_ns") or 0) / 1000}
+
+
 def render_capture(run, title="ctamap capture", model=None):
     run = Path(run)
     model = dict(capture_model(run) if model is None else model)
     maps = []
     for path in sorted(run.glob("*.map.json.gz")):
         m = mapjson.load(str(path))
-        maps.append({"name": path.name, "device": m.get("meta", {}).get("device"), "html": render_html(m, title=path.name)})
+        maps.append({"name": path.name, "device": m.get("capture_axis", {}).get("device", m.get("meta", {}).get("device")),
+                     "window": map_window(m, model["origin_ns"]), "html": render_html(m, title=path.name)})
     model["maps"] = maps
     data = json.dumps(model, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     return _PAGE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data, 1)
@@ -112,7 +124,7 @@ function draw(){const W=canvas.clientWidth,H=TOP+ROW*D.lanes.length+54*tracks.le
 }
 function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;return hits.findLast(h=>x>=h.x&&x<=h.e&&y>=h.y&&y<h.y+(h.height||ROW));}
 function counterText(h){return `GPU ${h.counter.gpu} · ${h.counter.label}: ${h.counter.value.toFixed(2)}% · sample ${h.row[0].toFixed(3)}–${h.row[1].toFixed(3)} µs · device-wide, not attributable to one CTA`+((h.counter.evidence.warnings||[]).length?' · '+h.counter.evidence.warnings.join(' '):'');}
-function inspect(h){if(!h)return;if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;draw();}
+function inspect(h){if(!h)return;if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;matchMap(l,r);draw();}
 canvas.addEventListener('wheel',e=>{e.preventDefault();const b=canvas.getBoundingClientRect(),fraction=Math.max(0,Math.min(1,(e.clientX-b.left-LEFT)/(b.width-LEFT-20)));zoom(Math.exp(e.deltaY*.002),lo+(hi-lo)*fraction);},{passive:false});
 canvas.addEventListener('pointerdown',e=>{down={x:e.clientX,lo,hi,moved:false};canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{if(down){const dx=e.clientX-down.x;down.moved=down.moved||Math.abs(dx)>3;let delta=dx*(down.hi-down.lo)/(canvas.clientWidth-LEFT-20);change(down.lo-delta,down.hi-delta);tip.style.display='none';return;}const h=at(e);if(!h){tip.style.display='none';return;}tip.textContent=h.counter?counterText(h):`${D.symbols[h.row[2]].short} · ${(h.row[1]-h.row[0]).toFixed(3)} µs`;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-510)+'px';tip.style.top=Math.min(e.clientY+15,innerHeight-50)+'px';});
@@ -121,7 +133,9 @@ canvas.addEventListener('dblclick',e=>{const h=at(e);if(h){inspect(h);let pad=Ma
 $('#search').addEventListener('input',e=>{query=e.target.value.toLowerCase();draw();});$('#search').addEventListener('keydown',e=>{if(e.key==='Enter'){for(let i=0;i<D.lanes.length;i++){const r=D.lanes[i].rows.find(r=>D.symbols[r[2]].name.toLowerCase().includes(query));if(r){inspect({lane:i,row:r});const pad=Math.max(1,(r[1]-r[0])*2);change(r[0]-pad,r[1]+pad);break;}}}});
 $('#reset').onclick=fit;$('#zin').onclick=()=>zoom(.5);$('#zout').onclick=()=>zoom(2);
 D.maps.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m.name;$('#map-picker').append(o);});
-function showMap(){const m=D.maps[Number($('#map-picker').value)];if(m)$('#map-frame').srcdoc=m.html;}
+function matchMap(l,r){const candidates=D.maps.map((m,i)=>({m,i})).filter(({m})=>{const w=m.window;if(!w||w.gpu!==l.gpu||w.pid!==l.pid||!w.correlations.includes(r[3]))return false;const e=w.error_us+.001;return (r[0]>=w.start-e&&r[1]<=w.end+e)||(w.start>=r[0]-e&&w.end<=r[1]+e);}).sort((a,b)=>(a.m.window.end-a.m.window.start)-(b.m.window.end-b.m.window.start));
+ if(candidates.length){$('#map-picker').value=candidates[0].i;showMap();}else{$('#map-frame').hidden=true;$('#map-picker').selectedIndex=-1;$('#empty').textContent='No step map has verified GPU, process, correlation and interval identity for this invocation. This capture stores selected steps; another replay must not be used as its phase detail.';$('#empty').style.display='block';}}
+function showMap(){const m=D.maps[Number($('#map-picker').value)];if(m){$('#map-frame').hidden=false;$('#empty').style.display='none';$('#map-frame').srcdoc=m.html;}}
 $('#map-picker').onchange=showMap;if(D.maps.length)showMap();else{$('#map-picker').hidden=true;$('#map-frame').hidden=true;$('#empty').style.display='block';}
 new ResizeObserver(draw).observe(canvas.parentElement);draw();
 </script></html>'''

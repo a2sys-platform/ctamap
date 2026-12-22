@@ -19,8 +19,9 @@ CUPTI_ERROR_OUT_OF_MEMORY (hardware-buffer overflow). Opening a sampler takes se
 before the work, stop right after it. On several GPUs open every sampler first and only then start them all.
 
 ``Timeline`` (CPU-testable) holds the samples; ``strips`` cuts them to a window and converts times to the map's µs
-axis. Sample timestamps are on CUPTI's clock, not %globaltimer: ``align_to_stamps`` / ``align.pm_to_kernels`` find
-the offset by correlating the SM-active strip with the CTA or kernel occupancy of the same window.
+axis. Sample timestamps are on CUPTI's clock, not %globaltimer. The standalone builder uses enclosing
+same-execution clock probes for stamped maps. Legacy correlation helpers are exploratory fits, not evidence
+of simultaneous warp/resource behavior or a calibrated timing-error bound.
 """
 from __future__ import annotations
 
