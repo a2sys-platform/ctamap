@@ -1,0 +1,156 @@
+"""Level-0 maps must not invent dependencies between independent CUDA streams."""
+import pytest
+from ctamap.profile_build import level0_map, pick, span_ns
+
+
+def kernel(name, stream, start, end):
+    return dict(name=name, stream=stream, start=start, end=end, device=0,
+                correlation=1, graph_node=0, grid=[1, 1, 1], block=[32, 1, 1])
+
+
+def test_missing_multistream_dependencies_are_refused():
+    # A slow producer on stream 1 overlaps a short independent kernel on stream 2.
+    # A synthetic chain would claim that the short kernel depends on the long one.
+    with pytest.raises(ValueError, match="multiple CUDA streams without graph edges"):
+        level0_map([kernel("slow", 1, 1000, 10000), kernel("short", 2, 2000, 3000)], "step", {})
+
+
+def test_single_stream_map_keeps_device_and_stream_identity():
+    doc = level0_map([kernel("a", 7, 1000, 2000), kernel("b", 7, 2500, 3000)], "step", {})
+    assert doc["span_us"] == 2
+    assert len(doc["edges"]) == 1
+    assert all(n["stream"] == 7 and n["device"] == 0 for n in doc["nodes"])
+    assert all(s["end"] >= s["start"] for s in doc["path"])
+
+
+def test_graph_launch_stream_is_not_a_serial_dependency():
+    rows = [dict(kernel('slow', 7, 1000, 10000), graph_node=1),
+            dict(kernel('short', 7, 2000, 3000), graph_node=2)]
+    with pytest.raises(ValueError, match='missing or ambiguous graph dependencies'):
+        level0_map(rows, 'step', {})
+    doc = level0_map(rows, 'step', {}, graphs=[{'nodes': [[1, 0], [2, 0]], 'edges': []}])
+    assert doc['edges'] == []
+    assert doc['span_us'] == 9
+
+
+def test_representative_parallel_step_uses_last_completion_not_last_start():
+    steps = [[kernel('slow', 1, 0, end), kernel('short', 2, 1, short_end)]
+             for end, short_end in [(100, 2), (50, 4), (10, 3)]]
+    assert span_ns(steps[0]) == 100
+    chosen, count, repetitions = pick(steps)
+    assert chosen is steps[1]
+    assert (count, repetitions) == (2, 3)
+
+
+def test_rewalk_preserves_explicitly_independent_kernels(tmp_path):
+    from ctamap import mapjson
+    from ctamap.cli import main
+    rows = [dict(kernel('slow', 7, 1000, 10000), graph_node=1),
+            dict(kernel('short', 7, 2000, 3000), graph_node=2)]
+    doc = level0_map(rows, 'step', {}, graphs=[{'nodes': [[1, 0], [2, 0]], 'edges': []}])
+    before, after = str(tmp_path / 'before.json'), str(tmp_path / 'after.json')
+    mapjson.save(doc, before)
+    assert main(['build', '--rewalk', before, '-o', after]) == 0
+    result = mapjson.load(after)
+    assert result['edges'] == []
+    assert result['path'] == doc['path']
+
+
+def test_missing_stamp_dependencies_cannot_become_a_serial_chain():
+    from ctamap.build import build_map
+    from ctamap.record import Layout, Slot
+    layout = Layout((Slot('a', stamped=False), Slot('b', stamped=False)))
+    with pytest.raises(ValueError, match='explicit dependency edges'):
+        build_map(layout, [])
+
+
+def test_partial_or_multistream_declarations_are_not_dependency_evidence():
+    from ctamap.graph import Graph, infer
+    for streams, message in [({'a': 0}, 'every launch'),
+                             ({'a': 0, 'b': 1}, 'explicit dependency edges')]:
+        with pytest.raises(ValueError, match=message):
+            infer(['a', 'b'], streams=streams)
+    assert len(infer(['a', 'b'], streams={'a': 0, 'b': 0}).edges) == 1
+    for index in (-1, 2):
+        with pytest.raises(ValueError, match='outside'):
+            Graph(['a', 'b']).edge(index, 1)
+
+
+def test_failed_stamp_dump_makes_partial_capture_fail(tmp_path, monkeypatch):
+    import ctamap.profile_build as builder
+    (tmp_path / 's_rank0_broken.layout.json').write_text('{}')
+    monkeypatch.setattr(builder, 'records', lambda run: {0: [dict(kernel('a', 1, 1000, 2000), pid=1)]})
+    monkeypatch.setattr(builder, 'outputs', lambda *args: None)
+
+    def bad_dump(*args):
+        raise ValueError('missing dependency graph')
+
+    monkeypatch.setattr(builder, 'build_engine_dump', bad_dump)
+    assert builder.main(['profile_build', str(tmp_path)]) == 1
+
+
+def test_profile_saves_one_summary_as_text_and_json(tmp_path):
+    import json
+    from ctamap.profile_build import outputs
+    from ctamap.summary import render_text
+    doc = level0_map([kernel('a', 7, 1000, 2000)], 'step', {})
+    outputs(tmp_path, 'step', doc)
+    report = json.loads((tmp_path / 'step.summary.json').read_text())
+    assert (tmp_path / 'step.summary.txt').read_text() == render_text(report) + '\n'
+    assert report['map']['stamped_nodes'] == 0
+    assert report['top_segments'][0]['opaque']
+    assert (tmp_path / 'step.html').is_file()
+    assert (tmp_path / 'step.perfetto.json').is_file()
+
+
+def test_summary_failure_cannot_be_reported_as_a_successful_profile(tmp_path, monkeypatch):
+    import ctamap.summary as summary
+    from ctamap.profile_build import outputs
+
+    def fail(*args, **kwargs):
+        raise ValueError('incomplete analysis')
+
+    monkeypatch.setattr(summary, 'summarize', fail)
+    with pytest.raises(ValueError, match='incomplete analysis'):
+        outputs(tmp_path, 'step', level0_map([kernel('a', 7, 1000, 2000)], 'step', {}))
+    assert (tmp_path / 'step.map.json.gz').is_file()  # evidence retained
+    assert not (tmp_path / 'step.summary.json').exists()
+
+
+def test_process_local_stream_ids_cannot_create_cross_process_edges():
+    from ctamap.profile_build import steps_of
+    rows = [dict(kernel('a', 7, 1000, 4000), pid=10),
+            dict(kernel('b', 7, 1100, 2000), pid=20),
+            dict(kernel('c', 7, 4100, 5000), pid=10, correlation=2)]
+    _, steps = steps_of(rows, 20000)
+    assert [[r['name'] for r in step] for step in steps] == [['a', 'c'], ['b']]
+    with pytest.raises(ValueError, match='multiple processes'):
+        level0_map(rows, 'step', {})
+
+
+def test_two_adjacent_graph_replays_keep_separate_edges():
+    from ctamap.profile_build import steps_of
+    rows = [dict(kernel(str(node), 1, start, start + 10), pid=9, graph_node=node, correlation=replay)
+            for start, (replay, node) in enumerate([(1, 10), (1, 20), (2, 10), (2, 20)])]
+    _, groups = steps_of(rows, 20000)
+    assert [[r["correlation"] for r in group] for group in groups] == [[1, 1], [2, 2]]
+
+
+def test_missing_edges_leave_other_gpu_maps_available(tmp_path, monkeypatch):
+    from ctamap import profile_build as builder, summary, query, view, perfetto
+    import json
+    rows = [dict(kernel("slow", 1, 0, 100), pid=9), dict(kernel("fast", 2, 5, 90), pid=9)]
+    good = dict(kernel("good", 7, 1500, 2500), pid=10, device=5)
+    monkeypatch.setattr(builder, "records", lambda _: {0: rows, 5: [good]})
+    docs = {}
+    monkeypatch.setattr(builder, "outputs", lambda run, key, doc: docs.update({key: doc}))
+    with pytest.raises(ValueError, match="GPU 0"):
+        builder.main(["build", str(tmp_path)])
+    assert list(docs) == ["step.gpu5"]
+    doc = docs["step.gpu5"]
+    doc["counters"] = {"labels": ["fma_pct"], "samples": [[0, 1, 25]]}
+    assert query.map_head(doc)["rank"] is None
+    assert view.view_model(doc)["device"] == 5
+    assert "GPU 5" in json.dumps(perfetto.to_trace(doc))
+    text = summary.render_text(summary.summarize(doc))
+    assert "GPU 5" in text and "rank 0" not in text

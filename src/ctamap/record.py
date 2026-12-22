@@ -5,9 +5,9 @@ Formats (``Slot.fmt``):
 
 - ``ctamap1`` (``include/ctamap/ctamap.cuh``, ``ctamap.cute``): per CTA a 16-word header slot and ``warps`` warp
   records of 32 words each. Warp record word 0 = role + 1 in bits 0..15 (current writers also put %smid in bits
-  16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` at phase k (0 start,
-  1 waited, 2 main, 3 end, 4.. named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word
-  with bit 63 set is an accumulated phase: bits 0..47 cycles, bits 48..62 the count (mod 2^15). Older writers also
+  16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` for k=0/1/3 (start/waited/end),
+  ``%globaltimer`` for k=2 (main) and k>=4 (named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word
+  with bit 63 set is an accumulated phase: bits 0..47 summed ns, bits 48..62 the count (mod 2^15). Older writers also
   filled the 16-word CTA header (header warp's timers and clocks, %smid, CTA id, warps, ``MAGIC``); current ones leave
   it empty and the CTA's start / waited / main / end / SM come from its warps. Both are read.
 - ``cta1`` (``ctamap.triton`` and the CTA-only legacy layout): the 16-word header only; slots 0..3 ``%globaltimer`` at
@@ -15,7 +15,11 @@ Formats (``Slot.fmt``):
 - ``stamp2`` (legacy per-warp layout of the engine this tool came from): the ``cta1`` header with slots 10..12 =
   warps, words per warp (1 + 4 + named), magic; warp words are clocks of the last pass, no globaltimer lanes.
 
-Times. Within one warp (one SM) ``%clock64`` is exact; across SMs only ``%globaltimer`` is comparable. A phase clock is
+Current magic 0xC7A4 stores ordered globaltimer phases and ns accumulations. Legacy 0xC7A3
+used direct globaltimer reads which can run ahead of deferred barriers;
+start/waited/end clock anchors remain for frequency diagnostics. Legacy magic 0xC7A2 stores phase cycles.
+
+Times. Legacy ``%clock64`` phase conversion assumes a constant SM frequency; DVFS can invalidate it; across SMs only ``%globaltimer`` is comparable. A phase clock is
 placed at ``gt_anchor + (clock - clock_anchor) / clock_ghz`` with the warp's own (or the CTA header's) start as
 anchor; ``clock_ghz`` is fitted from CTAs that ran >= 2 us. %globaltimer values are ~1.7e18 ns, where a float64 has a
 256 ns step, so integer differences are taken first.
@@ -28,8 +32,13 @@ from statistics import median
 from typing import Mapping, Optional, Sequence
 
 MAGIC = 0x43544D4150310000  # ctamap.cuh CTAMAP_MAGIC ("CTMAP1"): the CTA header of older writers
-WARP_MAGIC = 0xC7A2  # ctamap.cuh CTAMAP_WARP_MAGIC: bits 48..63 of warp word 0 (header-less records)
+LEGACY_WARP_MAGIC = 0xC7A2
+DIRECT_GLOBALTIMER_MAGIC = 0xC7A3
+WARP_MAGIC = 0xC7A4  # ctamap.cuh CTAMAP_WARP_MAGIC: bits 48..63 of warp word 0 (header-less records)
 STAMP2_MAGIC = 0x5354414D5032  # legacy per-warp layout
+# legacy-engine header kinds in word 13 (comm kernels' lean records): P1 from %clock64 only; or every point from
+# %clock64 around one %globaltimer anchor (word 0) taken at the %clock64 in word 14
+G1_FROM_CLOCK, CLK_ANCHORED, ANCHOR_CLK_SLOT = 0x4731434C4B, 0x434C4B414E43, 14
 HDR_WORDS = 16
 WARP_WORDS = 32
 MAX_NAMED = 24
@@ -181,6 +190,7 @@ class StampSet:
     resolution_ns: int  # smallest positive step between distinct raw timer values (0: unknown)
     clock_ghz: float = 0.0
     sources: list = field(default_factory=list)  # per node "stamp" | "cupti" | "none"
+    phase_clocks: list = field(default_factory=list)  # per node warp phase clock provenance
 
 
 def fit_clock_ghz(anchors: Sequence[tuple], min_ns: int = 2000) -> float:
@@ -233,10 +243,10 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     q = r[HDR_WORDS + w * WARP_WORDS:HDR_WORDS + (w + 1) * WARP_WORDS]
                     u0 = _u(q[0])
                     if not hdr_ok:  # header-less record: the warp's word 0 identifies it
-                        if u0 >> 48 != WARP_MAGIC or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
+                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
                             continue
                         sm = (u0 >> 16) & 0xFFFF
-                    q = [u0 & 0xFFFF] + q[1:]  # role + 1
+                    q = [u0] + q[1:]  # keep format magic as well as role + 1
                     if not (q[1] and q[LANE_GT_START] and q[4]):
                         continue  # warp did not record (exited without CTAMAP_END, or beyond the block)
                     warps.append((w, q))
@@ -263,8 +273,12 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 if not hdr_ok or not (r[G0] and r[G1] and r[G3]):
                     missing.append((sl.name, c))
                     continue
-                anchors.append((r[G0], r[G3], r[C0], r[C3]))
-                vals.update(x for x in (r[G0], r[G1], r[G2], r[G3]) if x)
+                if len(r) > ANCHOR_CLK_SLOT and r[13] in (G1_FROM_CLOCK, CLK_ANCHORED):
+                    r = list(r)
+                    r.append(r[13])  # placed from the clock below, once it is fitted
+                else:
+                    anchors.append((r[G0], r[G3], r[C0], r[C3]))
+                    vals.update(x for x in (r[G0], r[G1], r[G2], r[G3]) if x)
                 warps = []
                 nph = len(sl.all_phases)
                 if sl.fmt == "stamp2" and _u(r[MAGIC_SLOT]) == STAMP2_MAGIC and r[WARPS_SLOT] == sl.warps \
@@ -280,6 +294,19 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
             (g0, c0), (g1, c1) = pts[0], pts[-1]
             anchors.append((g0, g1, c0, c1))
     ghz = clock_ghz or fit_clock_ghz(anchors)
+    for rows in rows_by_node:  # legacy lean headers: P0 / P1 / P3 from %clock64 (see G1_FROM_CLOCK / CLK_ANCHORED)
+        for i, (kind, c, r, warps) in enumerate(rows):
+            if kind != "h" or len(r) <= ANCHOR_CLK_SLOT + 1 or r[-1] not in (G1_FROM_CLOCK, CLK_ANCHORED):
+                continue
+            r = list(r)
+            if r[-1] == CLK_ANCHORED:
+                ga, ca = r[G0], r[ANCHOR_CLK_SLOT]
+                r[G0], r[G1], r[G3] = (ga + int(round((r[k] - ca) / ghz)) for k in (C0, C1, C3))
+                r[G2] = 0
+            else:
+                r[G1] = r[G0] + int(round((r[C1] - r[C0]) / ghz))
+            vals.update(x for x in (r[G0], r[G1], r[G3]) if x)
+            rows[i] = (kind, c, r[:-1], warps)
     origin_raw = None
     for j, rows in enumerate(rows_by_node):
         for kind, c, r, warps in rows:
@@ -303,26 +330,29 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 ws = []
                 for w, q in warps:
                     gs, cs0 = q[LANE_GT_START], q[1]
+                    global_phases = q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC)
                     hi = (rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(gs, j) + (q[4] - cs0) / ghz) + 1000.0
                     lo = rel(gs, j) - 1000.0
                     ts, acc = [], []
                     for k in range(nph):
                         x = q[1 + k] if 1 + k < LANE_GT_START else 0
-                        if k == 1 and q[LANE_GT_WAITED]:
-                            t = rel(q[LANE_GT_WAITED], j)
+                        gt_lane = {0: LANE_GT_START, 1: LANE_GT_WAITED, 3: LANE_GT_END}.get(k)
+                        if (global_phases and gt_lane is not None and q[gt_lane]) or (k == 1 and q[LANE_GT_WAITED]):
+                            t = rel(q[gt_lane], j)
                             ts.append(t if lo <= t <= hi else None)
                             continue
                         if x and _u(x) & ACC_BIT:
                             u = _u(x)
-                            acc.append((k, (u & ((1 << 48) - 1)) / ghz, (u >> 48) & 0x7FFF))
+                            acc.append((k, (u & ((1 << 48) - 1)) / (1.0 if global_phases else ghz), (u >> 48) & 0x7FFF))
                             ts.append(None)
                             continue
                         if not x:
                             ts.append(None)
                             continue
-                        t = rel(gs, j) + (x - cs0) / ghz
+                        t = rel(x, j) if global_phases and (k == 2 or k >= 4) else rel(gs, j) + (x - cs0) / ghz
                         ts.append(t if lo <= t <= hi else None)  # outside: a stale value from an earlier replay
-                    role = (q[0] - 1) if 0 < q[0] <= len(sl.roles) else -1
+                    role1 = q[0] & 0xFFFF
+                    role = role1 - 1 if 0 < role1 <= len(sl.roles) else -1
                     ws.append(WarpStamp(w, role, tuple(ts), tuple(acc)))
                 s = min(x.t[0] for x in ws if x.t[0] is not None) if any(x.t[0] is not None for x in ws) else \
                     min(rel(q[LANE_GT_START], j) for _, q in warps)
@@ -355,7 +385,14 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                                    rel(r[G3], j), tuple(ws)))
         out.append(cs)
         sources.append("stamp" if cs else "none")
-    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources)
+    phase_clocks = []
+    for rows in rows_by_node:
+        clocks = {("globaltimer_ordered" if q[0] >> 48 == WARP_MAGIC else "globaltimer")
+                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC)
+                  else "clock64_average_frequency"
+                  for kind, _, _, warps in rows for _, q in warps}
+        phase_clocks.append(next(iter(clocks)) if len(clocks) == 1 else "mixed" if clocks else "none")
+    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources, phase_clocks)
 
 
 def cupti_offset(st: StampSet, node_times: Mapping[int, tuple]) -> tuple:

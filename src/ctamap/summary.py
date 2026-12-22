@@ -1,6 +1,6 @@
 """``ctamap summary``: a compact, stable report of one map for people and agents (schema ``ctamap.summary/1``,
 docs/schema.md). Everything an agent needs to pick the next change without opening the viewer: the walked path and
-its split, the segments that cost most, what kind of fix each one calls for, no-compute time, opaque kernels, the clock
+its split, the segments that cost most, what each measured segment does and does not establish, no-compute time, opaque kernels, the clock
 fit, and how much the stamps perturbed the step.
 
 The text form has one fact per line, ``key: value`` first, so it can be grepped; the order and keys are stable within
@@ -18,16 +18,22 @@ from .perturb import flagged_kinds
 
 SCHEMA = "ctamap.summary/1"
 FIX = {
-    "work": "the kernel's own work: faster code (or less work) in {node}",
-    "handoff": "producer finished, consumer not yet released: different synchronization between {prod} and {node} "
-               "(PDL / earlier trigger / flag instead of grid completion / fusion)",
-    "producer-working": "consumer resident, producer still working: speed up the producer {prod} (or overlap more)",
-    "slot": "waited for an SM slot: grid larger than one wave or low occupancy in {node}",
-    "launch": "time before the first kernel started (launch latency / host)",
+    "work": "elapsed work segment attributed to {node}; unmarked internal stalls may be included",
+    "handoff": "recorded producer {prod} finished before consumer {node} was released; "
+               "this interval is not a demonstrated removable cost",
+    "producer-working": "consumer {node} resident while producer {prod} was still working; "
+                        "overlapped time, not additional path cost",
+    "slot": "inferred SM-slot admission delay at {node}; its cause is not established by timing alone",
+    "launch": "interval from map start to first tracked release of {node}, including any initial CTA wait. Host latency is unknown",
+    "skew": "inferred wait at {node} for a GPU that had not sent yet in this stamped run; "
+            "verify without stamps before pursuing rank balancing (ctamap comm {node})",
 }
+# a comm launch's handoff after the last peer sent (comm.split_path): what it is, not what to change
+TRANSIT = "transit + poll after the last peer sent at {node} (fitted latency is not a proven floor; ctamap comm {node})"
 # a work segment of a CUPTI-only launch is the kernel's whole interval: its waits are inside it
-FIX_CUPTI = ("CUPTI interval only (no stamps), so any wait inside {node} counts as work here: stamp it (Level 1) to "
-             "split them; as work: faster code (or less work) in {node}")
+# Keep the legacy `fix` JSON key for schema compatibility, but report evidence, not prescriptions.
+FIX_CUPTI = ("CUPTI interval only for {node}: internal work and waits are unresolved")
+FIX_OPAQUE = ("no named phases in {node}: internal work and stalls are unresolved")
 
 
 def segment_label(r: Mapping) -> str:
@@ -73,7 +79,6 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     krx = re.compile(kernel) if kernel else None
     byname = {n["name"]: n for n in nodes}
     op = info.opaque(m)
-    hinted = {h["kernel"] for h in op["hints"]}
     rows = []
     for name, us in sorted(segs.items(), key=lambda kv: -kv[1]):
         if keep and not keep(name):
@@ -81,12 +86,14 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         kind, prod, node = _seg_kind(name)
         nd = byname.get(node) or {}
         cupti = info.is_cupti_only(nd) if nd else False
-        fix = FIX_CUPTI if (kind == "work" and cupti) else FIX.get(kind, "")
+        opaque = bool(nd) and kind == "work" and (cupti or info.is_opaque(nd))
+        fix = (FIX_CUPTI if (kind == "work" and cupti) else FIX_OPAQUE if opaque else TRANSIT if (kind == "handoff" and prod and
+                                                                         prod.endswith("@peers")) else FIX.get(kind, ""))
         rows.append({"segment": name, "kind": kind, "us": round(us, 3),
                      "pct_of_path": round(100.0 * us / span, 2) if span else None,
                      "fix": fix.format(node=node, prod=prod),
                      "source": "cupti" if cupti else "stamp",
-                     "opaque": bool(nd) and kind == "work" and (cupti or info.kernel_of(nd) in hinted)})
+                     "opaque": opaque})
     on_span = [r for r in rows if r["kind"] != "producer-working"][:top]
     overlapped = [r for r in rows if r["kind"] == "producer-working"][:max(3, top // 3)]
     by_kind = []
@@ -103,16 +110,10 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     flagged = sorted(flagged_kinds(m)) if pert else []
     flagged_us = sum(r["us"] for r in on_span if _seg_kind(r["segment"])[2] in flagged)
     cnt = m.get("counters") or {}
-    cmean = {}
-    if cnt.get("samples"):
-        for i, lab in enumerate(cnt.get("labels", [])):
-            acc = wsum = 0.0
-            for s in cnt["samples"]:
-                a, b, v = max(s[0], 0.0), min(s[1], span), s[2 + i]
-                if b > a and v is not None:
-                    acc += (b - a) * v
-                    wsum += b - a
-            cmean[lab] = round(acc / wsum, 1) if wsum else None
+    from .counters import evidence
+    stats = overlay.Strips(cnt).stats([(0, span)], coverage=True) or {}
+    cmean = {lab: stats.get(lab, {}).get("mean") for lab in cnt.get("labels", [])}
+    coverage = {lab: stats.get(lab, {}).get("coverage_pct", 0) for lab in cmean}
     out = {
         "schema": SCHEMA,
         "map": {"meta": dict(m.get("meta") or {}), "nodes": len(nodes),
@@ -123,6 +124,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                 "inverted_segments": inverted_segments(m),
                 "timer_resolution_ns": m.get("timer_resolution_ns")},
         "path": {"span_us": span, "work_us": tot.get("work", 0.0), "handoff_us": tot.get("handoff", 0.0),
+                 "skew_us": tot.get("skew", 0.0),
                  "slot_us": tot.get("slot", 0.0), "launch_us": tot.get("launch", 0.0),
                  "producer_working_us": tot.get("wait_producer", 0.0), "segments": len(m.get("path", []))},
         "top_segments": on_span,
@@ -139,15 +141,35 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                    "ranks": len(clk.get("offset_ns", {}) or {}) or len(m.get("ranks") or m.get("rank_counters") or {})
                    or None}
                   if clk else None),
+        "warp_clock": info.phase_clock_evidence(m),
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
-        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "interval_ns": cnt.get("interval_ns"),
-                      "pass": cnt.get("pass", "same")} if cnt else None),
+        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage, "interval_ns": cnt.get("interval_ns"),
+                      **evidence(cnt)} if cnt else None),
         "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
     }
+    from .commq import comm_query
+    communication = comm_query(m, top=0)
+    if communication["has_comm_marks"]:
+        totals = communication["totals"]
+        comm_nodes = {r["name"] for r in communication["rows"]}
+        handoff_out = sum(max(0.0, s["end"] - s["start"]) for s in m.get("path", [])
+                          if s["kind"] == "handoff" and s.get("producer")
+                          and s["producer"][0] in comm_nodes and s["node"] not in comm_nodes)
+        out["communication"] = {
+            "path_us": totals, "handoff_out_us": round(handoff_out, 3),
+            "boundary_cost_us": round(totals["send"] + totals["after"] + totals["handoff_in"] + handoff_out, 3),
+            "interpretation": "send + after + producer handoff + consumer handoff is the measured boundary cost "
+                              "to investigate for fusion, not a guaranteed speedup. Skew and transit are separate; "
+                              "do not call all communication time rank skew or fixed transport cost.",
+            "aggregation": communication["aggregation"],
+            "clock": communication["clock"],
+        }
+    else:
+        out["communication"] = {"interpretation": "No sent/received marks: rank skew versus transport is unknown."}
     out["overlay"] = overlay.summary_block(m, on_span, by_kind[:top], top, hbm_low) if cnt else None  # added last
     if kernel:  # only with --kernel: the rows above are the matching ones (path totals stay the whole map's)
         out["filter"] = {"kernel": kernel, "segments": sum(1 for r in rows if r["kind"] != "producer-working"),
@@ -167,7 +189,8 @@ def render_text(s: Mapping) -> str:
              f"{mp['unseen_nodes']}); missing records {mp['missing_records']}; timer step {mp['timer_resolution_ns']} ns"
              + (f"; {mp['inverted_segments']} path segments end before they start (edge not a full dependency)"
                 if mp["inverted_segments"] else ""))
-    L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + slot "
+    L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + "
+             + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + "slot "
              f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
              f"{p['producer_working_us']:.1f}")
     pt = s.get("perturbation")
@@ -178,7 +201,16 @@ def render_text(s: Mapping) -> str:
                  f"{', '.join(pt['flagged_kernels']) or 'none'}")
     else:
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+    L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
     L.append(f"decision: {s['decision_rule']}")
+    comm = s.get("communication", {})
+    if "boundary_cost_us" in comm:
+        t = comm["path_us"]
+        L.append(f"communication: boundary cost {comm['boundary_cost_us']} µs = send {t['send']} + after "
+                 f"{t['after']} + handoff_in {t['handoff_in']} + handoff_out {comm['handoff_out_us']}; "
+                 f"separately skew {t['skew']}, transit+poll {t['transit']} µs")
+    if comm:
+        L.append("communication_evidence: " + comm["interpretation"])
     if s.get("filter"):
         f = s["filter"]
         L.append(f"filter: --kernel {f['kernel']}: tables below keep only matching rows ({f['segments']} segments, "
@@ -191,10 +223,11 @@ def render_text(s: Mapping) -> str:
         L.append("overlapped_waits (consumer resident while producer worked; not on the span):")
         for r in s["overlapped_waits"]:
             L.append(f"  {r['us']:9.2f} µs  {r['segment']}")
-    L.append("by_kind (µs on path: work / handoff / producer-working):")
+    sk = any(r.get("skew") for r in s["by_kind"])
+    L.append("by_kind (µs on path: work / handoff / producer-working" + (" / skew" if sk else "") + "):")
     for r in s["by_kind"]:
         L.append(f"  {r['kind']:<28} {r['on_path_us']:9.1f}  ({r.get('work', 0):.1f} / {r.get('handoff', 0):.1f} / "
-                 f"{r.get('wait_producer', 0):.1f})")
+                 f"{r.get('wait_producer', 0):.1f}" + (f" / {r.get('skew', 0):.1f}" if sk else "") + ")")
     nc = s["no_compute"]
     L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
              f"{nc['longest_us']:.1f} µs")
@@ -210,11 +243,15 @@ def render_text(s: Mapping) -> str:
         L.append(f"clock: {c['ranks']} GPUs aligned by one latency {c['latency_ns']:.0f} ns over {c['pairs']} pairs, "
                  f"median |residual| {c['residual_mad_ns']} ns")
     else:
-        L.append("clock: single GPU (no alignment)")
+        L.append("clock: no cross-GPU latency fit reported")
     cn = s.get("counters")
     if cn:
         L.append("counters_mean_pct: " + ", ".join(f"{k} {v}" for k, v in cn["step_mean_pct"].items())
                  + f" (pass: {cn['pass']})")
+        partial = [f"{k} {v:g}%" for k, v in cn.get("coverage_pct", {}).items() if v < 100]
+        if partial:
+            L.append("partial counter coverage: " + ", ".join(partial))
+        L.extend("counter evidence: " + message for message in cn.get("warnings", []))
     if s.get("overlay"):
         L += overlay.render_text(s["overlay"])
     return "\n".join(L)

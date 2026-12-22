@@ -68,7 +68,7 @@ def browser_png(m: Mapping, out: str, title: str = "ctamap", width: int = 1600, 
 
 PHPAL = ("#4e79a7", "#59a14f", "#b07aa1", "#76b7b2", "#9c755f", "#edc948", "#86bcb6", "#8cd17d", "#a0cbe8", "#d4a6c8",
          "#499894", "#b6992d")  # phase colors, the viewer's
-WAITC = {"producer": "#999999", "handoff": "#f28e2b", "slot": "#8e44ad", "launch": "#555555"}
+WAITC = {"producer": "#999999", "handoff": "#f28e2b", "slot": "#8e44ad", "launch": "#555555", "skew": "#d62728"}
 STRIP_NAMES = {"dram_read_pct": "DRAM read", "dram_write_pct": "DRAM write", "sm_active_pct": "SM active",
                "tensor_pct": "tensor pipe", "warps_active_pct": "warps active", "l2_pct": "L2",
                "nvlink_rx_pct": "NVLink rx", "nvlink_tx_pct": "NVLink tx"}

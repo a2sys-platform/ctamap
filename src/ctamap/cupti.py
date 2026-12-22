@@ -92,7 +92,7 @@ class GraphEdgeRecorder:
         rec.graphs                    # [{"graph": id, "nodes": [[node id, type], ...], "edges": [[src, dst, kind]]}]
     """
 
-    _GRAPH_CLONED, _GRAPHEXEC_CREATED = 10, 18  # CUpti_CallbackIdResource
+    _GRAPH_CLONED, _GRAPHEXEC_CREATED = 11, 18  # CUpti_CallbackIdResource
 
     def __init__(self, libcuda: str = "libcuda.so.1"):
         import ctypes  # noqa: PLC0415

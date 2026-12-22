@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from bisect import bisect_right
 from typing import Mapping, Optional
 
@@ -66,7 +67,7 @@ def kind_colors(m: Mapping, whole: Optional[Mapping] = None) -> dict:
 
     def path_us(k):
         v = bk.get(k) or {}
-        return sum(float(v.get(x) or 0.0) for x in ("work", "handoff", "slot", "launch"))
+        return sum(float(v.get(x) or 0.0) for x in ("work", "handoff", "slot", "launch", "skew"))
 
     order = sorted(kt, key=lambda k: (-path_us(k), -kt[k], k))
     return {k: KIND_PALETTE[i % len(KIND_PALETTE)] for i, k in enumerate(order)}
@@ -106,7 +107,7 @@ def cta_stats(cs: list) -> Optional[dict]:
             "start": _q(start), "wait": _q(wait), "work": _q(work), "h_start": _hist(start), "h_work": _hist(work)}
 
 
-def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[list] = None) -> Optional[list]:
+def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[list] = None, *, coverage=None) -> Optional[list]:
     """Per counter strip (``c["labels"]`` order): [time-weighted mean %, max %] over [a, b], None where no sample
     overlaps. ``starts``: the samples' start times, sorted (pass them when calling per launch)."""
     if not c or not c.get("samples") or b <= a:
@@ -121,17 +122,17 @@ def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[lis
         i += 1
         ov = min(b, r[1]) - max(a, r[0])
         if ov <= 0:
-            if b - a < 1e-9 or r[1] < a:
-                continue
-            ov = 1e-9  # a launch shorter than the sample, inside it
+            continue
         for q in range(nl):
             v = r[2 + q] if 2 + q < len(r) else None
-            if v is None:
+            if v is None or not math.isfinite(v):
                 continue
             acc[q] += float(v) * ov
             wt[q] += ov
             mx[q] = float(v) if mx[q] is None else max(mx[q], float(v))
     out = [[round(acc[q] / wt[q], 1), round(mx[q], 1)] if wt[q] > 0 else None for q in range(nl)]
+    if coverage is not None:
+        coverage.extend(round(100 * weight / (b - a), 3) for weight in wt)
     return out if any(x is not None for x in out) else None
 
 
@@ -160,6 +161,8 @@ def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     first = [x for x in ("dram_read_pct", "dram_write_pct", "sm_active_pct", "tensor_pct") if x in labs]
     order = [labs.index(x) for x in first] + [i for i, x in enumerate(labs) if x not in first]
     out = dict(c)
+    from .counters import evidence
+    out["evidence"] = evidence(c)
     out["labels"] = [labs[i] for i in order]
     if c.get("metrics") and len(c["metrics"]) == len(labs):
         out["metrics"] = [c["metrics"][i] for i in order]
@@ -223,6 +226,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
         ns = _r(min((r[2] for r in cs), default=0.0))
         ne = _r(max((r[5] for r in cs), default=0.0))
+        coverage = []
         nodes.append({"name": n["name"], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
@@ -231,7 +235,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                       "flag": n["name"] in flagged,
                       "jobs": jobs, "preds": preds.get(i, []),
                       "s": ns, "e": ne, "cta": cta_stats(cs),
-                      "ctr": counter_means(ctr, ns, ne, starts) if cs else None})
+                      "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage) if cs else None,
+                      "counter_coverage_pct": coverage})
     path = []
     for s in m.get("path", []):
         pr = s.get("producer")
@@ -267,14 +272,15 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         v = bk.get(k) or {}
         kinds.append({"kind": k, "color": colors.get(k, _color(k)), "launches": agg.get(k, [0, 0.0])[0],
                       "kernel_us": round(agg.get(k, [0, 0.0])[1], 3),
-                      **{c: round(float(v.get(c) or 0.0), 3) for c in ("work", "handoff", "slot", "launch",
+                      **{c: round(float(v.get(c) or 0.0), 3) for c in ("work", "handoff", "skew", "slot", "launch",
                                                                         "wait_producer")}})
     gaps = MI.compute_gaps(m)
     pert = whole.get("perturbation") or None
+    identity = MI.gpu_identity(whole)
+    me = str(identity["rank"]) if identity["rank"] is not None else None
     rk = whole.get("ranks") or ranks
     rank_rows = []
     if rk:
-        me = str((whole.get("meta") or {}).get("rank", 0))
         for r, v in sorted(rk.items(), key=lambda kv: int(kv[0])):
             rank_rows.append({"rank": r, "me": r == me, "span": v.get("span_us"), "nc": v.get("no_compute_us"),
                               "pct": v.get("no_compute_pct"), "counters": bool(v.get("counters")),
@@ -289,11 +295,12 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
         "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
-        "rank": str((whole.get("meta") or {}).get("rank", 0)),
+        "rank": me, "device": identity["device"],
         "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert,
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
         "window": whole is not m, "note": whole.get("note") or "",
+        "warp_clock": MI.phase_clock_evidence(whole),
     }
 
 
@@ -347,7 +354,7 @@ button,input,select{font:inherit;color:inherit}
 .chip{display:inline-flex;align-items:center;gap:5px;border-radius:12px;padding:2px 9px;background:var(--chip);
  font-size:11px;white-space:nowrap;max-width:520px;overflow:hidden;text-overflow:ellipsis}
 .kc .kn{max-width:230px;overflow:hidden;text-overflow:ellipsis}
-.chip.warn{background:var(--warnbg);color:var(--warn);font-weight:600}
+.chip.warn{background:var(--warnbg);color:var(--warn);font-weight:600;white-space:normal;max-width:100%;overflow-wrap:anywhere}
 #kchips{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:7px;align-items:center}
 #kchips .lab{color:var(--faint);font-size:10px;text-transform:uppercase;letter-spacing:.05em;margin-right:2px}
 .kc{cursor:pointer;border:1px solid transparent}.kc:hover{border-color:var(--line)}.kc.on{border-color:var(--accent)}
@@ -481,18 +488,18 @@ function pat(col){const c=document.createElement("canvas");c.width=c.height=6;co
  return ctx.createPattern(c,"repeat");}
 const WNAME={producer:"producer still working",handoff:"handoff (producer done)",slot:"SM slot",launch:"launch"};
 function setTheme(t,store){theme=THEMES[t]?t:"light";T=THEMES[theme];RED=T.red;
- WAITC={producer:T.prod,handoff:"#f28e2b",slot:T.slot,launch:T.launch};
- P={producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch)};
+ WAITC={producer:T.prod,handoff:"#f28e2b",slot:T.slot,launch:T.launch,skew:"#d62728"};
+ P={producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew)};
  document.documentElement.setAttribute("data-theme",theme);miniCache=null;
  if(store)try{localStorage.setItem("ctamap-theme",theme);}catch(e){}
  if(ready){summary();legendBar();if($("pop").style.display==="block")info(true);drawAll();}}
 // ---------------------------------------------------------------- summary bar, notes, tables
-const SEGC=()=>({work:RED,handoff:WAITC.handoff,slot:WAITC.slot,launch:WAITC.launch});
+const SEGC=()=>({work:RED,handoff:WAITC.handoff,slot:WAITC.slot,launch:WAITC.launch,skew:WAITC.skew});
 function summary(){
  $("title").textContent=D.title;document.title=D.title;
  const me=Object.entries(D.meta);$("meta").textContent=me.map(([k,v])=>k+": "+v).join("  ·  ");
  $("meta").title=me.map(([k,v])=>k+": "+v).join("\n");
- const t=D.totals,ks=["work","handoff","slot","launch"],tot=ks.reduce((a,k)=>a+(+t[k]||0),0)||1,C=SEGC();
+ const t=D.totals,ks=["work","handoff","skew","slot","launch"],tot=ks.reduce((a,k)=>a+(+t[k]||0),0)||1,C=SEGC();
  let h="<div class='kpi'><span class='k'>critical path"+(D.window?" (whole step)":"")+"</span><span class='v'>"+f1(D.whole_span)+
   "<small>µs</small></span></div>";
  h+="<div class='split'><div class='sbar' title='walked path split: work / handoff / slot / launch'>"+
@@ -513,6 +520,8 @@ function summary(){
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.'>&#9888; perturbation not measured: decide on an unstamped measurement</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
+ for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
+  chips+="<span class='chip warn'>"+esc(message)+"</span>";
  h+="<div style='display:flex;flex-wrap:wrap;gap:6px'>"+chips+"</div>";
  $("summary").innerHTML=h;
  const top=D.kinds.filter(k=>k.work+k.handoff+k.slot+k.launch>0).sort((a,b)=>(b.work+b.handoff+b.slot+b.launch)-
@@ -522,8 +531,13 @@ function summary(){
   k.color+"'></span><span class='kn'>"+esc(k.kind)+"</span> <span class='muted'>"+f1(k.work+k.handoff+k.slot+k.launch)+"</span></span>").join(""):"";
 }
 function notesHTML(){
- const t=D.totals,parts=["work","handoff","slot","launch"].filter(k=>t[k]!=null).map(k=>k+" "+f1(t[k]));
+ const t=D.totals,parts=["work","handoff","skew","slot","launch"].filter(k=>t[k]!=null).map(k=>k+" "+f1(t[k]));
  let h="<h4>Legend</h4><canvas id='leg'></canvas><h4>This map</h4>";
+ if(D.counters){h+="<h4>Counter evidence</h4><p>Device-wide samples; SM active is not compute throughput. "+
+  "Tensor-pipe activity does not cover every compute unit.</p>";
+  const ev=D.counters.evidence||{};
+  for(const message of ev.warnings||[])h+="<p class='warn'>"+esc(message)+"</p>";
+  if(ev.alignment)h+="<p>Alignment: "+esc(JSON.stringify(ev.alignment))+"</p>";}
  h+="<p>"+Object.entries(D.meta).map(([k,v])=>esc(k)+": "+esc(v)).join(", ")+"</p>";
  h+="<p>"+(D.window?"Window of "+f1(D.span)+" µs; totals and tables are the whole step's. ":"")+
   "Walked path <b>"+f1(D.whole_span)+" µs</b> = "+parts.join(" + ")+" µs"+
@@ -569,7 +583,7 @@ function tables(){
   " launches unseen)</i>":"")+"</td><td>"+f1(r.span)+"</td><td>"+f1(r.nc)+"</td><td>"+f1(r.pct)+"%</td><td>"+
   (r.counters?"yes":"no")+"</td><td>"+esc(r.opaque.join(", "))+"</td></tr>").join("")+"</table></div>";}
  if(D.kinds.length){const cols=[["kind","kind"],["launches","launches"],["kernel_us","kernel µs"],["path","path µs"],["work","work"],
-  ["handoff","handoff"],["slot","slot"],["launch","launch"],["wait_producer","producer working"]];
+  ["handoff","handoff"],["skew","skew (late GPU)"],["slot","slot"],["launch","launch"],["wait_producer","producer working"]];
   const val=(k,c)=>c==="path"?k.work+k.handoff+k.slot+k.launch:k[c];
   const rows=D.kinds.map((k,i)=>[k,i]).sort((a,b)=>{const x=val(a[0],sortK.col),y=val(b[0],sortK.col);
    return (typeof x==="string"?String(x).localeCompare(y):x-y)*sortK.dir||a[1]-b[1];});
@@ -577,7 +591,7 @@ function tables(){
    cols.map(([c,l])=>"<th class='s' data-col='"+c+"'>"+l+(sortK.col===c?(sortK.dir>0?" ▲":" ▼"):"")+"</th>").join("")+"</tr>"+
    rows.map(([k,i])=>"<tr class='k"+(hl&&hl.kind===k.kind?" on":"")+"' data-kind='"+i+"'><td><span class='sw' style='background:"+
    k.color+"'></span>"+esc(k.kind)+"</td><td>"+k.launches+"</td><td>"+f1(k.kernel_us)+"</td><td>"+f1(val(k,"path"))+"</td>"+
-   ["work","handoff","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
+   ["work","handoff","skew","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
  const p=D.pert;
  if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Perturbation per kernel<span class='sub'>CUPTI, median</span></h3>"+
   "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>delta %</th>"+
@@ -597,7 +611,7 @@ function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,lab
  item((g,x,y)=>{g.fillStyle=K0;g.globalAlpha=.85;g.fillRect(x,y+2,22,12);g.globalAlpha=1;g.fillStyle=RED;g.fillRect(x,y,22,2)},
   "narrow launch (kind color; red top = on the path)");
  item((g,x,y)=>{g.strokeStyle=RED;g.lineWidth=1.5;g.strokeRect(x+.5,y+.5,21,13);},"critical path (µs per segment)");
- for(const k of ["producer","handoff","slot","launch"])item((g,x,y)=>{g.fillStyle=P[k];g.fillRect(x,y,22,14);
+ for(const k of ["producer","handoff","skew","slot","launch"])item((g,x,y)=>{g.fillStyle=P[k];g.fillRect(x,y,22,14);
   g.strokeStyle=RED;g.lineWidth=.6;g.strokeRect(x,y,22,14)},WNAME[k]);
  item((g,x,y)=>{g.fillStyle=T.amber;g.globalAlpha=.45;g.fillRect(x,y,22,14);g.globalAlpha=1},"no compute");
  item((g,x,y)=>{g.setLineDash([3,2]);g.strokeStyle=RED;g.lineWidth=1;g.strokeRect(x+.5,y+.5,21,13);g.setLineDash([])},"opaque");
@@ -611,6 +625,7 @@ function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,lab
 const NAMEH=13,THICK=13,THIN=4,JGAP=3,JOBH=THICK+THIN+JGAP,ROWGAP=5,STRIPH=22,STRIPGAP=5,WROW=9,WHEAD=12,FLATH=9,GH=20;
 const COMPACT=5;  // launches narrower than this (px) are one kind-colored block
 const SLAB={dram_read_pct:"DRAM read",dram_write_pct:"DRAM write",sm_active_pct:"SM active",tensor_pct:"tensor pipe",
+ sm_throughput_pct:"SM throughput",fma_pct:"FMA pipes",fmalite_pct:"FMA-lite pipe",alu_pct:"ALU pipe",fp64_pct:"FP64 pipe",
  warps_active_pct:"warps active",l2_pct:"L2",nvlink_rx_pct:"NVLink rx",nvlink_tx_pct:"NVLink tx"};
 const SCOL={dram_read_pct:"#2f6db5",dram_write_pct:"#7aa6dc",sm_active_pct:"#59a14f",tensor_pct:"#b07aa1",
  warps_active_pct:"#76b7b2",l2_pct:"#9c755f",nvlink_rx_pct:"#8c6d31",nvlink_tx_pct:"#bd9e39"};
@@ -965,7 +980,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  h+=sec("Launch","","<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+D.shift),"µs")+met("end",f2(n.e+D.shift),"µs")+
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
  h+=sec("Critical path time",segs.length?fu(onp)+" µs · "+pc(onp,D.whole_span)+" of path":"",segs.length?
-  "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+["work","handoff","slot","launch"].map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
+  "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+["work","handoff","skew","slot","launch"].map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
   barRows([["work",sp.work,C.work],["handoff",sp.handoff,C.handoff,"producer done, consumer not yet released"],["SM slot",sp.slot,C.slot],
    ["launch",sp.launch,C.launch],["producer working",wp,WAITC.producer,"overlapped, not added: the CTA was resident while its producer worked"]],Math.max(onp,wp)," µs")+
   "<p class='muted' style='margin:5px 0 0 0'>"+segs.length+" segment"+(segs.length===1?"":"s")+
@@ -992,8 +1007,9 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
    (cs.n>1?"<div style='margin-top:6px'>"+hist(cs.h_work,n.color,"work per CTA (released → end)")+"</div><div style='margin-top:4px'>"+
    hist(cs.h_start,T.faint,"CTA start after the first (waves)")+"</div>":""));}
  else h+=sec("CTA timing","","<p class='muted'>No CTA records: "+(n.source==="cupti"?"a CUPTI-only launch (stamp it, Level 1, to see its CTAs).":"none stored.")+"</p>");
- if(D.counters&&n.ctr)h+=sec("Counters during the launch","mean · max, % of peak",
-  barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+"</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
+ if(D.counters&&!n.ctr)h+=sec("Counters during the launch","No overlapping samples","");
+ if(D.counters&&n.ctr)h+=sec("Counters during the launch","Device mean · max, % of peak"+((n.e-n.s)*1000<D.counters.interval_ns?" · shorter than one sample, includes other work":""),
+  barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+" · "+f1(n.counter_coverage_pct[q])+"% covered</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
  const pk=D.pert&&D.pert.kernels?(D.pert.kernels[n.name]||D.pert.kernels[n.kernel]||D.pert.kernels[n.kind]):null;
  if(pk)h+=sec("Perturbation","CUPTI, median","<div class='grid'>"+met("unstamped",f2(pk.unstamped_us),"µs")+met("stamped",f2(pk.stamped_us),"µs")+
   met("delta",pk.delta_pct==null?"-":esc(pk.delta_pct),"%")+"</div>");
@@ -1047,7 +1063,7 @@ function fit(){t0=tmin();t1=tmax();req();}
 function setRange(a,b){rangeSel=b-a>1e-6?[Math.min(a,b),Math.max(a,b)]:null;rangeInfo();req();}
 function rangeInfo(){const el=$("rsel");if(!rangeSel){el.innerHTML="";return;}const [a,b]=rangeSel,tot={work:0,handoff:0,slot:0,launch:0};
  for(const s of D.path){const o=Math.min(b,s.e)-Math.max(a,s.s);if(o>0)tot[s.k]=(tot[s.k]||0)+o;}let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
- el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+D.shift)+", "+f2(b+D.shift)+"] · path: "+["work","handoff","slot","launch"].filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
+ el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+D.shift)+", "+f2(b+D.shift)+"] · path: "+["work","handoff","skew","slot","launch"].filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
   (nc>0?" · no compute "+fu(nc):"")+" &nbsp;";}
 cv.addEventListener("mousedown",e=>{if(e.button!==0)return;const r=cv.getBoundingClientRect(),x=e.clientX-r.left;
  drag={mode:e.shiftKey&&x>=LEFT?"range":"pan",x0:e.clientX,a:t0,b:t1,moved:false,ts:tAt(x),r};e.preventDefault();});

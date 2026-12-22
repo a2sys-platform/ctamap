@@ -1,0 +1,297 @@
+"""`ctamap profile [options] -- <command> [args...]`: run a command with ctamap attached, as `nsys profile -- cmd`.
+
+The default native collector uses CUDA injection for the command and CUDA child processes. The optional Python
+collector installs ``ctamap.hook`` through a chained sitecustomize. Both record kernel activity and CUDA graph edges
+(Level 0). Kernels built with ctamap marks write their own records (Levels 1-3); a program saves them into
+``CTAMAP_RUN_DIR`` with ``Session.save_raw`` or as an engine stamp dump. Same-capture clock probes are required to
+place stamped phases beside the standalone hardware-counter samples.
+
+The window: the run directory's `arm` file starts it and `disarm` ends it. By default `ctamap profile` arms it
+`--delay-s` after the start (or when `--arm-when FILE` appears) and disarms it `--window-ms` later; `--manual` leaves
+both to the program or the user (`touch <run>/arm`, `touch <run>/disarm`). After the window each process writes
+`kernels-<pid>.json` (records whose start falls in the window), `graphs-<pid>.json` and `done-<pid>`; a process that
+could not enable CUPTI writes `error-<pid>`.
+
+When every process that loaded the hook is done (or `--collect-timeout-s` passed), the command is stopped
+(`--stop`, the default for servers: SIGTERM to its process group, SIGKILL after 30 s) or waited for (`--wait`), and the
+maps are built (`ctamap.profile_build`: Level 0 per GPU from the window's steps, Levels 1-3 from the raw records and
+engine dumps). Writes `<run>/profile.json` (what ran). Exit status is zero only for a complete requested capture; a partial map does not make collection errors successful.
+Usage errors return 2. `--max-s` bounds all command/capture waits; expiration stops the command group
+(with up to 30 seconds of termination grace), preserves partial evidence and exits 124.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INJECT = os.path.join(HERE, "inject")
+
+
+def child_env(run: str, base=None) -> dict:
+    """The environment of the profiled command: the injector first on PYTHONPATH, ctamap importable, the run dir."""
+    env = dict(base if base is not None else os.environ)
+    pkg_parent = os.path.dirname(HERE)
+    parts = [INJECT, pkg_parent] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    seen, path = set(), []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            path.append(p)
+    env["PYTHONPATH"] = os.pathsep.join(path)
+    env["CTAMAP_RUN_DIR"] = run
+    env["CTAMAP_OASIS_DIR"] = run  # older engines' name for the same directory
+    return env
+
+
+def _pids(run: str, prefix: str) -> set:
+    return {n.split("-", 1)[1] for n in os.listdir(run) if n.startswith(prefix + "-")}
+
+
+def wait_collected(run: str, timeout_s: float, proc=None) -> dict:
+    """Until every process that loaded the hook wrote done-<pid> (or error-<pid>), the command exited, or timeout."""
+    end = time.time() + timeout_s
+    while time.time() < end:
+        seen = _pids(run, "seen")
+        done = _pids(run, "done") | _pids(run, "error")
+        if seen and seen <= done:
+            break
+        if proc is not None and proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    return {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
+            "errors": sorted(_pids(run, "error"))}
+
+
+def collection_errors(run: str, hook: dict) -> list:
+    """A partial capture is useful evidence, but cannot certify a complete profile."""
+    errors = []
+    if not hook["seen"]:
+        errors.append("no collector attached")
+    missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"])
+    if missing:
+        errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
+    for pid in hook["errors"]:
+        errors.append(f"collector {pid} failed (error-{pid})")
+    for pid in hook["done"]:
+        try:
+            with open(os.path.join(run, f"done-{pid}")) as f:
+                diag = json.load(f)
+            if diag.get("error") or diag.get("dropped"):
+                errors.append(f"collector {pid}: {diag.get('error') or 'dropped activity records'}")
+        except (OSError, ValueError, AttributeError) as exc:
+            errors.append(f"invalid collector receipt {pid}: {exc}")
+    return errors
+
+
+def stop(proc, grace_s: float = 30.0) -> int:
+    if proc.poll() is not None:
+        return proc.returncode
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return proc.wait()
+    except PermissionError as denied:
+        # The child may have exited during signal delivery; confirm that before accepting the error.
+        # Only accept a confirmed exit; never bypass a denial for a still-running process.
+        try:
+            return proc.wait(timeout=min(grace_s, 0.1))
+        except subprocess.TimeoutExpired:
+            raise denied from None
+    try:
+        return proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        return proc.wait()
+
+
+def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
+                manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
+                build: bool = True, max_s: float = 0.0, collector: str = "native",
+                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
+    if not cmd:
+        print("ctamap profile: give the command after --", file=sys.stderr)
+        return 2
+    if counter_focus not in ("tensor", "fma"):
+        print("ctamap profile: counter focus must be tensor or fma", file=sys.stderr)
+        return 2
+    if counter_interval_ns <= 0 or any(d < 0 for d in counter_devices) or len(set(counter_devices)) != len(counter_devices):
+        print("ctamap profile: counter devices must be distinct nonnegative indices and interval positive", file=sys.stderr)
+        return 2
+    run = os.path.abspath(out or os.path.join("ctamap-runs", time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"))
+    if os.path.exists(run) and os.listdir(run):
+        print(f"ctamap profile: output directory is not empty: {run}", file=sys.stderr)
+        return 2
+    os.makedirs(run, exist_ok=True)
+    report = {"schema": "ctamap.profile/1", "command": list(cmd), "run": run, "delay_s": delay_s,
+              "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
+    log = open(os.path.join(run, "command.log"), "ab")
+    proc = None
+    pm_proc = None
+    t0 = time.monotonic()
+    deadline = t0 + max_s if max_s > 0 else None
+
+    def remaining():
+        if deadline is None:
+            return None
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise TimeoutError("profile exceeded --max-s")
+        return budget
+
+    def pause(seconds):
+        budget = remaining()
+        time.sleep(seconds if budget is None else min(seconds, budget))
+        remaining()
+
+    def pm_wait(name, timeout):
+        until = time.monotonic() + timeout
+        while not os.path.exists(os.path.join(run, name)):
+            error = os.path.join(run, "pm-error")
+            if os.path.exists(error):
+                with open(error) as f:
+                    raise RuntimeError(json.load(f)["error"])
+            code = pm_proc.poll()
+            if code is not None:
+                raise RuntimeError(f"counter worker exited {code} before producing {name}")
+            if time.monotonic() >= until:
+                raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for {name}")
+            pause(0.02)
+    previous_term = signal.getsignal(signal.SIGTERM)
+
+    def cancelled(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGTERM, cancelled)
+    try:
+        report["collector"] = collector
+        if collector == "native":
+            from .native_inject import child_env as injected_env
+        elif collector == "python":
+            injected_env = child_env
+        else:
+            raise ValueError(f"unknown collector: {collector}")
+        if counter_devices:
+            report["counter_devices"] = list(counter_devices)
+            report["counter_focus"] = counter_focus
+            pm_proc = subprocess.Popen(
+                [sys.executable, "-m", "ctamap.counter_capture", run,
+                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus],
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            pm_wait("pm-ready", 120)
+        command_start = time.monotonic()
+        proc = subprocess.Popen(list(cmd), env=injected_env(run), stdout=None if wait else log,
+                                stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
+        if not manual:
+            while proc.poll() is None:
+                if arm_when and os.path.exists(arm_when):
+                    break
+                if not arm_when and time.monotonic() - command_start >= delay_s:
+                    break
+                pause(0.1)
+            if proc.poll() is None:
+                if pm_proc is not None:
+                    open(os.path.join(run, "pm-start"), "w").close()
+                    pm_wait("pm-started", 30)
+                open(os.path.join(run, "arm"), "w").close()
+                report["arm_ns"] = time.time_ns()
+                pause(window_ms / 1000.0)
+                open(os.path.join(run, "disarm"), "w").close()
+                report["disarm_ns"] = time.time_ns()
+        else:
+            while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
+                pause(0.2)
+        if pm_proc is not None:
+            open(os.path.join(run, "disarm"), "w").close()
+            pm_wait("pm-done", collect_timeout_s)
+            with open(os.path.join(run, "pm-done")) as f:
+                report["counters"] = json.load(f)
+            if report["counters"]["errors"]:
+                raise RuntimeError("; ".join(report["counters"]["errors"]))
+        budget = remaining()
+        report["hook"] = wait_collected(
+            run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
+        budget = remaining()
+        if wait:
+            report["exit"] = proc.wait(timeout=budget)
+        else:
+            report["exit"] = stop(proc)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        report["timed_out"] = True
+        report["error"] = "profile exceeded --max-s"
+        # Let collectors flush partial evidence before stopping our process group.
+        open(os.path.join(run, "disarm"), "w").close()
+        report["disarm_ns"] = time.time_ns()
+        if proc is not None:
+            report["exit"] = stop(proc)
+        report["hook"] = {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
+                          "errors": sorted(_pids(run, "error"))}
+    except KeyboardInterrupt:
+        report["cancelled"] = True
+        if proc is not None:
+            report["exit"] = stop(proc)
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        if pm_proc is not None:
+            open(os.path.join(run, "disarm"), "w").close()
+            if pm_proc.poll() is None:
+                stop(pm_proc)
+        if proc is not None and proc.poll() is None:
+            stop(proc)
+        signal.signal(signal.SIGTERM, previous_term)
+        log.close()
+    # A PM failure may occur before wait_collected; retain the actual collector
+    # receipts instead of claiming no collector attached.
+    hook = report["hook"] = {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
+                             "errors": sorted(_pids(run, "error"))}
+    if counter_devices and "counters" not in report:
+        report["counters"] = {"files": sorted(n for n in os.listdir(run)
+                                             if n.startswith("counters-device-") and n.endswith(".json")),
+                              "errors": ["PM completion receipt missing"], "complete": False}
+    report["collection_errors"] = collection_errors(run, hook)
+    rc = 0
+    if build:
+        from . import profile_build
+
+        argv = ["ctamap.profile_build", run, "--key", key]
+        try:
+            rc = profile_build.main(argv)
+        except SystemExit as e:  # noqa: PERF203
+            rc = int(e.code or 0)
+        except Exception as exc:  # retain raw data and a machine-readable failure
+            rc = 1
+            report["build_error"] = f"{type(exc).__name__}: {exc}"
+            print(f"ctamap profile: {report['build_error']}", file=sys.stderr)
+        report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
+    if report.get("error") or report["collection_errors"] or (wait and report.get("exit")):
+        rc = rc or 1
+    if report.get("timed_out"):
+        rc = 124
+    if report.get("cancelled"):
+        rc = 130
+    report["status"] = "cancelled" if rc == 130 else ("complete" if rc == 0 else "failed")
+    report["end_ns"] = time.time_ns()
+    with open(os.path.join(run, "profile.json"), "w") as f:
+        json.dump(report, f, indent=1)
+    if build:
+        try:
+            from .capture_view import render_capture, capture_model
+            model = capture_model(run)
+            with open(os.path.join(run, "capture.json"), "w") as f:
+                json.dump(model, f)
+            with open(os.path.join(run, "index.html"), "w") as f:
+                f.write(render_capture(run, model=model))
+        except Exception as exc:
+            report["viewer_error"] = f"{type(exc).__name__}: {exc}"
+            report["status"] = "failed"
+            rc = rc or 1
+            with open(os.path.join(run, "profile.json"), "w") as f:
+                json.dump(report, f, indent=1)
+    print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
+    return rc

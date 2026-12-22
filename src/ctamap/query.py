@@ -32,7 +32,7 @@ from . import overlay as OV
 
 LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|blk|block)?(\d+)$")  # main model layers: l10, layers.10, 10
 MTP_TOKEN = re.compile(r"^mtp(\d+)$")  # draft (MTP) stages: mtp0, mtp.0 -> "mtp0", never a main layer index
-SEG_KINDS = ("work", "handoff", "slot", "launch")
+SEG_KINDS = ("work", "handoff", "slot", "launch", "skew")  # skew: comm wait for a late GPU (comm.split_path)
 COUNTER_TEXT = ("dram_read_pct", "sm_active_pct", "tensor_pct")
 SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
 
@@ -164,7 +164,7 @@ def pct(vals: Sequence[float], q: float) -> Optional[float]:
 def map_head(m: Mapping, file: Optional[str] = None) -> dict:
     """``file``: the map's path (the CLI sets it); ``key`` / ``version`` from the map's meta (null when not stored)."""
     meta = m.get("meta") or {}
-    return {"file": file, "key": meta.get("key"), "version": meta.get("version"), "rank": meta.get("rank", 0),
+    return {"file": file, "key": meta.get("key"), "version": meta.get("version"), **MI.gpu_identity(m),
             "span_us": m.get("span_us"), "nodes": len(m.get("nodes", [])), "path_segments": len(m.get("path", []))}
 
 
@@ -369,7 +369,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
              "us_med": pct(us, 50), "us_p90": pct(us, 90), "us_max": _r(max(us)),
              "released_med": pct([r["released_us"] for r in rs], 50),
              "on_path_us": _r(sum(r["on_path_us"] for r in rs)), "on_path_launches": sum(1 for r in rs if r["path"]),
-             "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch"))
+             "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch", "skew"))
                                     for r in rs)),
              "producer_working_us": _r(sum((r["path"] or {}).get("producer_working") or 0 for r in rs)),
              "after_prev_med": pct([r["after_prev_us"] for r in rs if r["after_prev_us"] is not None], 50)}
@@ -387,7 +387,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
 def render_launches(d: Mapping) -> str:
     mp = d["map"]
     L = [f"schema: {d['schema']}",
-         f"{map_text(mp)} rank {mp['rank']}, span {mp['span_us']} µs; filter: "
+         f"{map_text(mp)} {MI.gpu_label(mp)}, span {mp['span_us']} µs; filter: "
          f"{_ftext(d['filter'])}",
          f"note: {d['note']}",
          "units: µs on the map's axis. start = first CTA start, waited = CTA released (first / last), end = last CTA "
@@ -440,7 +440,7 @@ def render_launches(d: Mapping) -> str:
     for r in rows:
         g = "x".join(str(x) for x in (r["grid"] or []))
         p = r["path"] or {}
-        wait = sum(p.get(x) or 0 for x in ("handoff", "slot", "launch"))
+        wait = sum(p.get(x) or 0 for x in ("handoff", "slot", "launch", "skew"))
         s = r.get("skew") or {}
         o = r.get("overlap") or {}
         mark = "*" if r.get("perturbed") else ("c" if r["source"] == "cupti" else " ")
@@ -570,7 +570,7 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
 def render_path(d: Mapping) -> str:
     mp, t = d["map"], d["totals"]
     L = [f"schema: {d['schema']}",
-         f"{map_text(mp)} rank {mp['rank']}, span {mp['span_us']} µs, {mp['path_segments']} "
+         f"{map_text(mp)} {MI.gpu_label(mp)}, span {mp['span_us']} µs, {mp['path_segments']} "
          f"path segments; filter: {_ftext(d['filter'])}"
          + (f"; segment kinds: {','.join(d['segment_kinds'])}" if d["segment_kinds"] else "")
          + (f"; around {d['around']}" if d["around"] else ""),
@@ -735,7 +735,7 @@ def _group_key(g: str):
 def render_ctas(d: Mapping) -> str:
     mp = d["map"]
     L = [f"schema: {d['schema']}",
-         f"{map_text(mp)} rank {mp['rank']}; "
+         f"{map_text(mp)} {MI.gpu_label(mp)}; "
          + (f"launch {d['launches'][0]}" if d["n_launches"] == 1 else
             f"{d['n_launches']} launches (filter: {_ftext(d['filter'])})") + f", {d['ctas']} CTAs",
          f"note: {d['note']}",
@@ -886,7 +886,7 @@ def render_phases(d: Mapping) -> str:
     mp = d["map"]
     vs = d.get("vs")
     L = [f"schema: {d['schema']}",
-         f"{map_text(mp)} rank {mp['rank']}; "
+         f"{map_text(mp)} {MI.gpu_label(mp)}; "
          + (f"launch {d['launch']}" if d["launch"] else f"filter: {_ftext(d['filter'])}") + f"; by {d['by']}",
          f"note: {d['note']}",
          "units: µs; a phase runs from the previous mark the warp passed to its own mark (waited = resident before "

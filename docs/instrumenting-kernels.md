@@ -18,13 +18,15 @@ carries the measured perturbation (see [Overhead model](#overhead-model)).
 | Level | What you add | What the map can show | Cost |
 |---|---|---|---|
 | 0 | nothing (closed or library kernels: cuBLAS, NCCL, ...) | the kernel's start and end from CUPTI, one bar on the critical path, counter strips on the same axis | none in the kernel; CUPTI activity tracing |
-| 1 | `CTAMAP_START`, `CTAMAP_WAITED`, `CTAMAP_END` (+ optional `CTAMAP_MAIN`) | per CTA: start, released, end; the walk splits every wait into *producer still working* vs *handoff* and finds SM-slot waits; no-compute bands | 3 `%globaltimer` + 3 `%clock64` reads per warp, one 256-byte store per recorded warp; about 0.06-0.2 µs per launch (v0.1: 0.3-0.55 µs) |
+| 1 | `CTAMAP_START`, `CTAMAP_WAITED`, `CTAMAP_END` (+ optional `CTAMAP_MAIN`) | per CTA: start, released, end; the walk splits every wait into *producer still working* vs *handoff* and finds SM-slot waits; no-compute bands | ordered timers at start/waited/end, cycle anchors, one 256-byte store per recorded warp; measure the current build |
 | 2 | + `CTAMAP_ROLE(name)` per warp | CTAs grouped into jobs (Figure 13 rows), thick compute lane vs thin loader lane | one select per warp |
-| 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one `%clock64` read + compare + select per mark, no memory access |
+| 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one ordered header-word load + dependent `%globaltimer` read + compare/select per mark |
 
-Pick the lowest level that answers your question. Start with Level 1 on every kernel you own (it is what the walk
-needs), add Level 2 to warp-specialized kernels, and Level 3 only to the kernel you are optimizing. The same source
-can be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
+Start with Level 0 and the captured dependency graph. Add Level 3 only to the kernel under study, and Level 1-2
+to its producer or consumer when a specific wait or warp-role question needs those marks. A whole-step CTA map
+is optional: compare its decision-relevant information and measured overhead against Level 0 plus graph edges
+before enabling it broadly. Level 0 cannot separate a kernel's internal work from its waits. The same source can
+be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
 
 ## How phases are named
 
@@ -64,7 +66,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
     for (...) { CTAMAP_ACC_BEGIN(load); ...loads...; CTAMAP_ACC_END(load); }      // Level 3, loop mode ACC
   } else {
     CTAMAP_ROLE(consumer);
-    for (...) { ...wait stage...; CTAMAP_PHASE_FIRST(first_k); CTAMAP_ACC_BEGIN(mma); ...; CTAMAP_ACC_END(mma); }
+    for (...) { ...wait stage...; CTAMAP_ACC_BEGIN_FIRST(mma, first_k); ...; CTAMAP_ACC_END(mma); }
     CTAMAP_PHASE(mainloop);        // ends the main loop (a phase is named by the mark that ends it)
     ...epilogue: convert, store...
     CTAMAP_PHASE(epilogue);        // ends the epilogue
@@ -86,15 +88,21 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_PHASE_FIRST(name)` | in a loop: keep the first pass |
 | `CTAMAP_ACC_BEGIN(name)` / `CTAMAP_ACC_END(name)` | in a loop: sum the time between the two marks over all passes, and count the passes |
 | `CTAMAP_PHASE_IF(name, cond)` | the mark runs only where the warp-uniform `cond` holds: FIRST once (`i == 0`), LAST once (`i == n - 1`), every Nth |
+| `CTAMAP_ACC_BEGIN_FIRST(name, first)` / `CTAMAP_ACC_END_FIRST(name, first)` | reuse one ordered timestamp for an ACC boundary and a distinct FIRST phase at exactly that point; still accumulate every pass |
 | `CTAMAP_ACC_BEGIN_IF(name, cond)` / `CTAMAP_ACC_END_IF(name, cond)` | ACC on sampled passes only (e.g. `(i & 3) == 0`); the count says how many were summed |
 | `CTAMAP_PHASE_AFTER(name, dep)` | a phase whose read cannot be hoisted above the computation of `dep` |
 | `CTAMAP_PHASE_AT(name0, i)` | phase `name0 + i` of consecutively declared names (`arrive0..arrive7`) for a runtime `i` |
 | `CTAMAP_END()` | the warp's end; writes the warp's record (every lane its own word, one 256-byte store) |
+| `CTAMAP_SENT()` / `CTAMAP_WAIT()` / `CTAMAP_RECEIVED()` | communication kernels, Level 1: this warp's data is out / it starts polling (optional) / everything it waits for has arrived; phases `sent`, `wait`, `received`; `_IF(cond)` forms; see [Communication kernels](#communication-kernels) |
 
 Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per CTA>` (warps beyond it record
 nothing; the host `Slot(warps=...)` must match), optionally:
 
 - `-DCTAMAP_LEVEL=1|2|3`: compile out the marks above that level.
+- `-DCTAMAP_CTA_ACC=1` (CUDA C++, Level 3): use a private shared byte per thread for ACC, including
+  fused FIRST marks. Only for CTA-local loops. Never use at grid or peer synchronization boundaries;
+  a shared load cannot order global communication. Costs 1 KiB static per CTA. Check occupancy, spills
+  and timing against the default on your kernel. The strict checker still flags shared memory changes.
 - `-DCTAMAP_EARLY=0`: compute the record address at `CTAMAP_END()` instead of `CTAMAP_START()`. The default (1) keeps
   the warp's end short, which is what counts when the end is on the critical path (PDL consumers, reductions:
   `reduce_kernel` +0.06 µs vs +0.29 µs with 0); 0 starts the kernel's own work sooner and suits short kernels launched
@@ -126,9 +134,51 @@ list, so the host `Slot` of each kernel gives the whole list, in the same order.
   lane store its own word, so a lane that skips it loses that word (lane 0's word identifies the record).
 - **Phases are coarse.** 3-5 per kernel, at the boundaries you would draw on a whiteboard: pipeline fill, main loop,
   epilogue, a handshake. Not one per inner-loop iteration; inside a loop state the loop mode (LAST, FIRST, ACC).
-- **Cross-GPU kernels**: stamp `sent` right before the push and `arrive<src>` when the data from GPU `src` is seen, but
-  only if the warp had to wait (the first poll failed): a receive stamped after the data was already there measures
-  when the receiver came to look, not when the data arrived, and biases the clock fit.
+- **Cross-GPU kernels**: the three communication marks below, never a mark inside a spin / poll loop.
+
+## Communication kernels
+
+A kernel that sends to other GPUs and waits for their data (all-reduce, all-gather, send / receive, a fused kernel
+that polls a peer buffer) marks three points of each warp that moves data, all **outside** its poll loop:
+
+| Mark | Where | Phase |
+|---|---|---|
+| `CTAMAP_SENT()` | right after the warp's last store to its peers (data and flags issued); in a chunk loop the last pass is kept | `sent` |
+| `CTAMAP_WAIT()` | optional: right before its first poll, when that is not right after `sent` (first pass kept) | `wait` |
+| `CTAMAP_RECEIVED()` | right after the poll loop has exited for every peer (in a chunk loop: after each gather, last kept) | `received` |
+
+Declare them in `CTAMAP_PHASES(sent, received, ...)` (`wait` when used). Use the `_IF(cond)` forms with a warp-uniform
+condition when some warps move no data (a warp without a chunk must not record: its "receive" would not wait). They
+are Level 1 marks (kept with `-DCTAMAP_LEVEL=1`): the cross-GPU clocks and the wait split need them.
+
+**Why outside the loop.** Marks per poll pass, per peer, turn a parallel poll into a serial one: the stamped kernel
+waits longer than the unstamped one, and the stamps describe the slower kernel (an 8-GPU all-reduce whose per-peer
+arrival stamps inflated its wait made a map report transit + poll as rank skew). `ctamap check-kernel` reports a mark
+inside a loop that polls memory as E011.
+
+**What the map gets from them.**
+
+- **Clocks of all GPUs on one axis** (`comm.fit_last_sender`): a receiver completes when the *last* other GPU's data
+  has landed, so on the common axis `received_b = max over a != b of sent_a + L` (L: one-way transit plus the poll pass
+  that sees it). One L and one offset per GPU are fitted over every (launch, CTA, warp) event, choosing the last
+  sender with the current offsets and iterating to a fixed point. Receivers that started waiting after the data could
+  have landed are left out (they measure their own poll). The map's `clock` reports L (`latency_ns`), the median
+  |residual| and the share of events where the GPU with the smallest `received - wait` on its own clock is the last
+  sender on the aligned axis (`last_rank_agree`, a clock-free check). If one GPU is the last sender of every launch,
+  its offset and L are not separable: pass `latency_prior_ns` (a measured floor) or stamp more launches.
+- **Each wait split** (`comm.split_path`, on every GPU's path): the launch's work becomes `work` (release -> sent),
+  `skew` (waiting while the last peer had not sent: real lateness of that GPU, `producer_rank` names it), `handoff`
+  with `transit: true` (after the last peer sent: transit + poll) and `work` (received -> end).
+- **Facts per launch** (`m["skew"]`): how late each GPU sent versus the median GPU, this GPU's median skew and
+  transit, the floors (`transit_poll_us` = L; `clockfree_min_wait_us` = the smallest `received - wait` over GPUs on
+  their own clocks, a lower bound of L). `ctamap comm MAP` lists them.
+
+**Matching.** Warp (cta, w) of a launch on GPU b must wait for the data that warp (cta, w) of the same launch sends on
+every other GPU (striped one-shot all-reduce, all-gather). For another pattern pass explicit pairs
+(`build_maps(pairs=...)`, the older per-peer model).
+
+**Older instrumentation.** Per-peer `arrive<src>` marks (a phase per peer when its data was seen) are still read
+(`clocks.pairs_from_phases`), but they sit inside or between poll passes; prefer the three marks.
 
 ## Templates
 
@@ -172,34 +222,49 @@ docstring for the `if STAMP:` pattern. Triton has no warp-level control, so Leve
 
 ## Overhead model
 
-How the stamped build is kept cheap (CUDA C++):
+Each warp's record stays in one 64-bit register per lane until `CTAMAP_END()` writes its 32 words in one coalesced
+store. The address and identity can be prepared at `CTAMAP_START()` (`CTAMAP_EARLY`). No new CTA barrier is added.
 
-1. **Registers, not memory, while the kernel runs.** Each recorded warp keeps its whole 32-word record in one 64-bit
-   register per thread: lane L holds word L. A mark reads `%clock64` in every lane and keeps it in the one lane that
-   owns the slot (a compare and one PTX `selp`, which the compiler cannot turn into a branch). No store, fence or
-   atomic on the hot path. ACC needs no extra register: begin subtracts the clock from the lane's word, end adds it
-   back plus one count.
-2. **One coalesced store per warp at the end, nothing else.** `CTAMAP_END()` reads two clocks, selects them into the
-   record and stores it: every lane its own word, one 256-byte store, no shuffle, no lane-dependent branch, no CTA
-   header (the host takes the CTA's start / released / end / SM from its warps; lane 0's word carries a magic, the CTA
-   id mod 2^16 and `%smid`). The address and that identity word are computed at `CTAMAP_START()` (`CTAMAP_EARLY`).
-   No `__syncthreads()`: warps that exit early just call `CTAMAP_END()` first. In v0.1 the end of each warp also
-   gathered a CTA header with a shuffle and a lane-divergent chain and stored it: that was most of Level 1's cost.
-3. **`%globaltimer` only where it is needed** (start, waited, end of each warp): it is the only clock comparable across
-   SMs and GPUs. Everything else is `%clock64`, placed on the timer axis through the warp's own start.
-4. **Loop modes instead of per-iteration stores.** LAST / FIRST / ACC keep the information of a mark inside a loop in
-   the register. What remains is the marks' effect on how the compiler schedules the loop (measured: it does not go
-   away when the guarded forms `CTAMAP_PHASE_IF` / `CTAMAP_ACC_*_IF` run them on fewer passes), so place loop marks
-   at pipeline-stage granularity, not in the innermost loop.
-5. **Selective stamping.** Only the kernels under study run their stamped build; the rest run their normal build and
-   appear from CUPTI (Level 0), so the rest of the step is not perturbed.
-6. **Level gating.** `-DCTAMAP_LEVEL=1` builds the same source with only the Level 1 marks.
+Phase times and accumulated intervals use globaltimer nanoseconds. Every timer depends on a volatile read of the
+reserved zero header word (`Session.zero()` keeps it zero). This prevents a timer from running ahead of a deferred
+CTA barrier; a compiler memory clobber alone did not suffice on H100. `PHASE_AFTER` also depends on its arithmetic
+result. Cycle anchors are retained for diagnostics and legacy parsing, not for converting current phase times.
+Across GPUs, use measured clock offsets rather than raw timer subtraction.
+
+The ordered read has a cost and can change scheduling. Start with a few coarse marks on the kernel under study;
+keep other kernels at Level 0. For loops, use explicit first/last-pass guards when possible, and sample ACC only
+when iteration timing is needed. In register mode, FIRST reads the ordered timer only in its owning lane and only
+while that lane has no timestamp; subsequent calls skip the read.
+LAST still reads at each call, so use an explicit last-pass guard when the final iteration is known.
+Compare the instrumented build with the unstamped build; the old register-only timer costs do not apply.
 
 `ctamap check-kernel --build` compiles both builds and reports registers, spills (stack), shared memory and CTAs per
 SM; a change of occupancy or of shared memory is an error. Every map's `perturbation` block holds, per stamped
 kernel, the CUPTI duration with and without stamps (and the time after its producer finished, for PDL consumers), the
 whole-step delta, and the code-generation delta; kernels moved by more than 5 % are flagged in `summary` and outlined
 in the viewer.
+
+### Installed-package check (H100, CUPTI 13, 2026-12-22)
+
+Pinned package `374c457`, job `j-fdf3c9ddc1f3`: native CUDA and multi-process Python injection passed,
+as did one process on each of eight GPUs (eight maps and eight collector receipts). The capture viewer was
+checked with those eight GPU lanes, kernel interval inspection and switching the selected GPU map.
+
+`tests/gpu/overhead.py` interleaves variants over 200 samples each. These are **synthetic producer-consumer**
+results, not DSV measurements; `scale_kernel` stays at Level 0 even in the paired variants.
+[Raw measurements and code-generation deltas](measurements/h100-20261222.json):
+
+| Instrumentation | Step delta, 200 loop iterations | Step delta, 20 loop iterations |
+| --- | ---: | ---: |
+| Target only, Level 1 | +1.12% | +1.06% |
+| Target only, Level 3 | +3.20% | +5.92% |
+| Target and reduce, Level 1 | +1.63% | +1.47% |
+| Target and reduce, Level 3 | +3.43% | +6.66% |
+
+CUPTI-only CUDA-event time rose 0.24% in each case. The target kernel's own Level 3 time rose 5.00% and
+13.40%, respectively: a small whole-step change does not prove its internal timing is unperturbed.
+These results support measuring the selected target against its unstamped build. They do not establish that
+a whole-step CTA map is necessary, nor replace the full-engine decision/overhead acceptance.
 
 ### Measured (H100 SXM, CUDA 12.8, `tests/gpu/overhead_before_after.py`)
 

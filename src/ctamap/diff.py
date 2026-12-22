@@ -31,6 +31,8 @@ def segments(m: Mapping) -> dict[str, float]:
         node = s["node"]
         if s["kind"] == "work":
             add(f"work {node}", d)
+        elif s["kind"] == "handoff" and s.get("transit"):  # comm: transit + poll after the last peer sent
+            add(f"handoff {node}@peers -> {node}", d)
         elif s["kind"] == "handoff":
             prod = s.get("producer", ["?"])[0]
             add(f"handoff {prod} -> {node}", d)

@@ -12,22 +12,24 @@ only added within a major version, never renamed or removed. Times are µs unles
 | `meta` | object | free-form: `key` (step shape), `rank`, `version`, model, GPU... |
 | `span_us` | number | the walked path: first CTA start to last CTA end of the step on this GPU |
 | `timer_resolution_ns` | int | smallest step between distinct `%globaltimer` values seen (32 ns on H100) |
-| `clock_ghz` | number | SM clock fitted from the records (`%clock64` -> ns) |
+| `clock_ghz` | number | SM clock fitted from anchors; used only for legacy `%clock64` phase conversion |
 | `missing_records` | int | CTAs that wrote no record (a sign of a missing `CTAMAP_END`) |
 | `columns` | list | `["cta", "sm", "start", "waited", "main", "end"]` |
 | `nodes` | list | one per launch, issue order (below) |
 | `edges` | list | `[src, dst, "completion" | "programmatic"]` the walk used |
 | `path` | list | the critical path, time order (below) |
-| `totals_us` | object | µs per segment kind on the path: `work`, `handoff`, `slot`, `launch`; `wait_producer` is overlapped (not part of the span) |
+| `totals_us` | object | µs per segment kind on the path: `work`, `handoff`, `slot`, `launch`, `skew` (comm waits for a late GPU); `wait_producer` is overlapped (not part of the span) |
 | `by_kind_us` | object | kernel kind -> the same split |
 | `note` | str | the perturbation rule |
 | `perturbation` | object | optional, below |
-| `counters` | object | optional: `labels`, `metrics`, `interval_ns`, `offset_ns`, `samples: [[t0, t1, v...], ...]` (% of peak); from `align.strips_on_map` also `pass: "separate"`; the caller may add `alignment` (example 1 stores the two alignment errors there) |
+| `counters` | object | optional: `labels`, `metrics`, `interval_ns`, `offset_ns`, `samples: [[t0, t1, v...], ...]` (% of peak), `overflow`, `meta`. Metadata preserves device-wide scope, same/separate execution provenance, unavailable metric reasons and alignment uncertainty. Missing provenance is unknown, never assumed simultaneous. |
+| `capture_axis` | object | optional: integer `origin_ns` on the capture CUPTI axis, `device`, `pid`, and verified matching `correlations` when known. Stamped maps include `stamp_clock` offset bounds; these exclude CUPTI systematic error and PM latency. Relative map µs are added to this origin. |
 | `clock` | object | multi-GPU: `latency_ns`, `offset_ns: {rank: ns added to that rank's raw times}`, `residual_mad_ns`, `pairs`, `directed`, `recv_before_send`, `pairwise` (check), `max_diff_vs_pairwise_ns` |
 | `axis` | object | multi-GPU: `ref`, `shift_us` (add to this map's times to get the shared axis) |
 | `ranks` | object | multi-GPU: rank -> `span_us`, `no_compute_us`, `no_compute_pct`, `opaque_hints`, `counters`, `unstamped` |
 | `rank_counters` | object | rank -> counter strips already on this map's axis |
-| `skew` | list | per communication launch: `last_rank`, `first_rank`, `spread_us`, `arrive_us` |
+| `skew` | list | per communication launch. Maps from comm marks (`sent` / `received`): `late_rank` (= `last_rank`), `late_us` (how much later than the median GPU it sent), `spread_us` (last - first send), this GPU's median `skew_us` / `handoff_us` / `wait_us` / `lateness_us`, `floor` (`transit_poll_us`, `clockfree_min_wait_us`), `last_sender_counts`. Older maps (per-peer pairs): `last_rank`, `first_rank`, `spread_us`, `arrive_us` |
+| `comm` | object | maps from comm marks: `model`, `clock` (fit: `latency_ns`, `residual_mad_ns`, `pairs`, `last_rank_agree`, `clockfree_min_wait_ns`), `split_segments` |
 | `cupti` | object | CUPTI placement of unstamped launches: `offset_ns`, `mad_ns`, `matched`, `filled`, `rebased_ns` |
 
 Node:
@@ -44,7 +46,9 @@ Node:
 | `acc` | `{cta: [[warp, phase, total_us, count], ...]}`: accumulated phases (loop mode ACC) |
 | `warp_summary` | role -> `warps` and the median µs after the warp's start of each phase (`<phase>.acc_us`, `<phase>.count`) |
 
-Path segment: `kind` (`work`, `handoff`, `slot`, `launch`), `node`, `cta`, `start`, `end`, optional `producer`
+Path segment: `kind` (`work`, `handoff`, `slot`, `launch`, `skew`), `node`, `cta`, `start`, `end`, optional `producer`
+(a comm launch's `skew` / transit `handoff` also `producer_rank`, the late GPU; the transit handoff `transit: true`; its
+two work parts `part`: `send` / `after_receive`)
 `[node, cta]`, optional `wait_producer` (µs the CTA was resident while its producer still worked). A `work` segment can
 end before it starts when a CTA ended before its binding producer's last CTA (the edge is not a full dependency there);
 `summary` counts them (`inverted_segments`).
@@ -136,6 +140,15 @@ with `--by` (`kind`, `op`, `node`, `layer`, `pair` = `"<segment kind> <producer 
 `segment`): `n_groups`, `groups` (`key`, `segments`, `launches`, `work`, `handoff`, `slot`, `launch`,
 `producer_working`, `on_span_us`, `pct_of_span`, `per_launch_us`).
 
+`ctamap.comm/1` (`ctamap comm`): `model`, `clock` (`latency_ns` = the transit + poll floor, `residual_mad_ns`, `pairs`,
+`last_rank_agree`, `clockfree_min_wait_ns`), `has_comm_marks`, `totals` (`send`, `skew`, `transit`, `after`,
+`handoff_in`, `prodw`, `launches_on_path`, `pct_of_span`, `late_rank_counts_on_path`), `medians_us`, `rows` (per comm
+launch on the path: `name`, `kind`, `op`, `layer`, `send`, `skew`, `late`, `transit`, `after`, `handoff_in`, `prodw`,
+`producer`, and over all its events `late_rank`, `late_us`, `skew_med_us`, `transit_med_us`, `wait_med_us`,
+`spread_us`, `floor_transit_poll_us`, `floor_clockfree_us`), `n_rows`; with `--by` (`op`, `kind`, `layer`, `late`):
+`groups` (`key`, `n`, `send`, `skew`, `transit`, `after`, `handoff_in`, `prodw`, `late_rank_counts`,
+`per_launch_us`).
+
 `ctamap.ctas/1`: `launch`, `launches` (names, first 50), `n_launches`, `cupti_only`, `ctas`, `group_by`, `n_groups`,
 `ctas_per_sm` (CTAs of one launch on one SM -> number of (launch, SM) pairs), `median` (`start`, `wait`, `work`,
 `end`), `groups` (`group`, `ctas`, `sms`, and `start`, `wait`, `work`, `end` each `p10`, `p50`, `p90`, `max`), `late_by`,
@@ -180,8 +193,29 @@ CTA's times and SM from its warps. Records with the v0.1 header are still read.
 | Words | Content |
 |---|---|
 | 0..15 | v0.2: not written. v0.1: `%globaltimer` at start / waited / main (0) / end of the header warp (0..3), `%clock64` at the same points (4..7), `%smid`, cta id (8, 9), WARPS, 32, magic `0x43544D4150310000` (10..12) |
-| 16 + 32 w + 0 | bits 0..15: warp w's role + 1 (0: none); v0.2 also bits 16..31 `%smid`, 32..47 cta id mod 2^16, 48..63 magic `0xC7A2` (a warp whose magic or cta id does not match is skipped) |
-| 16 + 32 w + 1 + k | `%clock64` when warp w passed phase k (0 start, 1 waited, 2 main, 3 end, 4.. named); bit 63 set: accumulated, bits 0..47 cycles, 48..62 count |
+| 16 + 32 w + 0 | bits 0..15: warp w's role + 1 (0: none); v0.2 also bits 16..31 `%smid`, 32..47 cta id mod 2^16, 48..63 magic `0xC7A4` (legacy direct globaltimer: `0xC7A3`; cycles: `0xC7A2`) (a warp whose magic or cta id does not match is skipped) |
+| 16 + 32 w + 1 + k | Start/waited/end (k=0,1,3): `%clock64` frequency anchors; main/named (k=2,4..): `%globaltimer` ns. Bit 63 set: accumulated, bits 0..47 summed ns, 48..62 count. Legacy `0xC7A2` stores cycles for all these fields. |
 | 16 + 32 w + 29, 30, 31 | `%globaltimer` at warp w's start / waited / end |
 
 Also read: `cta1` (the 16-word header only; Triton) and `stamp2` (the legacy per-warp layout).
+
+### Communication evidence in summaries
+
+`ctamap.summary/1.communication` is an additive block. With sent/received marks it contains `path_us`,
+`handoff_out_us`, and `boundary_cost_us` (send + after + handoff_in + handoff_out). This is the observed stamped
+boundary cost to investigate, not a removable-time promise. Skew and transit remain separate. Without marks the
+block states that the split is unknown. `aggregation` distinguishes the selected critical CTA/warp population
+from all-event medians, and identifies rank lateness and latency as inferences from the stamped run.
+`ctamap.comm/1.aggregation` exposes those same qualifications. Existing `floor_*` numeric keys are retained for
+readers, but their meaning is an estimate or observed minimum, not a proven physical floor.
+
+## Command capture output
+
+`profile.json` reports command/collector status and errors. `capture.json` (`ctamap.capture/1`) is the
+shared overview data used by `index.html`: integer `origin_ns`, GPU/process/stream `lanes`, `symbols`,
+relative microsecond `span`, per-device `counters`, and evidence warnings. `counters-device-N.json`
+retains original integer-nanosecond samples, acquisition bounds and excluded samples with reasons.
+Selected step maps retain their own origin; a viewer must not link a different replay as the selected
+invocation's phase detail. `ctamap.comm` uses null phase totals when sent/received marks are absent.
+
+Warp-bearing nodes include `phase_clock`: `globaltimer_ordered`, `globaltimer`, `clock64_average_frequency`, `mixed`, or `unknown`. Human and machine summaries expose the same `warp_clock` evidence and warnings: legacy cycle conversion assumes constant SM frequency; direct globaltimer reads may precede deferred-barrier completion; unknown provenance does not certify sub-kernel alignment.

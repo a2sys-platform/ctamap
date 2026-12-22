@@ -1,14 +1,18 @@
 // Template: one-shot all-reduce over NRANKS GPUs (peer-mapped buffers): every warp pushes its chunk into every peer's
-// receive buffer with a flag, then waits for every peer's chunk and sums. The stamps give the cross-GPU pairs that
-// align the clocks (ctamap.clocks.pairs_from_phases with send_phase="sent", recv_phase="arrive{src}"):
-//   sent        right before this warp pushes (on the sender)
-//   arrive<p>   when peer p's chunk was seen (on the receiver), via CTAMAP_PHASE_AT(arrive0, p)
-//   summed      after the sum
-// Marks are warp-collective: the whole warp spins (lane 0 polls, the result is shuffled).
-// Host: Slot(..., phases=("sent", "arrive0", ..., "arrive7", "summed")), comm=["<this launch>"].
+// receive buffer with a flag, then waits for every peer's chunk and sums. Communication marks (docs/instrumenting-
+// kernels.md "Communication kernels"), never inside the poll loop:
+//   sent      after this warp's pushes and flags are issued (on the sender)
+//   received  after the poll loop exits: every peer's chunk has arrived (on the receiver)
+//   summed    after the sum
+// The map aligns the GPUs' clocks from these marks alone (ctamap.comm.fit_last_sender: a receiver completes when the
+// last peer's data lands) and splits each wait into skew (the last peer had not sent yet) and handoff (transit + poll).
+// Matching: warp (cta, w) on every GPU sends the chunk that warp (cta, w) on every other GPU waits for.
+// Marks are warp-collective: the whole warp polls (lane 0 loads every pending peer's flag in one pass, the result is
+// shuffled), so the marks run converged.
+// Host: Slot(..., phases=("sent", "received", "summed")), comm=["<this launch>"].
 #include <ctamap/ctamap.cuh>
 
-CTAMAP_PHASES(sent, arrive0, arrive1, arrive2, arrive3, arrive4, arrive5, arrive6, arrive7, summed);
+CTAMAP_PHASES(sent, received, summed);
 #define NRANKS 8
 
 struct Peers {
@@ -31,7 +35,6 @@ allreduce_oneshot(const float* __restrict__ x, float* __restrict__ out, Peers pe
   const int lane = threadIdx.x & 31;
   const int chunk = blockIdx.x * 4 + (threadIdx.x >> 5);
   const float v = x[chunk * 32 + lane];
-  CTAMAP_PHASE(sent);
   for (int p = 0; p < NRANKS; ++p) peers.data[p][(rank * chunks + chunk) * 32 + lane] = v;
   __syncwarp();
   if (lane == 0) {
@@ -40,16 +43,18 @@ allreduce_oneshot(const float* __restrict__ x, float* __restrict__ out, Peers pe
       asm volatile("st.release.sys.global.u32 [%0], %1;" ::"l"(peers.flag[p] + rank * chunks + chunk), "r"(epoch)
                    : "memory");
   }
-  float s = 0.f;
-  for (int p = 0; p < NRANKS; ++p) {
-    unsigned f;
-    do {
-      f = lane == 0 ? ld_acquire(my_flag + p * chunks + chunk) : 0u;
-      f = __shfl_sync(0xffffffffu, f, 0);
-    } while (f < epoch);
-    CTAMAP_PHASE_AT(arrive0, p);
-    s += my_data[(p * chunks + chunk) * 32 + lane];
+  CTAMAP_SENT();
+  unsigned pending = (1u << NRANKS) - 1u;
+  while (pending) {  // one pass loads every pending peer's flag (no mark in here)
+    unsigned got = 0;
+    if (lane == 0)
+      for (int p = 0; p < NRANKS; ++p)
+        if ((pending >> p & 1u) && ld_acquire(my_flag + p * chunks + chunk) >= epoch) got |= 1u << p;
+    pending &= ~__shfl_sync(0xffffffffu, got, 0);
   }
+  CTAMAP_RECEIVED();
+  float s = 0.f;
+  for (int p = 0; p < NRANKS; ++p) s += my_data[(p * chunks + chunk) * 32 + lane];
   out[chunk * 32 + lane] = s;
   CTAMAP_PHASE(summed);
   CTAMAP_END();

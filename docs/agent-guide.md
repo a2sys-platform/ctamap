@@ -53,8 +53,8 @@ layer index replaced by `*` (`l*.wo_a`, `layers.*.ffn.moe.w13`, `mtp*.wo_a`), to
 |---|---|
 | Where does the step's time go, what kind of fix does each piece need | `summary MAP` |
 | Path time / top segments / counters of kernel X only | `summary MAP --kernel RE` |
-| How much of the step is HBM nearly idle (per segment / kind too) | `summary MAP`: `dram_low`, column `rd<10%` |
-| HBM idle while nothing computes or the path waits (room to prefetch) | `summary MAP`: `hbm_idle_on_waits` |
+| How often are DRAM reads low (per segment / kind too) | `summary MAP`: `dram_low`, column `rd<10%` |
+| Low DRAM activity during compute gaps or path waits | `summary MAP`: `hbm_idle_on_waits` |
 | Which kernels on the path the map cannot see inside | `summary MAP`: `opaque`, `(opaque, CUPTI only)` on top segments |
 | One launch in detail (row groups, phases per lane, counters) | `summary MAP --launch KERNEL[:N]` |
 | Per-launch (per-layer) times of X: start, release, end, duration, CTAs, grid, on the path? | `launches MAP --kernel RE` (or `--name`, `--layer`) |
@@ -62,6 +62,11 @@ layer index replaced by `*` (`l*.wo_a`, `layers.*.ffn.moe.w13`, `mtp*.wo_a`), to
 | Gap between the end of A and the release of the next launch | `launches MAP --name 'attn_ar\|mhc'` (column `aft_prev`) |
 | Counters (DRAM / SM / tensor %) during the launches of X | `launches MAP --kernel RE --counters [--by op]` |
 | Per-rank skew at the collectives: spread, which rank arrived last | `launches MAP --kernel ar --by op` (or rows: `spread`, `last`) |
+| Which share of this all-reduce is a late producer on this GPU, transit + poll, or a late GPU? | `comm MAP --name NAME` (columns `prodw` / `handoff_in`, `transit`, `skew` + `late`) |
+| Is a collective's time mostly transit + poll or waiting for late GPUs, over all launches / per op? | `comm MAP [--by op]` (totals: `skew` vs `transit`) |
+| Which GPU was late, how often, by how much | `comm MAP --by late` (`late_rank_counts`), rows: `late`, `late_us` |
+| What is the transit floor (one-way transit + poll) of the comm kernels? | `comm MAP` (header: `transit+poll floor`, `clock-free floor`) |
+| Why was the late GPU late (its producer or its own push)? | that GPU's map: `launches MAP_r --name NAME` (release vs the other GPUs' on the shared axis) |
 | What else ran while X ran; which launches shared its SMs | `launches MAP --during NAME` |
 | Path time per kernel kind x segment kind (work / handoff / slot / producer-working) | `path MAP --by kind [--kernel RE]` |
 | Path time of one op over all layers; per layer; per node | `path MAP --by op\|layer\|node` |
@@ -126,28 +131,35 @@ overlay_top_segments:
 overlay_phases (CTAs on the path; a phase runs from the previous mark to its own; ...):
   gemv_ws: 1 launches, 1 CTAs on the path; compute 4 warps (consumer), loader 1 warps (loader)
     compute mainloop        29.75   5/0     6/0    98/79    0/0    26/13    0/0     0/0
-hbm_idle_on_waits: 1.1 µs (1.6% of path) with DRAM read < 10% while no compute CTA works or the path waits, ...
+hbm_idle_on_waits: 1.1 µs (1.6% of path) with DRAM read < 10% (writes unknown) while no compute CTA works or the path waits, ...
 ```
 
 Two DRAM-idle figures answer two different questions; pick the one that matches yours:
 
 | Question | Read | Example 1 |
 |---|---|---|
-| How much of the step does HBM sit nearly idle, whatever runs? (is the step bandwidth-bound at all?) | `dram_low` (whole step), `rd<10%` column per segment / kind | 61.0 µs = 91 % of the step: HBM is not what bounds this step |
-| How much HBM time is wasted while nothing computes or the path waits? (prefetch / overlap the next weights) | `hbm_idle_on_waits` (JSON key `hbm_idle`, `scope` says so) and its largest intervals | 1.1 µs: there is almost no such gap to fill |
+| How often is DRAM read traffic low? | `dram_low` (whole step), `rd<10%` column per segment / kind | 61.0 µs = 91 % of the step has low read bandwidth; check writes and individual phases before inferring a bottleneck |
+| Which waits have low DRAM traffic? | `hbm_idle_on_waits` (JSON key `hbm_idle`, `scope` says so) and its largest intervals | 1.1 µs: check coverage and writes before proposing prefetch |
 
 A small `hbm_idle_on_waits` does not mean HBM is busy: in example 1 it is 1.1 µs while DRAM read stays below 10 % for
 91 % of the step.
 
-- A kernel on the path with low `dram_rd` and low `tensor` in its main phase is bound by neither HBM nor tensor pipes:
-  latency, synchronization or too little parallelism (check `warps`).
-- `dram_rd` near the HBM roofline (~80-90 % on H100) in a phase: that phase is bandwidth-bound; fewer bytes win.
+- Check counter provenance, alignment error, overflow and missing metrics before using an overlay. Separate-run
+  counters cannot prove that a sampled resource was busy during a particular warp phase in this execution.
+- Low Tensor activity does not mean low compute utilization: an FMA/ALU kernel may not use Tensor cores at all.
+  Select `profile --counter-focus fma` for full FMA activity or `--counter-focus tensor` for Tensor activity.
+  H100 cannot sample both together in the tested configuration. `fmalite_pct` measures only FMA-lite, not all FMA
+  pipes; `sm_active_pct` counts active SM cycles, not useful arithmetic throughput. Missing counters are unknown.
+- Consider both DRAM reads and writes. Low reads alone do not mean idle HBM. High measured bandwidth supports a
+  bandwidth-limit hypothesis; compare against an appropriate measured roofline and verify with an unstamped A/B.
+  Low activity in the relevant compute pipes and HBM suggests checking dependency waits, instruction latency and
+  parallelism, but cannot establish the cause without phase and dependency evidence.
 - `dram_low` and the `rd<10%` column: the share of the step (or of one segment / kind) with DRAM read below the
-  threshold, whatever ran. `hbm_idle_on_waits`: only the no-compute and path-wait times with DRAM read low, the time
-  the HBM could be streaming the next weights; its largest intervals name the path work around them (prefetch /
-  overlap candidates). `--hbm-low PCT` changes the threshold of both (default 10 %).
-- A wide `GPUs` range on one item: the GPUs do not do the same thing then (skew; compare `rank_counters` in the viewer).
-- Phases shorter than one sample (2 µs) read their neighbours too; trust phases of several samples.
+  threshold, whatever ran. `hbm_idle_on_waits`: only compute gaps and path waits with both reads and writes low.
+  Check `covered_us` against `eligible_us`. With no write strip, `basis: read_only_proxy` cannot establish idle HBM.
+  `--hbm-low PCT` changes the threshold of both (default 10 %).
+- A wide `GPUs` range shows different measured activity. Check clock alignment, workload differences and phase marks before calling it rank skew; compare `rank_counters` in the viewer.
+- Phases shorter than one sample (see `interval_ns`) read their neighbours too; trust phases of several samples.
 
 ## Proposing
 
@@ -166,7 +178,11 @@ After the change: measure the unstamped step (decides), map the new version, `ct
 The default build compiles every mark to nothing (verified by `ctamap check-kernel --sass`), so add marks once and
 never remove them.
 
-1. **Level 1** (every kernel you own): `#include <ctamap/ctamap.cuh>`; `CTAMAP_PARAM` as the last parameter;
+Begin with Level 0 and captured graph edges. Use a whole-step CTA map only if a measured comparison shows it
+changes the optimization decision enough to justify its overhead. Select Level 3 for the kernel under study;
+instrument its neighbours only when their waits or handoffs remain ambiguous.
+
+1. **Level 1** (selected kernels whose internal waits need explanation): `#include <ctamap/ctamap.cuh>`; `CTAMAP_PARAM` as the last parameter;
    `CTAMAP_START();` first; `CTAMAP_WAITED();` right after `griddepcontrol.wait` (or the dependency spin);
    `CTAMAP_END();` last and before every `return`.
 2. **Level 2** (warp-specialized kernels): `CTAMAP_ROLES(loader, mma);` at file scope, `CTAMAP_ROLE(loader);` at the

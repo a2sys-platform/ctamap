@@ -53,16 +53,65 @@ def _window(m, launch, window, pad=5.0):
     return None
 
 
+def build_engine_dump(directory: str, key: str, out: str, tag: str = "s") -> dict:
+    """All ranks of one key of an engine stamp dump -> one map per rank (``<out>/<key>_rank<r>.map.json.gz``), clocks
+    aligned and comm waits split when the comm launches stamp sent / received. Beside the dump: ``<key>.graph.json``
+    ({nodes, kernels, edges: [[src, dst(, type)]]}, names or indices), ``<key>.cupti_rank<r>.json`` ({node: [start,
+    end]} ns of the same replay, CUPTI clock) for the launches without records."""
+    import os
+
+    from .adapters.legacy import load_engine_dump
+    from .build import build_maps, strip_private
+    from .graph import Graph, infer
+
+    gp = os.path.join(directory, f"{key}.graph.json")
+    g, kinds = None, None
+    if os.path.exists(gp):
+        d = _load_json(gp)
+        names, kn = d["nodes"], d.get("kernels") or d["nodes"]
+        kinds = {n: str(k).split("__", 1)[0] for n, k in zip(names, kn)}
+        edges = [[names[e[0]], names[e[1]], *e[2:]] if isinstance(e[0], int) else e for e in d.get("edges", [])]
+        g = Graph.from_json(names, edges)
+    per = load_engine_dump(directory, key, tag, kinds)
+    if not per:
+        raise SystemExit(f"build: no {tag}_rank*_{key}.layout.json in {directory}")
+    cupti = {}
+    for r in per:
+        cp = os.path.join(directory, f"{key}.cupti_rank{r}.json")
+        if os.path.exists(cp):
+            cupti[r] = {k: tuple(v) for k, v in _load_json(cp).items()}
+    lay0 = per[min(per)][0]
+    maps = build_maps({r: (lay, w) for r, (lay, w) in per.items()}, g if g is not None else infer(lay0.names),
+                      meta={"key": key, "source": "engine stamp dump"}, cupti=cupti)
+    os.makedirs(out, exist_ok=True)
+    res = {}
+    for r, m in maps.items():
+        m = strip_private(m)
+        p = os.path.join(out, f"{key}_rank{r}.map.json.gz")
+        mapjson.save(m, p)
+        res[r] = {"map": p, "span_us": m["span_us"], "missing": m["missing_records"],
+                  "totals_us": m["totals_us"]}
+    return {"key": key, "clock": maps[min(maps)].get("clock"), "ranks": res}
+
+
 def cmd_build(a) -> int:
     from .graph import Graph, infer
     from .record import Layout
 
+    if a.engine_dump:
+        res = build_engine_dump(a.engine_dump, a.key, a.out, a.tag)
+        c = res["clock"] or {}
+        print(json.dumps({"key": res["key"], "clock": {k: c.get(k) for k in ("model", "latency_ns",
+                                                                             "residual_mad_ns", "pairs")},
+                          "ranks": {r: {k: v for k, v in x.items() if k != "totals_us"} for r, x in
+                                    res["ranks"].items()}}, default=str))
+        return 0
     if a.rewalk:
         from .walk import ctas_from_map, walk
 
         m = mapjson.load(a.rewalk)
         names = [n["name"] for n in m["nodes"]]
-        edges = _load_json(a.edges) if a.edges else m.get("edges") or None
+        edges = _load_json(a.edges) if a.edges else m.get("edges")
         if isinstance(edges, dict):
             edges = edges.get("edges")
         g = infer(names, edges)
@@ -71,7 +120,7 @@ def cmd_build(a) -> int:
         out["edges"] = g.to_json()
         mapjson.save(out, a.out)
         print(f"{a.out}: path {out['span_us']} µs, totals {out['totals_us']} (edges: "
-              f"{'given' if edges else 'chain in issue order'})")
+              f"{'given' if edges is not None else 'single launch'})")
         return 0
     from .build import build_map, strip_private
 
@@ -149,6 +198,14 @@ def cmd_launches(a) -> int:
     return _emit(a, d, Q.render_launches)
 
 
+def cmd_comm(a) -> int:
+    from . import commq
+
+    m = mapjson.load(a.map)
+    d = _query(a, lambda: commq.comm_query(m, _flt(a), by=a.by, top=a.top))
+    return _emit(a, d, commq.render)
+
+
 def cmd_path(a) -> int:
     from . import query as Q
 
@@ -186,6 +243,15 @@ def cmd_phases(a) -> int:
 def cmd_view(a) -> int:
     from .view import render_html
 
+    if os.path.isdir(a.map):
+        from .capture_view import render_capture
+        if a.launch or a.window:
+            raise ValueError("--launch and --window select a step map, not a capture directory")
+        out = a.out or os.path.join(a.map, "index.html")
+        with open(out, "w") as f:
+            f.write(render_capture(a.map, title=a.title or "ctamap capture"))
+        print(out)
+        return 0
     m = mapjson.load(a.map)
     out = a.out or (a.map.split(".json")[0] + ".html")
     with open(out, "w") as f:
@@ -310,6 +376,10 @@ def main(argv=None) -> int:
     p.add_argument("--perturbation")
     p.add_argument("--meta", nargs="*")
     p.add_argument("--slot-gap-ns", type=float, default=2000.0)
+    p.add_argument("--engine-dump", help="DIR: an engine's stamp dump (<tag>_rank<r>_<key>.layout.json + .npy/.npz); "
+                                         "all ranks of --key, -o is then a directory")
+    p.add_argument("--key")
+    p.add_argument("--tag", default="s")
     p.add_argument("-o", "--out", required=True)
     p.set_defaults(fn=cmd_build)
     p = sub.add_parser("summary", help="compact text / JSON report of a map")
@@ -359,11 +429,16 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_launches)
     p = sub.add_parser("path", help="critical-path segments: filtered list, around a node, or aggregated")
     filters(p)
-    p.add_argument("--seg", help="segment kinds to keep: work,handoff,slot,launch")
+    p.add_argument("--seg", help="segment kinds to keep: work,handoff,skew,slot,launch")
     p.add_argument("--around", help="NAME[:K]: K segments (default 4) before and after the node's segments")
     p.add_argument("--by", choices=("kind", "op", "node", "layer", "pair", "segment"))
     p.add_argument("--sort", choices=("i", "us", "n", "name", "work", "handoff", "prodw"))
     p.set_defaults(fn=cmd_path)
+    p = sub.add_parser("comm", help="communication launches (sent / received marks): send / skew (late GPU) / "
+                                    "transit / after on the path, the late GPU, the floors")
+    filters(p)
+    p.add_argument("--by", choices=("op", "kind", "layer", "late"), help="aggregate (op = name with layer -> *)")
+    p.set_defaults(fn=cmd_comm)
     p = sub.add_parser("ctas", help="CTA distribution of a launch (or of all matching launches); the latest CTAs")
     filters(p, launch=True)
     p.add_argument("--group-by", default="job", help="job (default), sm, node, gx, gy, gz, mod:K, none")
@@ -418,7 +493,40 @@ def main(argv=None) -> int:
     p.add_argument("--edges")
     p.add_argument("-o", "--out", required=True)
     p.set_defaults(fn=cmd_import)
+    p = sub.add_parser("profile", help="run a command with ctamap attached (as nsys profile -- cmd): CUPTI kernel "
+                                       "records + CUDA graph edges of every process (Level 0), the program's own "
+                                       "stamp records (Levels 1-3), then the maps")
+    p.add_argument("-o", "--out", default="", help="run directory (default ctamap-runs/<time>-<pid>)")
+    p.add_argument("--delay-s", type=float, default=10.0, help="arm the window this long after the start")
+    p.add_argument("--window-ms", type=float, default=300.0)
+    p.add_argument("--arm-when", default="", help="FILE: arm when it appears (instead of --delay-s)")
+    p.add_argument("--manual", action="store_true", help="the program or the user writes <run>/arm and <run>/disarm")
+    p.add_argument("--wait", action="store_true", help="wait for the command to exit (default: stop it after the "
+                                                       "window was collected)")
+    p.add_argument("--collect-timeout-s", type=float, default=900.0, help="wait this long for every hooked process (and an engine's stamped steps: seen-/done-<id> files) after the window")
+    p.add_argument("--max-s", type=float, default=0.0, help="overall capture/command deadline in seconds, plus stop grace (0: none)")
+    p.add_argument("--key", default="step", help="map key of the Level 0 maps")
+    p.add_argument("--no-build", action="store_true")
+    p.add_argument("--counter-devices", type=int, nargs="+", default=[],
+                   help="CUDA device indices for simultaneous device-wide PM sampling")
+    p.add_argument("--counter-focus", choices=("tensor", "fma"), default="tensor",
+                   help="prioritize tensor or full FMA pipe counters alongside HBM in one execution")
+    p.add_argument("--counter-interval-ns", type=int, default=20000,
+                   help="PM sampling period in ns; raw clocks retained until alignment is verified")
+    p.add_argument("--collector", choices=("python", "native"), default="native",
+                   help="native CUDA injection (default; Linux, CUPTI 12.8/13.0), or explicit Python startup hook")
+    p.set_defaults(fn=None)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cmd = []
+    if argv[:1] == ["profile"] and "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
     a = ap.parse_args(argv)
+    if a.cmd == "profile":
+        from .profile import run_profile
+
+        return run_profile(cmd, a.out, a.delay_s, a.window_ms, a.arm_when, a.manual, a.wait, a.collect_timeout_s,
+                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns, a.counter_focus)
     return a.fn(a)
 
 

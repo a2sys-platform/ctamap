@@ -155,3 +155,16 @@ def test_real_slice_summary_and_launch(capsys):
     assert main(["summary", SLICE, "--hbm-low", "20"]) == 0 and "DRAM read < 20%" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         main(["summary", SLICE, "--launch", "no_such_kernel"])
+
+
+def test_write_busy_wait_and_subsample_phase():
+    m = synth()
+    assert summary.summarize(m)["overlay"]["hbm_idle"]["basis"] == "read_only_proxy"
+    m["counters"]["labels"].append("dram_write_pct")
+    for row in m["counters"]["samples"]:
+        row.append(92)
+    h = summary.summarize(m)["overlay"]["hbm_idle"]
+    assert h["basis"] == "read_and_write" and h["us"] == 0
+    row = overlay.Overlay(m).over([(0, 2), (1500, 1502)])
+    assert row["subsample_intervals"] == 2
+    assert row["counters"]["dram_write_pct"]["coverage_pct"] == 50

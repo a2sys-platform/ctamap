@@ -28,7 +28,7 @@ ctamap = "ctamap.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ctamap = ["include/ctamap/*.cuh", "native/*.cpp"]
+ctamap = ["include/ctamap/*.cuh", "native/*.cpp", "inject/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

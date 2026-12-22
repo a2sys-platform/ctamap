@@ -23,7 +23,9 @@ def test_build_summary_view_export(tmp_path, capsys):
     rp.write_text(json.dumps({"schema": "ctamap.raw/1", "layout": lay.to_json(), "words": raw,
                               "cupti": {"a": [10_000, 14_000], "u": [14_500, 16_000]}}))
     mp = str(tmp_path / "m.json.gz")
-    assert main(["build", "--raw", str(rp), "--meta", "key=t", "-o", mp]) == 0
+    ep = tmp_path / "edges.json"
+    ep.write_text(json.dumps([["a", "u"]]))
+    assert main(["build", "--raw", str(rp), "--edges", str(ep), "--meta", "key=t", "-o", mp]) == 0
     m = mapjson.load(mp)
     assert m["meta"]["key"] == "t" and m["nodes"][1]["source"] == "cupti" and m["span_us"] == 6.0
     assert main(["validate", mp]) == 0

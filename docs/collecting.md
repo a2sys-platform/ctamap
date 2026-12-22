@@ -38,7 +38,7 @@ m = sess.build(graph=Graph.chain(sess.layout.names), cupti=steps[-1], perturbati
 
 The walk needs, per launch, the launches it waits for:
 
-- one stream, launches in issue order: `Graph.chain(names)` (the default). Mark PDL consumers with
+- one stream, launches in issue order: explicitly pass `Graph.chain(names)`. Mark PDL consumers with
   `programmatic=[...]` (informational: the walk reads early residency from the stamps);
 - several streams: `Graph.from_streams([(name, stream), ...], waits=[(src, dst), ...])`: each launch waits for the
   previous launch on its stream, plus every cross-stream event wait you list;
@@ -54,6 +54,9 @@ The walk needs, per launch, the launches it waits for:
 
 Edges matter: on a step with parallel branches a chain gives a different walk (the same span, a different split).
 `tests/test_equivalence.py` shows it on a real map.
+Multiple stamped launches without a graph are refused. For independent launches, pass an explicit graph with
+zero edges; absence of edges is different from absence of dependency information. CLI `--streams` accepts a
+complete single-stream declaration; multiple streams need explicit edges, including cross-stream waits.
 
 ### CUDA graphs
 
@@ -68,6 +71,12 @@ whose start is far outside the CTA's header window), but not accumulated values.
 
 Stamp only the kernels you study: give the others `Slot(stamped=False)` and launch their normal build. Their bars come
 from CUPTI (Level 0), so the walk still crosses them, and the rest of the step is not perturbed.
+
+`ctamap profile` retains raw records even when collection or map construction fails. Read `profile.json.status`
+before interpreting maps: a missing collector, unfinished collector, collector error, dropped activity records,
+failed command in `--wait` mode, or failed build makes the run fail. A cancelled run exits 130. Partial maps remain
+available for diagnosis, but are not a complete profile. The default launcher uses native CUDA injection;
+`--collector python` explicitly selects Python startup injection.
 
 ## Several GPUs
 
@@ -108,34 +117,79 @@ Pitfalls, measured on H100:
   the work, stop right after it. On several GPUs: open on every GPU, wait until all are open, then start them all;
   a GPU that starts sampling while another is still opening samples idle time and overflows.
 - **Decode after stop.** Decoding while sampling reported overflows at every interval <= 20 µs.
-- **The sample clock is not `%globaltimer`.** `align.pm_to_kernels` finds the offset by correlating the SM-active strip
-  with the kernels' occupancy (it reports the correlation and the second-best one; a close second means ambiguous).
+- **PM/activity and `%globaltimer` are different clock domains.** Standalone collection preserves original
+  CUPTI PM/activity timestamps. For a stamped map, construct `ctamap.nvrtc.ClockProbe` before capture, enqueue
+  probes before and after the target kernel on its stream, and pass `extra={"clock_probes": probe.collect()}` to
+  `Session.save_raw`. The builder matches process/device/probe records and intersects their enclosing activity
+  intervals to bound the stamp offset. Inconsistent probes are rejected. The bound excludes CUPTI systematic
+  error and PM sampling latency; neither is silently treated as zero. For a single-kernel stamp dump, set
+  `meta.target` to its exact CUPTI kernel name. Automatic drill-down requires one matching enclosing invocation
+  on the same GPU and process; ambiguous or unidentified maps remain available through the manual selector.
 
-### Separate passes (tools do not stack their costs)
+### Same-execution phases and counters
 
-Stamps, CUPTI tracing and PM sampling each cost something; run them in separate passes over the same step and put
-them on one axis:
+Use `ctamap profile --counter-devices 0 --counter-focus tensor --counter-interval-ns 2000
+--window-ms 50 -- <command>` (on one shell line). The package-owned worker prepares counters before the command,
+starts sampling before the activity window and stops every device before decoding. Mark only the kernel under
+study at Level 3. `--counter-focus fma` prioritizes full FMA pipes instead of Tensor pipes; H100 cannot collect
+both together in the tested PM configuration. Missing metrics remain explicit, including rejection reasons.
 
-| Pass | Build | Tools | Gives |
-|---|---|---|---|
-| U | normal | CUPTI activity | the decision numbers: step time, kernel durations |
-| S | stamped (selected kernels) | CUPTI activity | the map; CUPTI places the unstamped kernels; stamped durations for the perturbation block |
-| C | normal | CUPTI activity + PM sampling | counter strips without stamp perturbation |
+`counters-device-N.json` preserves samples; `capture.json` and the viewer use the same samples and time origin.
+Samples crossing acquisition boundaries are excluded with their original values and reasons retained. Level 0
+maps use raw activity time; stamped maps use the enclosing-probe offset. Check sample period and clock uncertainty
+before interpreting short phases. See `docs/measurements/h100-20261222.json` for the measured H100 bounds and overhead.
 
-Pass C's samples go onto pass S's axis in two steps: `align.pm_to_kernels` (PM clock -> CUPTI clock of pass C) and
-`align.kernel_warp` (a piecewise-linear map through matched kernel boundaries: kernel i's start / end in pass C ->
-its first CTA start / last CTA end in pass S), then `align.strips_on_map`. The map's `counters.alignment` records
-both errors: the PM correlation, and the spread of the per-kernel offsets (how far a single offset would be off) and
-the stretch (pass S span / pass C span: the stamp slow-down the warp absorbs).
+Separate normal, stamped and PM-only runs remain useful for measuring perturbation. Legacy `align.kernel_warp`
+and correlation utilities can compare separate executions, but cannot prove simultaneous warp/resource behavior.
+Their output retains separate-pass provenance and unknown alignment error; do not use it as same-execution proof.
+Decide improvements using normal, unstamped execution, and record whether CUPTI was enabled for that baseline.
 
 ## Perturbation
 
-Every map should carry `perturbation` (`perturb.compare`): per stamped kernel the CUPTI duration in pass U and pass S
+Every map should carry `perturbation` (`perturb.compare`): per stamped kernel the CUPTI duration in normal and stamped runs
 (and, for PDL consumers, the time after the producer finished), the step delta, and the build's code-generation delta
 (`codegen.compare`). `summary` prints it next to the decision rule; the viewer puts it in the header and outlines the
-kernels moved by more than the threshold (5 %). Decide on pass U's numbers.
+kernels moved by more than the threshold (5 %). Decide on the normal run's numbers.
 
 ## Raw files
 
 `Session.save_raw(path)` writes `{"schema": "ctamap.raw/1", "layout", "words"}` (+ `cupti`, `perturbation`, `meta`,
 `comm` if you add them); `ctamap build --raw path --edges edges.json -o map.json.gz` builds the map elsewhere.
+
+
+## Dependency evidence in command profiles
+
+`ctamap profile` requires a fresh output directory. Existing output is refused so maps,
+markers and activity from earlier runs cannot be mistaken for a new collection.
+A build error is saved in `profile.json` with `status: failed`; raw collection files remain.
+
+For Level 0, captured CUDA graph edges define the dependency graph. If those edges are
+unavailable, single-stream issue order is usable. Activity from multiple streams alone
+does not establish cross-stream dependencies: the builder refuses to invent a serial
+critical path. Collect the graph dependencies before using such a trace for critical-path
+analysis. Level-0 node records preserve device, stream and correlation identifiers.
+
+### Capture-wide viewer
+
+`ctamap profile` writes `index.html` alongside its machine-readable records. For an existing capture,
+`ctamap view <run-directory> -o capture.html` builds the same self-contained page. The top timeline groups raw
+CUPTI intervals by GPU, process and stream; search, wheel zoom, drag pan and click inspection work across the
+capture. The step selector below opens the existing critical-path, CTA and warp-phase viewer. A kernel selection links
+only to a map with matching GPU, process and capture interval; another replay is not used as its detail. These selected
+step maps retain their own time axes: independently selected steps are not presented as synchronized replays.
+Failed captures show their collection errors, and raw activity remains visible when dependency evidence is
+insufficient to build a path. Missing internal phases are not filled with invented work/wait attribution.
+
+### Native collector design
+
+The native collector uses CUDA's documented `CUDA_INJECTION64_PATH` / `InitializeInjection` entry point, so it
+can observe native CUDA executables and Python engines through the same activity/graph callback path. A native
+library belongs to the installed package and is compiled against the node's CUPTI headers. It writes the same
+`kernels-<pid>.json`, `graphs-<pid>.json`, and collector receipts as the Python collector; building, analysis and the
+viewer do not branch on engine language. The Python collector remains an explicit compatibility choice. Native
+collection is not late attachment to an already-running PID and does not instrument an unmarked kernel's phases.
+
+Alternatives considered: keep Python startup injection and add engine adapters, or use CUDA injection once for all
+languages. CUDA injection avoids per-engine copies and Python/GIL dependence in activity delivery. Missing native
+build prerequisites fail before the workload starts; they do not silently select another collector. GPU acceptance
+must cover a native executable and a spawned Python CUDA-graph workload before native becomes the default.

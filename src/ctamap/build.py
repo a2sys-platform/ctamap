@@ -6,15 +6,23 @@ One GPU::
 
 Several GPUs (clocks aligned by one latency fitted to matched sends / receives)::
 
-    maps = build_maps({0: (layout, raw0), 1: (layout, raw1)}, graph, send_phase="sent", recv_phase="arrive{src}")
+    maps = build_maps({0: (layout, raw0), 1: (layout, raw1)}, graph)
+
+Communication kernels that stamp ``sent`` / ``received`` (docs/instrumenting-kernels.md "Communication kernels")
+align the clocks from those marks alone (``comm.fit_last_sender``) and get their path work split into work / skew
+(waiting for a late GPU) / handoff (transit + poll); maps of kernels that stamp per-peer ``arrive<src>`` (older
+instrumentation) still align from the per-peer pairs (``send_phase`` / ``recv_phase``).
 """
 from __future__ import annotations
 
 from typing import Mapping, Optional, Sequence
 
+import numpy as np
+
 from . import clocks as C
+from . import comm as CC
 from . import info as MI
-from .graph import Graph
+from .graph import Graph, infer
 from .mapjson import build_map as _doc
 from .record import Layout, cupti_offset, fill_unstamped, parse, rebase
 from .walk import walk
@@ -44,7 +52,9 @@ def build_map(layout: Layout, raw: Sequence[int], graph: Optional[Graph] = None,
     launches (not compute for the no-compute bands)."""
     st = parse(raw, layout, offset_ns=offset_ns)
     cinfo = _cupti_fill(st, layout, cupti)
-    g = graph or Graph.chain(layout.names)
+    g = graph if graph is not None else infer(layout.names)
+    if list(g.names) != list(layout.names):
+        raise ValueError("graph nodes must match the stamp layout in order")
     p = walk(g, st.ctas, slot_gap_ns=slot_gap_ns)
     ext = dict(extra or {})
     if perturbation:
@@ -60,15 +70,119 @@ def build_map(layout: Layout, raw: Sequence[int], graph: Optional[Graph] = None,
     return m
 
 
+def comm_slots(layout: Layout) -> list:
+    """Indices of the launches that stamp both ``sent`` and ``received``."""
+    return [j for j, sl in enumerate(layout.slots) if "sent" in sl.phases and "received" in sl.phases]
+
+
+def comm_events(sets: Mapping[int, object]) -> list:
+    """One ``comm.Events`` per launch with sent / received marks, keyed by (cta, warp) across GPUs."""
+    ranks = sorted(sets)
+    ref = sets[ranks[0]]
+    out = []
+    for j in comm_slots(ref.layout):
+        sl = ref.layout.slots[j]
+        ph = sl.all_phases
+        ks, kr = ph.index("sent"), ph.index("received")
+        kw = ph.index("wait") if "wait" in ph else None
+        cols = {}
+        for r in ranks:
+            st = sets[r]
+            keys, S, Wt, G, E = [], [], [], [], []
+            for x in st.ctas[j]:
+                for w in x.warps:
+                    if w.t[ks] is None or w.t[kr] is None:
+                        continue
+                    keys.append(x.cta * (sl.warps + 1) + w.warp)
+                    S.append(w.t[ks])
+                    G.append(w.t[kr])
+                    Wt.append(w.t[kw] if kw is not None and w.t[kw] is not None else w.t[ks])
+                    E.append(x.e)
+            cols[r] = (np.asarray(keys, dtype=np.int64), np.asarray(S, dtype=float), np.asarray(Wt, dtype=float),
+                       np.asarray(G, dtype=float), np.asarray(E, dtype=float))
+        ev = CC.events(sl.name, cols, {r: sets[r].origin_ns for r in ranks}, ref=ranks[0])
+        ev.warps = sl.warps
+        if len(ev):
+            out.append(ev)
+    return out
+
+
+def comm_docs(evs: list, ranks, latency_prior_ns: Optional[float] = None) -> tuple:
+    """(fit, per-rank docs) of the comm analysis: the clock fit from the marks, per launch the facts, per rank the
+    CTA rows that split its path (``comm.split_path``) and its ``skew`` list."""
+    fit = CC.fit_last_sender(evs, latency_prior_ns=latency_prior_ns)
+    offs = fit.get("offset_ns") or {}
+    if fit.get("latency_ns") is None:
+        return fit, {}
+    facts = {e.name: CC.node_facts(e, offs, fit["latency_ns"]) for e in evs}
+    docs = {}
+    for r in ranks:
+        rows, skew = {}, []
+        for e in evs:
+            rows[e.name] = CC.cta_split(e, offs, r, lambda k, nw=e.warps: np.asarray(k) // (nw + 1))
+            f = facts[e.name]
+            if not f.get("events"):
+                continue
+            pr = f["per_rank"].get(str(r), {})
+            skew.append({"node": e.name, "late_rank": f["late_rank"], "late_us": f["late_us"],
+                         "spread_us": f["spread_us"], "last_rank": f["late_rank"],
+                         "skew_us": pr.get("skew_us"), "handoff_us": pr.get("handoff_us"), "wait_us": pr.get("wait_us"),
+                         "lateness_us": pr.get("lateness_us"), "floor": f["floor"],
+                         "last_sender_counts": f["last_sender_counts"]})
+        docs[r] = {"rows": rows, "skew": skew}
+    return fit, docs
+
+
+def apply_comm(m: dict, doc: Mapping, clock: Mapping) -> int:
+    """Split one GPU's map: each comm launch's path work into work / skew / handoff (transit + poll); totals
+    recomputed; ``m["skew"]`` = per comm launch this GPU's wait split and the late GPU; ``m["comm"]`` = the model."""
+    n = 0
+    for name, rows in doc.get("rows", {}).items():
+        n += CC.split_path(m, name, rows)
+    CC.retotal(m)
+    m["skew"] = list(doc.get("skew", []))
+    m["comm"] = {"model": CC.MODEL, "split_segments": n,
+                 "clock": {k: clock.get(k) for k in ("latency_ns", "residual_mad_ns", "pairs", "events", "iterations",
+                                                     "last_rank_agree", "clockfree_min_wait_ns", "latency_from_prior")
+                           if clock.get(k) is not None},
+                 "kinds": "work = push / reduce; skew = waiting while the last peer had not sent (real lateness of "
+                          "that GPU); handoff (transit) = transit + poll after the last peer sent; floor = "
+                          "clock.latency_ns"}
+    return n
+
+
 def build_maps(per_rank: Mapping[int, tuple], graph: Optional[Graph] = None, send_phase: str = "sent",
                recv_phase: str = "arrive{src}", pairs: Optional[Mapping] = None, comm: Sequence[str] = (),
                meta: Optional[Mapping] = None, cupti: Optional[Mapping[int, Mapping]] = None,
                counters: Optional[Mapping[int, Mapping]] = None, perturbation: Optional[Mapping[int, Mapping]] = None,
-               ref: int = 0) -> dict:
+               ref: int = 0, latency_prior_ns: Optional[float] = None) -> dict:
     """Maps of the same step on several GPUs on one time axis. ``per_rank``: rank -> (layout, raw words).
     ``pairs``: explicit matched (send_ns, recv_ns) per (src rank, dst rank), raw %globaltimer; default: from the
     stamped ``send_phase`` / ``recv_phase`` marks (``clocks.pairs_from_phases``)."""
     sets = {r: parse(raw, lay) for r, (lay, raw) in per_rank.items()}
+    evs = comm_events(sets) if pairs is None and len(sets) > 1 else []
+    if evs:  # comm marks outside the poll loops: clocks and wait split from sent / received alone
+        fit, docs = comm_docs(evs, sorted(sets), latency_prior_ns)
+        offs = {int(k): v for k, v in (fit.get("offset_ns") or {}).items()}
+        clock = {**fit, "model": CC.MODEL}
+        aligned = len(offs) == len(sets) and fit.get("latency_ns") is not None
+        names = set(comm) | {e.name for e in evs}
+        maps = {}
+        for r, (lay, raw) in per_rank.items():
+            mt = {**dict(meta or {}), "rank": r}
+            maps[r] = build_map(lay, raw, graph, meta=mt, cupti=(cupti or {}).get(r),
+                                counters=(counters or {}).get(r), perturbation=(perturbation or {}).get(r),
+                                comm=sorted(names), extra={"clock": clock})
+            if aligned and r in docs:
+                apply_comm(maps[r], docs[r], fit)
+        if aligned:
+            origins = {r: m["_origin_ns"] for r, m in maps.items()}
+            for r, m in maps.items():
+                m["axis"] = {"ref": "the median GPU", "shift_us": C.axis_shift_us(origins, offs, r)}
+        ranks = MI.ranks_summary(maps)
+        for m in maps.values():
+            m["ranks"] = ranks
+        return maps
     if pairs is None:
         pairs = C.pairs_from_phases(sets, send_phase, recv_phase)
     one = C.fit_one_latency(pairs, ref=ref) if pairs else {"latency_ns": None, "offset_ns": {str(ref): 0.0}}

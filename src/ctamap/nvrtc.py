@@ -76,8 +76,10 @@ def compile_cubin(src: str, defines: Sequence[str] = (), arch: Optional[str] = N
     opts = [f"--gpu-architecture={arch}", "-std=c++17", "--ptxas-options=-v", "-lineinfo",
             f"-I{INCLUDE}", *[f"-I{d}" for d in include_dirs], *[f"-D{d}" for d in defines], *extra]
     cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
-    if os.path.isdir(os.path.join(cuda_home, "include")):
-        opts.append(f"-I{os.path.join(cuda_home, 'include')}")
+    for relative in ("include", "include/cccl"):
+        directory = os.path.join(cuda_home, relative)
+        if os.path.isdir(directory):
+            opts.append(f"-I{directory}")
     ob = [o.encode() for o in opts]
     res = nv.nvrtcCompileProgram(prog, len(ob), ob)
     n = _ck(nv.nvrtcGetProgramLogSize(prog), "log size")
@@ -134,14 +136,20 @@ class Kernel:
                         or "registers" in ln or "spill" in ln]
         return out
 
-    def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False) -> None:
+    def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False,
+               cooperative: bool = False) -> None:
         """``args``: (value, ctype) pairs (``ptr``, ``i32``...). ``pdl``: programmatic dependent launch (the kernel
         may start before the previous kernel on the stream finished; it must call griddepcontrol.wait)."""
+        if cooperative and pdl:
+            raise ValueError("cooperative and PDL launches cannot be combined")
         cu = _cu()
         g = tuple(grid) + (1,) * (3 - len(tuple(grid)))
         b = tuple(block) + (1,) * (3 - len(tuple(block)))
         params = (tuple(a[0] for a in args), tuple(a[1] for a in args)) if args else 0
         st = cu.CUstream(int(stream))
+        if cooperative:
+            _ck(cu.cuLaunchCooperativeKernel(self.func, *g, *b, smem, st, params), f"launch(cooperative) {self.name}")
+            return
         if not pdl:
             _ck(cu.cuLaunchKernel(self.func, *g, *b, smem, st, params, 0), f"launch {self.name}")
             return
@@ -161,3 +169,33 @@ class Kernel:
 def kernel_pair(src: str, name: str, warps: int = 4, **kw) -> tuple:
     """(normal, stamped) builds of one kernel."""
     return Kernel.build(src, name, False, **kw), Kernel.build(src, name, True, warps=warps, **kw)
+
+
+class ClockProbe:
+    """Prepare outside capture; enqueue probes inside capture to bound the stamp-to-CUPTI offset.
+
+    The same process's native collector must be armed. collect() returns the metadata
+    accepted by Session.save_raw(extra={'clock_probes': ...}). Probes perturb the workload;
+    place them before/after the kernel under study, not inside its measured interval.
+    """
+    def __init__(self, count=32, device='cuda'):
+        import torch
+        if count <= 0:
+            raise ValueError('clock probe count must be positive')
+        self.stamps = torch.zeros(count, dtype=torch.int64, device=device)
+        self.kernel = Kernel.build(r'''extern "C" __global__ void ctamap_clock_probe(unsigned long long* out) {
+            unsigned long long t;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+            if (threadIdx.x == 0) *out = t;
+        }''', 'ctamap_clock_probe')
+
+    def enqueue(self, stream, start=0, count=None):
+        count = self.stamps.numel()-start if count is None else count
+        if start < 0 or count < 0 or start+count > self.stamps.numel():
+            raise ValueError('clock probe range outside buffer')
+        for i in range(start, start+count):
+            self.kernel.launch((1,), (32,), [ptr(self.stamps.data_ptr()+8*i)], stream)
+
+    def collect(self):
+        return {'pid': os.getpid(), 'device': self.stamps.device.index,
+                'kernel': self.kernel.name, 'stamps': self.stamps.cpu().tolist()}

@@ -20,6 +20,26 @@ from statistics import median
 from typing import Mapping, Optional, Sequence
 
 
+def bound_stamp_offset(samples: Sequence[tuple]) -> dict:
+    """Bound target-clock minus stamp-clock from stamps inside known target-clock intervals.
+
+    Each tuple is (stamp_ns, kernel_start_ns, kernel_end_ns) for the same execution.
+    A constant offset must satisfy every interval; an empty intersection is a failed
+    calibration, not permission to choose a convenient least-squares offset.
+    """
+    if not samples or any(end < start for _, start, end in samples):
+        raise ValueError("clock calibration needs valid enclosing intervals")
+    lower = max(int(start) - int(stamp) for stamp, start, _ in samples)
+    upper = min(int(end) - int(stamp) for stamp, _, end in samples)
+    valid = lower <= upper
+    offset = lower + (upper - lower) // 2 if valid else None
+    return {"method": "stamp enclosed by same-execution kernel activity", "samples": len(samples),
+            "lower_ns": lower, "upper_ns": upper, "offset_ns": offset,
+            "error_bound_ns": max(offset - lower, upper - offset) if valid else None,
+            "consistent": valid,
+            "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"}
+
+
 def fit_clock_offset(a_to_b: Sequence[tuple], b_to_a: Sequence[tuple]) -> tuple:
     """(offset D of b's clock vs a's, one-way latency L) from matched (send, recv) pairs both ways:
     recv_b - send_a = L + D, recv_a - send_b = L - D (medians). Add -D to b's times to put them on a's clock."""

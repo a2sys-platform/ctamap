@@ -19,13 +19,15 @@ CUPTI_ERROR_OUT_OF_MEMORY (hardware-buffer overflow). Opening a sampler takes se
 before the work, stop right after it. On several GPUs open every sampler first and only then start them all.
 
 ``Timeline`` (CPU-testable) holds the samples; ``strips`` cuts them to a window and converts times to the map's µs
-axis. Sample timestamps are on CUPTI's clock, not %globaltimer: ``align_to_stamps`` / ``align.pm_to_kernels`` find
-the offset by correlating the SM-active strip with the CTA or kernel occupancy of the same window.
+axis. Sample timestamps are on CUPTI's clock, not %globaltimer. The standalone builder uses enclosing
+same-execution clock probes for stamped maps. Legacy correlation helpers are exploratory fits, not evidence
+of simultaneous warp/resource behavior or a calibrated timing-error bound.
 """
 from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import subprocess
 from dataclasses import dataclass, field
@@ -45,6 +47,11 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("tensor_pct", ("sm__pipe_tensor_op_hmma_cycles_active.avg.pct_of_peak_sustained_elapsed",
                     "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
                     "sm__inst_executed_pipe_tensor_op_hmma.avg.pct_of_peak_sustained_elapsed")),
+    ("fma_pct", ("sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
+    ("fmalite_pct", ("sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
+    ("sm_throughput_pct", ("sm__throughput.avg.pct_of_peak_sustained_elapsed",)),
+    ("alu_pct", ("sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
+    ("fp64_pct", ("sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
     ("warps_active_pct", ("sm__warps_active.avg.pct_of_peak_sustained_elapsed",)),
     ("l2_pct", ("lts__t_sectors.avg.pct_of_peak_sustained_elapsed",
                 "lts__t_bytes.avg.pct_of_peak_sustained_elapsed")),
@@ -58,6 +65,45 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # ------------------------------------------------------------------------------------------- timeline (CPU)
 
 
+def evidence(c: Mapping) -> dict:
+    """Shared provenance for summaries and viewers; missing provenance is not same-pass proof."""
+    meta = c.get("meta") or {}
+    capture_pass = c.get("pass", meta.get("pass", "unknown"))
+    alignment = c.get("alignment", meta.get("alignment"))
+    missing = meta.get("missing_metrics") or {}
+    warnings = []
+    if capture_pass != "same":
+        warnings.append("Counters are from a separate execution." if capture_pass == "separate"
+                        else "Counter execution provenance is unverified.")
+    if not alignment:
+        warnings.append("Counter alignment method and error are unreported.")
+    elif not isinstance(alignment, Mapping) or alignment.get("verified") is not True:
+        stamp = alignment.get("stamp_clock") if isinstance(alignment, Mapping) else None
+        bound = stamp.get("error_bound_ns") if isinstance(stamp, Mapping) else None
+        if isinstance(stamp, Mapping) and stamp.get("consistent") is True and type(bound) in (int, float) and 0 <= bound < float("inf"):
+            warnings.append(f"Stamp-clock probe bound ±{bound:g} ns; PM sampling latency and systematic timing error remain unverified.")
+        else:
+            warnings.append("Counter alignment has not been validated.")
+    metrics = dict(zip(c.get("labels") or [], c.get("metrics") or []))
+    if "hmma" in (metrics.get("tensor_pct") or ""):
+        warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
+    if c.get("overflow"):
+        warnings.append("Counter buffer overflow: samples are incomplete.")
+    if missing:
+        warnings.append("Unavailable counters: " + ", ".join(missing))
+    return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+            "alignment": alignment, "overflow": bool(c.get("overflow")),
+            "missing_metrics": missing, "warnings": warnings}
+
+
+def sample_values(row):
+    return [round(x, 2) if _finite(x) is not None else None for x in row]
+
+
+def _finite(x):
+    return float(x) if x is not None and math.isfinite(x) else None
+
+
 @dataclass
 class Timeline:
     """Samples of one device: per sample [t0, t1) ns on the sampler's clock and one value per metric."""
@@ -66,7 +112,7 @@ class Timeline:
     labels: list[str]
     t0: list[int]
     t1: list[int]
-    values: list[list[float]]  # samples x metrics
+    values: list[list[Optional[float]]]  # samples x metrics
     interval_ns: int = 0
     offset_ns: float = 0.0  # added to t0/t1 to put them on %globaltimer (align)
     overflow: bool = False
@@ -93,13 +139,32 @@ class Timeline:
 
     def to_json(self) -> dict:
         return {"metrics": self.metrics, "labels": self.labels, "t0": self.t0, "t1": self.t1,
-                "values": self.values, "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
+                "values": [[_finite(x) for x in row] for row in self.values], "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
                 "overflow": self.overflow, "meta": self.meta}
+
+    def trim_to_acquisition(self, begin_ns: int, end_ns: int) -> None:
+        """Exclude samples crossing known acquisition bounds, retaining their original data as evidence.
+
+        CUPTI can return a first sample spanning the idle gap since the previous acquisition.
+        Clipping its interval would falsely attribute the whole sample's counter value to this run.
+        """
+        rejected, keep = [], []
+        for i, (a, b, values) in enumerate(zip(self.t0, self.t1, self.values)):
+            if begin_ns <= a < b <= end_ns:
+                keep.append(i)
+            else:
+                rejected.append({"index": i, "start_ns": a, "end_ns": b, "values": [_finite(x) for x in values],
+                                 "reason": "outside acquisition bounds"})
+        self.meta.update(acquisition_begin_ns=begin_ns, acquisition_end_ns=end_ns,
+                         excluded_samples=rejected)
+        self.t0 = [self.t0[i] for i in keep]
+        self.t1 = [self.t1[i] for i in keep]
+        self.values = [self.values[i] for i in keep]
 
     @classmethod
     def from_json(cls, d: Mapping) -> "Timeline":
         return cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
-                   [list(map(float, v)) for v in d["values"]], int(d.get("interval_ns", 0)),
+                   [list(map(_finite, v)) for v in d["values"]], int(d.get("interval_ns", 0)),
                    float(d.get("offset_ns", 0.0)), bool(d.get("overflow", False)), dict(d.get("meta", {})))
 
     def strips(self, origin_ns: int, span_ns: float, pad_ns: float = 0.0) -> dict:
@@ -109,26 +174,28 @@ class Timeline:
         rows = []
         for a, b, v in zip(self.t0, self.t1, self.values):
             a2, b2 = float(a - origin_ns) + self.offset_ns, float(b - origin_ns) + self.offset_ns
-            if b2 < lo or a2 > hi:
+            if b2 <= lo or a2 >= hi or b2 <= a2:
                 continue
-            rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + [round(x, 2) for x in v])
+            rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + sample_values(v))
         return {"labels": list(self.labels), "metrics": list(self.metrics), "interval_ns": self.interval_ns,
-                "offset_ns": self.offset_ns, "samples": rows}
+                "offset_ns": self.offset_ns, "samples": rows,
+                "overflow": self.overflow, "meta": dict(self.meta)}
 
     def mean_in(self, start_ns: float, end_ns: float, base_ns: int = 0) -> list[Optional[float]]:
         """Overlap-weighted mean of each metric over [start, end] (%globaltimer ns, relative to ``base_ns``); None
         without samples."""
         acc = [0.0] * len(self.metrics)
-        wsum = 0.0
+        wsum = [0.0] * len(self.metrics)
         for a, b, v in zip(self.t0, self.t1, self.values):
             a2, b2 = float(a - base_ns) + self.offset_ns, float(b - base_ns) + self.offset_ns
             w = min(b2, end_ns) - max(a2, start_ns)
             if w <= 0:
                 continue
-            wsum += w
             for i, x in enumerate(v):
-                acc[i] += w * x
-        return [x / wsum if wsum else None for x in acc]
+                if _finite(x) is not None:
+                    acc[i] += w * x
+                    wsum[i] += w
+        return [x / weight if weight else None for x, weight in zip(acc, wsum)]
 
 
 def align_offset(tl: Timeline, label: str, windows: Sequence[tuple[float, float]], search_ns: float = 200_000,
@@ -140,10 +207,10 @@ def align_offset(tl: Timeline, label: str, windows: Sequence[tuple[float, float]
     if label not in tl.labels:
         raise KeyError(label)
     k = tl.labels.index(label)
-    ser = [v[k] for v in tl.values]
-    if not ser:
+    valid = [((a + b) / 2.0, v[k]) for a, b, v in zip(tl.t0, tl.t1, tl.values) if _finite(v[k]) is not None]
+    if not valid:
         raise ValueError("no samples")
-    mids = [(a + b) / 2.0 for a, b in zip(tl.t0, tl.t1)]
+    mids, ser = zip(*valid)
     hi = max(ser)
     first_hot = next((m for m, x in zip(mids, ser) if x >= hi / 2), mids[0])
     guess = windows[0][0] - first_hot
@@ -204,8 +271,12 @@ def align_to_stamps(tl: Timeline, intervals: Sequence[tuple[float, float]], labe
     cnt = np.zeros(npm)
     for a, b, v in zip(tl.t0, tl.t1, tl.values):  # ints: exact differences
         i0, i1 = int((a - T0) / dt), max(int((b - T0) / dt), int((a - T0) / dt) + 1)
+        if _finite(v[k]) is None:
+            continue
         pm[i0:i1] += v[k]
         cnt[i0:i1] += 1
+    if not cnt.any():
+        raise ValueError("no valid samples for " + label)
     pm = np.where(cnt > 0, pm / np.maximum(cnt, 1), np.nan)
     pm = np.where(np.isnan(pm), np.nanmean(pm), pm)
     G0 = min(a for a, _ in intervals)
@@ -249,6 +320,12 @@ def cupti_dirs() -> tuple[str, str]:
         import nvidia.cuda_cupti as cc  # noqa: PLC0415
 
         cands.append(list(cc.__path__)[0])
+    except ImportError:
+        pass
+    try:
+        import nvidia.cu13 as cu13  # noqa: PLC0415
+
+        cands.extend(cu13.__path__)
     except ImportError:
         pass
     for root in cands:
@@ -360,17 +437,29 @@ def accepts(metrics: Sequence[str], device: int = 0) -> Optional[str]:
     return None
 
 
-def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS) -> list[tuple[str, str]]:
-    """(label, metric) of each strip whose first accepted candidate exists, then pruned until the set fits one
-    pass (dropping from the end)."""
-    chosen = []
+def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS,
+                 diagnostics: Optional[dict] = None) -> list[tuple[str, str]]:
+    """Choose metrics in priority order, testing each candidate with the accepted set.
+
+    An incompatible strip must not discard later compatible strips. Alternative candidates
+    are tested with the complete set, not merely accepted in isolation.
+    """
+    chosen, missing = [], {}
     for label, cands in strips:
-        for m in cands:
-            if accepts([m], device) is None:
-                chosen.append((label, m))
+        reasons = []
+        for metric in cands:
+            reason = accepts([m for _, m in chosen] + [metric], device)
+            if reason is None:
+                chosen.append((label, metric))
                 break
-    while chosen and accepts([m for _, m in chosen], device) is not None:
-        chosen.pop()
+            reasons.append({"metric": metric, "reason": reason})
+        else:
+            missing[label] = {"reason": "no candidate compatible with selected metrics",
+                              "candidates": reasons,
+                              "detail": reasons[-1]["reason"] if reasons else "no candidates"}
+    if diagnostics is not None:
+        diagnostics.update({"requested_labels": [label for label, _ in strips],
+                            "missing_metrics": missing})
     return chosen
 
 
@@ -384,9 +473,19 @@ class PmSampler:
     start right before the work (on several GPUs: open all, then start all)."""
 
     def __init__(self, device: int = 0, metrics: Optional[Sequence[tuple[str, str]]] = None,
-                 interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000):
+                 interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000, focus: str = "tensor"):
         self.lib = _Lib.get()
-        self.metrics = list(metrics) if metrics is not None else pick_metrics(device)
+        self.selection = {}
+        if focus not in ("tensor", "fma"):
+            raise ValueError(f"unknown counter focus: {focus}")
+        strips = list(STRIPS)
+        if focus == "fma":
+            # Full FMA and tensor/SM-active cannot share one PM pass on H100.
+            strips.sort(key=lambda item: 0 if item[0].startswith("dram_") else
+                        1 if item[0] == "fma_pct" else 2)
+        self.metrics = list(metrics) if metrics is not None else pick_metrics(
+            device, strips=strips, diagnostics=self.selection)
+        self.selection["focus"] = focus
         if not self.metrics:
             raise RuntimeError("no PM sampling metric accepted on this device")
         self.device, self.interval_ns = device, int(interval_ns)
@@ -402,6 +501,7 @@ class PmSampler:
         ``stop`` took 5448 samples of an 11 ms window at 2 µs: keep sampled windows short (one step)."""
         import threading
 
+        self._begin_ns = self.timestamp()
         if self.lib.L.pms_start(self.h) < 0:
             raise RuntimeError(self.lib.err())
         self._stop_evt = threading.Event()
@@ -418,6 +518,11 @@ class PmSampler:
 
     def stop(self) -> Timeline:
         """Stop, decode everything recorded, return the samples (call after the GPU work synchronized)."""
+        self.stop_sampling()
+        return self.read_samples()
+
+    def stop_sampling(self) -> None:
+        """End hardware acquisition without decoding, so all GPUs can stop before any slow decode."""
         L = self.lib.L
         if getattr(self, "_thread", None) is not None:
             self._stop_evt.set()
@@ -426,18 +531,31 @@ class PmSampler:
         if getattr(self, "_drain_err", None):
             L.pms_stop(self.h)
             raise RuntimeError(f"decode while sampling: {self._drain_err}")
-        if L.pms_stop(self.h) < 0 or L.pms_decode(self.h) < 0:
+        if L.pms_stop(self.h) < 0:
+            raise RuntimeError(self.lib.err())
+        self._end_ns = self.timestamp()
+
+    def read_samples(self) -> Timeline:
+        """Decode a stopped session. Most callers should use stop()."""
+        L = self.lib.L
+        if L.pms_decode(self.h) < 0:
             raise RuntimeError(self.lib.err())
         n = L.pms_count(self.h)
+        if n < 0:
+            raise RuntimeError(self.lib.err())
         m = len(self.metrics)
         t0 = (ctypes.c_uint64 * max(n, 1))()
         t1 = (ctypes.c_uint64 * max(n, 1))()
         vals = (ctypes.c_double * max(n * m, 1))()
         k = L.pms_read(self.h, t0, t1, vals, n)
+        if k < 0 or k > n:
+            raise RuntimeError(f"invalid PM sample count {k}: {self.lib.err()}")
         tl = Timeline([x for _, x in self.metrics], [x for x, _ in self.metrics], list(t0[:k]), list(t1[:k]),
                       [list(vals[i * m:(i + 1) * m]) for i in range(k)], self.interval_ns,
-                      overflow=bool(L.pms_overflow(self.h)), meta={"device": self.device})
+                      overflow=bool(L.pms_overflow(self.h)),
+                      meta={"device": self.device, "scope": "device", **self.selection})
         tl.clean()
+        tl.trim_to_acquisition(self._begin_ns, self._end_ns)
         return tl
 
     def timestamp(self) -> int:
@@ -455,7 +573,16 @@ def save(tl: Timeline, path: str) -> None:
         json.dump(tl.to_json(), f)
 
 
+def load_capture(path, device: int) -> Timeline:
+    """Validate identity and provenance before putting PM data on a live capture axis."""
+    timeline = load(path)
+    if timeline.meta.get("device") != device:
+        raise ValueError(f"counter device mismatch for GPU {device}")
+    if timeline.offset_ns != 0 or timeline.meta.get("pass") != "same":
+        raise ValueError("capture PM samples must retain unmodified same-execution timestamps")
+    return timeline
+
+
 def load(path: str) -> Timeline:
     with open(path) as f:
         return Timeline.from_json(json.load(f))
-

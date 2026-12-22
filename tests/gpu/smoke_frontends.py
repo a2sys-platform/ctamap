@@ -1,13 +1,15 @@
 """GPU smoke test of the Triton (Level 1, cta1 records) and CuTe DSL (Levels 1-3, ctamap1 records) front ends: run a
 stamped elementwise kernel, parse the records, check every CTA wrote a record with ordered times. Prints FRONTENDS_OK.
 Each front end is skipped (and reported) if its package is missing."""
+import argparse
 import json
 import os
 import sys
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "src"))
+if os.environ.get("CTAMAP_TEST_INSTALLED") != "1":
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "src"))
 
 import torch  # noqa: E402
 
@@ -127,15 +129,22 @@ def cute_test():
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--frontend", choices=("all", "cute", "triton"), default="all")
+    selected = parser.parse_args().frontend
     out = {}
     ok = True
     for name, fn in (("triton", triton_test), ("cute", cute_test)):
+        if selected not in ("all", name):
+            continue
         try:
             r = fn()
             out[name] = r
             ok = ok and r["missing"] == 0 and r["bad_order"] == 0 and r["ctas"] > 0
         except ImportError as ex:
             out[name] = {"skipped": repr(ex)}
+            if selected != "all":
+                ok = False
         except Exception:  # noqa: BLE001
             out[name] = {"error": traceback.format_exc()[-3000:]}
             ok = False

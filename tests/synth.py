@@ -1,7 +1,7 @@
 """Synthetic stamp buffers in the three record formats, written exactly as the kernel-side code writes them."""
 from __future__ import annotations
 
-from ctamap.record import (HDR_WORDS, LANE_GT_END, LANE_GT_START, LANE_GT_WAITED, MAGIC, STAMP2_MAGIC, WARP_MAGIC,
+from ctamap.record import (HDR_WORDS, LANE_GT_END, LANE_GT_START, LANE_GT_WAITED, MAGIC, STAMP2_MAGIC, LEGACY_WARP_MAGIC as WARP_MAGIC,
                            WARP_WORDS, Layout)
 
 BASE = 1_700_000_000_000_000_000  # a realistic %globaltimer value (ns): float64 has a 256 ns step here
@@ -16,7 +16,7 @@ def ctamap1(layout: Layout, ctas: dict, clk0: int = 10_000_000, header: bool = T
     """ctas: {(node, cta): {"sm": int, "warps": {w: {"role": r or -1, "start": ns, "waited": ns or None,
     "end": ns, "phases": {k: ns}, "acc": {k: (cycles, count)}, "main": ns}}}} - times are ns after BASE; clocks run at
     GHZ from clk0 at BASE (the same on every SM here). ``header=True``: as older ctamap.cuh wrote it (CTA header from
-    warp 0, word 0 = role + 1); ``False``: as the current one (no header, word 0 = magic | cta | smid | role + 1)."""
+    warp 0, word 0 = role + 1); ``False``: legacy 0xC7A2 header-less writer (word 0 = magic | cta | smid | role + 1)."""
     raw = [0] * layout.words
     for j, (sl, off) in enumerate(zip(layout.slots, layout.offsets)):
         for c in range(sl.ctas):

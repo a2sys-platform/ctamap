@@ -52,8 +52,7 @@ pc_kernel(const float* __restrict__ x, const float* __restrict__ w, float* __res
       const float4* src = reinterpret_cast<const float4*>(x + (tile0 + t) * TILE_ROWS * K);
       float4* dst = reinterpret_cast<float4*>(buf[b]);
       for (int i = lane; i < TILE_ROWS * K / 4; i += 32) dst[i] = src[i];
-      CTAMAP_ACC_END(load);
-      CTAMAP_PHASE_FIRST(first_full);
+      CTAMAP_ACC_END_FIRST(load, first_full);
       bar_arrive(1 + b, 160);  // buffer b full
     }
   } else {  // compute warps
@@ -61,8 +60,7 @@ pc_kernel(const float* __restrict__ x, const float* __restrict__ w, float* __res
     for (int t = 0; t < tiles_per_cta; ++t) {
       const int b = t & 1;
       bar_sync(1 + b, 160);
-      CTAMAP_PHASE_FIRST(first_full);
-      CTAMAP_ACC_BEGIN(compute);
+      CTAMAP_ACC_BEGIN_FIRST(compute, first_full);
       for (int r = warp; r < TILE_ROWS; r += NCOMP) {
         float acc = 0.f;
         for (int k = lane; k < K; k += 32) acc += buf[b][r * K + k] * sw[k];

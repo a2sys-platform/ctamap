@@ -95,3 +95,13 @@ def test_axis_uses_the_origin_after_cupti_rebase():
     maps = build_maps(per_rank, Graph(["u", "x"]), cupti=cupti)
     xs = {r: maps[r]["nodes"][1]["ctas"][0][2] + maps[r]["axis"]["shift_us"] for r in maps}
     assert xs[0] == pytest.approx(xs[1], abs=0.01)
+
+
+def test_enclosing_clock_bounds_keep_integer_precision_and_refuse_inconsistency():
+    from ctamap.clocks import bound_stamp_offset
+    base = 1_700_000_000_000_000_000
+    result = bound_stamp_offset([(1000, base+900, base+1300), (2000, base+1950, base+2100)])
+    assert result['lower_ns'] == base-50 and result['upper_ns'] == base+100
+    assert result['offset_ns'] == base+25 and result['error_bound_ns'] == 75
+    bad = bound_stamp_offset([(1000, base, base+100), (2000, base+3000, base+3100)])
+    assert not bad['consistent'] and bad['offset_ns'] is None

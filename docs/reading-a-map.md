@@ -28,9 +28,10 @@ much). Decide whether a change is kept on the unstamped step time.
 | thick / thin lane | compute warps / loader warps of the CTA on the path (Level 2 roles); on CTAs with warp records colored by phase (median over the lane's warps, a phase from the previous mark to its own), names inside where they fit |
 | red outline | the critical path; each segment's µs in red above the lane where it fits (labels never overlap: µs first, then names); dashed = opaque: no named phases, or a CUPTI-only launch (its bar is the whole kernel interval, waits included). A work segment narrower than 12 px is a red line on top of the lane (dashed = opaque) |
 | gray hatch | **producer still working**: the CTA was resident and waiting while its producer worked (overlapped: not part of the span); drawn on the lane where at least 3 px wide and the launch is not a narrow block |
-| orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight) |
+| orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight); inside a comm launch (`transit`): after the last peer sent, its data in flight + the poll that sees it |
+| red hatch | **skew**: inside a comm launch, waiting while another GPU had not sent yet (real lateness of that GPU; the segment names it) |
 | purple hatch | **SM slot**: the CTA waited for a CTA of another launch to leave its SM |
-| dark hatch | **launch**: before the first kernel started (wait hatches narrower than 2 px are left to the ribbons) |
+| dark hatch | **launch**: from map start to the first tracked release, including initial CTA waits (wait hatches narrower than 2 px are left to the ribbons) |
 | amber band | no compute warp on the GPU works (communication kernels do not count); over the lanes and strips where at least 3 px wide, every one in the "no compute" ribbon |
 | purple outline | a perturbed kernel: its stamped duration moved more than the threshold |
 | counter strips | right under the lanes on the same axis, DRAM read first (taller), then DRAM write, SM active, tensor pipe, warps active, L2, NVLink; y scale 0-100 % of peak; a counter below 1 % over the whole step is a thin row marked "<1% all step"; hover a sample for every counter at that time |
@@ -145,7 +146,7 @@ Reading it:
 5. `pc`'s warp rows show the compute warps in `mainloop` for 29.8 µs and the loader warp's lane ending earlier: the
    compute warps, not the loads, bound each tile; the ACC phases in the map (`acc`) give the summed load and compute
    time per warp.
-6. DRAM read stays below 10 % for 91 % of the step (`dram_low`): the step is not bandwidth-bound. `hbm_idle_on_waits`
+6. DRAM read stays below 10 % for 91 % of the step (`dram_low`): check writes and phase peaks too. `hbm_idle_on_waits`
    is only 1.1 µs because it counts just the times nothing computes or the path waits; do not read it as "HBM busy".
 7. The header says `pc` and `reduce` moved more than 5 % stamped (reduce's own time +0.7 µs): read their segment
    lengths with that in mind, and quote 67.6 µs (unstamped) as the step time.

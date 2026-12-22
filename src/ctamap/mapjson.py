@@ -81,6 +81,7 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
         if src == "cupti":
             nd["cupti"] = True
         if any(x.warps for x in cs):
+            nd["phase_clock"] = st.phase_clocks[j] if j < len(st.phase_clocks) else "unknown"
             # every CTA's job (its warps' role set), kept for all CTAs: the warp rows below are kept for a few only
             jobs: dict = {}
             for x in cs:
@@ -230,7 +231,7 @@ def validate(m: Mapping) -> list:
                 errs.append(f"nodes[{i}] {n['name']}: CTA {r[0]} ends before it starts")
                 break
     for i, s in enumerate(m["path"]):
-        if s.get("kind") not in ("work", "handoff", "slot", "launch"):
+        if s.get("kind") not in ("work", "handoff", "slot", "launch", "skew"):
             errs.append(f"path[{i}]: kind {s.get('kind')!r}")
         if s.get("node") not in names:
             errs.append(f"path[{i}]: unknown node {s.get('node')!r}")
