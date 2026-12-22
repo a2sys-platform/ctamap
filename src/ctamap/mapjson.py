@@ -78,6 +78,8 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
         src = st.sources[j] if j < len(st.sources) else ("stamp" if cs else "none")
         nd = {"name": sl.name, "kind": kinds[j], "grid": list(sl.grid), "source": src,
               "ctas": [[x.cta, x.sm, _us(x.s), _us(x.w), _us(x.m), _us(x.e)] for x in cs]}
+        if sl.worker:
+            nd["worker"] = sl.worker
         if src == "cupti":
             nd["cupti"] = True
         has_warps = any(x.warps for x in cs)

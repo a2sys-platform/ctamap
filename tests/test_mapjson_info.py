@@ -106,7 +106,7 @@ def test_cta_jobs_independent_of_warp_roles():
 
     with pytest.raises(ValueError, match="cta_jobs"):
         Layout((Slot("fused", grid=(4,), cta_jobs=("query",)),))
-    slot = Slot("fused", grid=(4,), roles=("compute", "loader"),
+    slot = Slot("fused", grid=(4,), worker="h8", roles=("compute", "loader"),
                 cta_jobs=("input+query", "input+query", "query", "query"))
     layout = Layout.from_json(Layout((slot,)).to_json())
     cs = [CtaStamp(0, i, i, 0, 10, None, 100 + i,
@@ -115,6 +115,7 @@ def test_cta_jobs_independent_of_warp_roles():
     doc = mapjson.build_map(None, st, Path(103, []))
     assert doc["nodes"][0]["phase_clock"] == "globaltimer"
     assert set(doc["nodes"][0]["warps"]) == {"1", "3"}
+    assert doc["nodes"][0]["worker"] == view_model(doc)["nodes"][0]["worker"] == "h8"
     jobs = view_model(doc)["nodes"][0]["jobs"]
     assert [(j["role"], j["ctas"]) for j in jobs] == [("input+query", "0-1"), ("query", "2-3")]
     assert all(set(j["reps"][0]["ph"]) == {"compute", "loader"} for j in jobs)

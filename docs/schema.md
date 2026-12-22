@@ -36,6 +36,7 @@ Node:
 
 | Field | Meaning |
 |---|---|
+| `worker` | optional engine label for a launch (Slot.worker); the viewer falls back to the launch name |
 | `name`, `kind`, `grid` | launch name (unique), kernel kind (colors, per-kind tables, opaque hints), grid |
 | `source` | `"stamp"` (records), `"cupti"` (Level 0: one row, cta and sm -1), `"none"` |
 | `ctas` | rows `[cta, sm, start, waited, main or null, end]` |
@@ -203,7 +204,7 @@ Also read: `cta1` (the 16-word header only; Triton) and `stamp2` (the legacy per
 
 `ctamap.summary/1.communication` is an additive block. With sent/received marks it contains `path_us`,
 `handoff_out_us`, and `boundary_cost_us` (send + after + handoff_in + handoff_out). This is the observed stamped
-boundary cost to investigate, not a removable-time promise. Skew and transit remain separate. Without marks the
+boundary cost, not a removable-time promise. `boundaries_us` groups it by recorded producer, collective and consumer kinds; missing endpoints denote missing handoffs. Skew and transit remain separate. Without marks the
 block states that the split is unknown. `aggregation` distinguishes the selected critical CTA/warp population
 from all-event medians, and identifies rank lateness and latency as inferences from the stamped run.
 `ctamap.comm/1.aggregation` exposes those same qualifications. Existing `floor_*` numeric keys are retained for

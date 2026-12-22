@@ -272,7 +272,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         ns = _r(min((r[2] for r in cs), default=0.0))
         ne = _r(max((r[5] for r in cs), default=0.0))
         coverage = []
-        nodes.append({"name": n["name"], "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
+        nodes.append({"name": n["name"], "worker": n.get("worker") or n["name"],
+                      "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
                       "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
@@ -566,11 +567,11 @@ function summary(){
   "<small>"+(D.opaque_cupti_us?"CUPTI only "+pc(D.opaque_cupti_us,D.whole_span):"")+"</small></span></div>";
  h+="<div class='kpi'><span class='k'>launches</span><span class='v'>"+D.nodes.length+"<small>"+D.path.length+" path segments</small></span></div>";
  const p=D.pert;let chips="";
- if(p&&p.step){const s=p.step;chips+="<span class='chip' title='the unstamped step time is the decision number; stamped µs explain only'>unstamped step <b>"+
+ if(p&&p.step){const s=p.step;chips+="<span class='chip' title='Step durations before and after instrumentation'>unstamped step <b>"+
   f2(s.unstamped_us)+" µs</b> · stamped "+f2(s.stamped_us)+" ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+esc(s.delta_pct)+"%")+")</span>";
   if(p.flagged&&p.flagged.length)chips+="<span class='chip warn' title='Kernels perturbed over "+esc(p.threshold_pct)+
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
- else chips+="<span class='chip warn' title='Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.'>&#9888; perturbation not measured: decide on an unstamped measurement</span>";
+ else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
@@ -597,10 +598,10 @@ function notesHTML(){
   esc(D.missing)+" records missing.</p>";
  const p=D.pert;
  if(p&&p.step){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
-  " µs</b> (the decision number), stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
+  " µs</b>, stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
   esc(s.delta_pct)+"%")+"). "+(p.flagged&&p.flagged.length?"<span class='warn'>Kernels perturbed over "+esc(p.threshold_pct)+
   "%: "+esc(p.flagged.join(", "))+"</span> (outlined purple).":"No kernel perturbed over "+esc(p.threshold_pct)+"%.")+"</p>";}
- else h+="<p class='warn'>Perturbation not measured: stamped µs explain only; decide on an unstamped measurement.</p>";
+ else h+="<p class='warn'>No paired step measurements.</p>";
  if(D.note)h+="<p class='muted'>"+esc(D.note)+"</p>";
  let ax=D.axis_ref?"Time axis: 0 = "+esc(D.axis_ref)+"'s first stamp; this view starts at "+f2(D.shift)+" µs":
   "Time axis: 0 = this GPU's first stamp";
@@ -644,11 +645,11 @@ function tables(){
    k.color+"'></span>"+esc(k.kind)+"</td><td>"+k.launches+"</td><td>"+f1(k.kernel_us)+"</td><td>"+f1(val(k,"path"))+"</td>"+
    ["work","handoff","skew","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
  const p=D.pert;
- if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Perturbation per kernel<span class='sub'>CUPTI, median</span></h3>"+
-  "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>delta %</th>"+
+ if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Kernel overhead<span class='sub'>CUPTI, median</span></h3>"+
+  "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>Δ µs</th><th>Δ %</th>"+
   "<th>own delta %</th><th>regs</th><th>occupancy</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
-  " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+f2(v.unstamped_us)+"</td><td>"+
-  f2(v.stamped_us)+"</td><td>"+(v.delta_pct==null?"-":esc(v.delta_pct))+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
+  " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+(v.unstamped_us?.toFixed(3)??"—")+"</td><td>"+
+  (v.stamped_us?.toFixed(3)??"—")+"</td><td>"+signed(v.delta_us,3)+"</td><td>"+signed(v.delta_pct,2)+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
   "</td><td>"+(cg.regs?esc(cg.regs.join(" → ")):"-")+
   "</td><td>"+(cg.occupancy?esc(cg.occupancy.join(" → ")):"-")+"</td></tr>";}).join("")+"</table></div>";}
  $("tables").innerHTML=tb;}
@@ -668,6 +669,9 @@ function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,lab
  item((g,x,y)=>{g.setLineDash([3,2]);g.strokeStyle=RED;g.lineWidth=1;g.strokeRect(x+.5,y+.5,21,13);g.setLineDash([])},"opaque");
  item((g,x,y)=>{g.strokeStyle=T.perturb;g.lineWidth=2;g.strokeRect(x+1,y+1,20,12)},"perturbed");
  item((g,x,y)=>{g.strokeStyle=T.sel;g.lineWidth=2;g.strokeRect(x+1,y+1,20,12)},"search / kind match");
+ for(const [key,[color,label]] of Object.entries(PHASE_GROUPS)){
+  if(D.warps.some(w=>w.phases.some(p=>phaseGroup(p)===key)))
+   item((g,x,y)=>{g.fillStyle=color;g.fillRect(x,y,22,14)},label);}
  if(g){g.font=fnt(11);g.textBaseline="middle";}const mc=document.createElement("canvas").getContext("2d");mc.font=fnt(11);
  for(const [draw,label] of items){const w=30+mc.measureText(label).width+14;if(x+w>W&&x>0){x=0;y+=LH;}
   if(g){draw(g,x,y+2);g.fillStyle=T.fg;g.fillText(label,x+28,y+9);}x+=w;}
@@ -684,7 +688,11 @@ const STRIPC=["#4e79a7","#f28e2b","#59a14f","#e15759","#76b7b2","#edc948","#b07a
 const slab=l=>SLAB[l]||String(l).replace(/_pct$/,""),scol=(l,i)=>SCOL[l]||STRIPC[i%STRIPC.length];
 const PHPAL=["#4e79a7","#59a14f","#b07aa1","#76b7b2","#9c755f","#edc948","#86bcb6","#8cd17d","#a0cbe8","#d4a6c8",
  "#499894","#b6992d"];
-function phCol(p){if(p==="waited")return T.wait;if(p==="main"||p==="end")return T.res;let h=0;
+const PHASE_GROUPS={load:["#397dcc","load issue"],wait:["#ffb340","wait"],compute:["#22845f","compute"],
+ score:["#875bb3","score"],empty_commit:["#a6afb9","empty commit"]};
+function phaseGroup(p){return /^(load|wait|compute|score|empty_commit)(?:_|[0-9]*$)/.exec(p)?.[1];}
+function phCol(p){if(p==="waited")return T.wait;if(p==="main"||p==="end")return T.res;
+ const group=phaseGroup(p);if(group)return PHASE_GROUPS[group][0];let h=0;
  for(const ch of String(p))h=(h*131+ch.charCodeAt(0))>>>0;return PHPAL[h%PHPAL.length];}
 function dark(hex){if(hex[0]!=="#")return false;const v=parseInt(String(hex).slice(1),16);return .299*(v>>16)+.587*((v>>8)&255)+.114*(v&255)<140;}
 function fitText(t,w,g){g=g||ctx;t=String(t);if(w<10)return "";if(g.measureText(t).width<=w)return t;let lo=0,hi=t.length;
@@ -722,7 +730,7 @@ function launchRows(ids,cap){
 }
 function laneText(n){const l=D.lanes[n.lane];return l.label+(l.pid==null?"":" · PID "+l.pid);}
 let showGpus=false,showWarps=D.warps.length<=24,ready=false;
-const COLL={path:false,launches:false,counters:false};
+const COLL={rank:false,worker:false,path:false,launches:false,counters:false};
 const SUCC={};D.nodes.forEach((n,i)=>(n.preds||[]).forEach(p=>(SUCC[p]=SUCC[p]||[]).push(i)));
 // counter strips that stay below 1 % over the whole step are drawn as thin rows (no empty 0-100 % boxes)
 const FLAT=new Set();if(D.counters)D.counters.labels.forEach((l,i)=>{let mx=0;for(const s of D.counters.samples)
@@ -743,9 +751,9 @@ function groupHead(y,W,key,title,sub,open){ctx.fillStyle=T.grp;ctx.fillRect(0,y,
  if(sub){const w=ctx.measureText(tt).width;ctx.font=fnt(10);ctx.fillStyle=T.muted;ctx.fillText(sub,16+w,y+GH/2-1);}
  ctx.textBaseline="alphabetic";hits.push({x:0,y,w:W,h:GH-2,z:6,group:key,tip:"click: "+(open?"collapse":"expand")+" "+title});}
 // Single invocation: keep all timestamps in step coordinates until drawing the axis.
-function drawLaunch(n,W,ys,top,bottom){
+function drawLaunch(n,W,ys,header,top,bottom){
  const right=W-RPAD,lo=a=>Math.max(LEFT,X(a)),hi=b=>Math.min(right,X(b));
- const lane=D.lanes[n.lane],header=top-56,rank=D.meta.rank==null?"GPU activity":"rank "+D.meta.rank;
+ const lane=D.lanes[n.lane],rank=D.meta.rank==null?"GPU activity":"rank "+D.meta.rank;
  const gaps=D.gaps.map(([a,b])=>[Math.max(a,n.s),Math.min(b,n.e)]).filter(([a,b])=>b>a);
  const idle=gaps.reduce((v,[a,b])=>v+b-a,0);
  const text=(s,x,y,w,c=T.fg,size=11,bold=false)=>{
@@ -759,26 +767,37 @@ function drawLaunch(n,W,ys,top,bottom){
     f2(a-n.s)+" .. "+f2(b-n.s)+" µs from first CTA"});
  };
  ctx.fillStyle=T.grp;ctx.fillRect(0,header,W,29);
+ const fold=(key,label,x,y,h,tip)=>{
+  text((COLL[key]?"▸ ":"▾ ")+label,x,y+h/2+4,key==="rank"?100:LEFT-x-4,T.fg,12,true);
+  hits.push({x:0,y,w:LEFT,h,z:6,group:key,tip:(COLL[key]?"Expand ":"Collapse ")+tip});
+ };
+ const worker=/^worker\b/i.test(n.worker)?n.worker:"worker "+n.worker;
+ const detail=n.name+" · "+n.nt+" · "+laneText(n);
+ fold("rank",rank,8,header,29,rank+" · no compute in recorded scope");
+ text("no compute "+f2(idle)+" µs ("+pc(idle,n.e-n.s)+")",109,header+18,LEFT-114,RED,10);
+ const fg=dark(n.color)?"#fff":"#111";
+ bar(n.s,n.e,header+5,15,n.color,worker,detail,fg);
+ for(const [a,b] of gaps)bar(a,b,header+21,5,T.amber,null,"No compute in recorded scope");
+ if(COLL.rank)return;
  ctx.fillStyle=T.strip;ctx.fillRect(0,header+29,W,25);
- text(rank,10,header+18,97,T.fg,12,true);
- text("no compute "+f2(idle)+" µs ("+pc(idle,n.e-n.s)+")",101,header+18,LEFT-106,RED,10);
- text(n.name,16,header+45,LEFT-22,T.fg,11,true);
- bar(n.s,n.e,header+5,15,n.color,n.name+" · "+n.nt,n.name,dark(n.color)?"#fff":"#111");
- const context=lane.device==null&&lane.stream==null?"":laneText(n)+" · ";
- bar(n.s,n.e,header+33,15,T.res,context+n.jobs.length+" CTA job"+(n.jobs.length===1?"":"s")+(n.jobs.some(j=>j.note)?" · * sampled roles":""),laneText(n));
+ fold("worker",worker,20,header+29,25,worker+" · "+detail);
+ const context=lane.device==null&&lane.stream==null?"":" · "+laneText(n);
+ bar(n.s,n.e,header+34,14,n.color,worker+" · "+n.nt+context+(n.jobs.some(j=>j.note)?" · * sampled roles":""),detail,fg);
+ if(COLL.worker)return;
  for(const [a,b] of gaps){
-  bar(a,b,header+21,5,T.amber,null,"No compute");
   ctx.globalAlpha=T.amberA;bar(a,b,top,bottom-top,T.amber,null,null);ctx.globalAlpha=1;
  }
  const row=new Map();
  n.jobs.forEach((j,k)=>{
-  const y=ys[k],cy=y+6,ly=y+31;
+  const y=ys[k],cy=y+22,ly=y+44;
   ctx.fillStyle=T.rule;ctx.fillRect(0,y,W,1);
-  text(j.role,18,y+19,LEFT-87,T.fg,12,true);
-  text(j.ctaLabel,18,y+36,LEFT-87,T.muted,10);
-  hits.push({x:0,y,w:LEFT,h:51,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
+  ctx.font=fnt(11,true);
+  text(j.role,32,y+25,LEFT-95,T.fg,ctx.measureText(j.role).width>LEFT-95?10:11,true);
+  text(j.ctaLabel,32,y+43,LEFT-95,T.muted,10);
+  hits.push({x:0,y,w:LEFT,h:59,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
     (j.note?"\n"+j.note:"")+"\n"+laneText(n)});
-  for(const c of j.path_ctas)row.set(c,cy);
+  if(j.path_ctas.length)text("path",LEFT-55,y+15,53,RED,10,true);
+  for(const c of j.path_ctas)row.set(c,y+4);
   const rep=j.reps.find(r=>r.cs!=null||r.ls!=null)||j.reps[0];
   if(!rep)return;
   const desc=n.name+" · CTA "+rep.cta;
@@ -806,16 +825,16 @@ function drawLaunch(n,W,ys,top,bottom){
   const x=X(s.s),end=X(s.e);
   if(prev&&x>=LEFT&&x<=right){
    ctx.strokeStyle=RED;ctx.lineWidth=1.6;ctx.beginPath();ctx.moveTo(prev.x,prev.y);
-   ctx.lineTo(x,prev.y);ctx.lineTo(x,y+9);ctx.stroke();
+   ctx.lineTo(x,prev.y);ctx.lineTo(x,y+7);ctx.stroke();
   }
-  prev={x:end,y:y+9};
-  if(s.wp>0)bar(s.s-s.wp,s.s,y,19,P.producer,"waiting","Producer still working");
+  prev={x:end,y:y+7};
+  if(s.wp>0)bar(s.s-s.wp,s.s,y,15,P.producer,"waiting","Producer still working");
   const work=s.k==="work",color=work?RED:P[s.k]||T.res;
   const detail=work?"work":WNAME[s.k]||s.k;
   const label=f2(s.e-s.s)+(hi(s.e)-lo(s.s)>135?" · "+(work?"work":s.k):"");
-  bar(s.s,s.e,y,work?15:19,color,label,"CTA "+s.c+" · "+detail,work?"#fff":T.fg,k);
+  bar(s.s,s.e,y,15,color,label,"CTA "+s.c+" · "+detail,work?"#fff":T.fg,k);
   if(!work&&hi(s.e)>lo(s.s)){
-   ctx.strokeStyle=RED;ctx.lineWidth=1.4;ctx.strokeRect(lo(s.s),y,hi(s.e)-lo(s.s),19);
+   ctx.strokeStyle=RED;ctx.lineWidth=1.4;ctx.strokeRect(lo(s.s),y,hi(s.e)-lo(s.s),15);
   }
  });
 }
@@ -829,10 +848,10 @@ function draw(){
  let y=2;const L={};
  const hasPath=!one&&D.path.length>0;
  if(hasPath){L.path=y;y+=GH;if(!COLL.path){L.rib=y;y+=10+3+14+3+7+8;}}
- L.launches=y;y+=one?56:GH;const rowY=[];
- if(one){for(const j of focus.jobs){rowY.push(y);y+=52;}}
+ L.launches=y;y+=one?(COLL.rank?29:56):GH;const rowY=[],lanesTop=y;
+ if(one){if(!COLL.rank&&!COLL.worker)for(const j of focus.jobs){rowY.push(y);y+=60;}}
  else if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){rowY.push(y);y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
- const lanesTop=L.launches+(one?56:GH),lanesBottom=y;
+ const lanesBottom=y;
  const cn=D.counters,rc=D.rank_counters;
  const sh=l=>FLAT.has(l)?FLATH:(l==="dram_read_pct"?36:STRIPH);
  if(cn){L.counters=y;y+=GH;if(!COLL.counters){L.sy0=y+3;y=L.sy0+cn.labels.reduce((a,l)=>a+sh(l)+(FLAT.has(l)?2:STRIPGAP),0)+2;}}
@@ -882,7 +901,7 @@ function draw(){
    ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
     hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
  // ---- launches group
- if(one)drawLaunch(focus,W,rowY,lanesTop,lanesBottom);
+ if(one)drawLaunch(focus,W,rowY,L.launches,lanesTop,lanesBottom);
  else{
  groupHead(L.launches,W,"launches","Launches · CTA jobs",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
   " · thick: compute · thin: loader"+(PK.rows.some(g=>g.cta.endsWith(" *"))?" · * roles sampled":""),!COLL.launches);
@@ -1059,6 +1078,8 @@ function draw(){
     for(let q=0;q+1<pass.length;q++){const [k,t]=pass[q],[k2,t2]=pass[q+1];if(t2<=t||!vis(t,t2))continue;
      const nm=w.phases[k2]||String(k2),xa=clipL(X(t)),xb=clipR(X(t2));ctx.fillStyle=phCol(nm);
      ctx.fillRect(xa,y,Math.max(xb-xa,.4),WROW-1);
+     hits.push({x:xa,y,w:xb-xa,h:WROW,z:3,node:w.node,tip:n.name+" CTA "+w.cta+" warp "+r[0]+" ("+r[1]+")\n"+
+       nm+" · "+Math.round((t2-t)*1000)+" ns · ["+f2(t+axisShift())+", "+f2(t2+axisShift())+"] µs"});
      ctx.font=fnt(7);const tx=fitText(nm,xb-xa-2);if(tx){ctx.fillStyle=dark(phCol(nm))?"#fff":"#111";
       ctx.fillText(tx,xa+1,y+WROW/2);}}
     if(pass.length&&vis(pass[0][1],pass[pass.length-1][1]))hits.push({x:X(pass[0][1]),y,w:Math.max(X(pass[pass.length-1][1])-
@@ -1122,6 +1143,19 @@ function hist(h,col,lab){if(!h)return "";const c=h.c,mx=Math.max(1,...c),W=380,H
   fu(h.lo)+" µs</text><text x='"+W+"' y='"+(H+11)+"' font-size='10' text-anchor='end' fill='currentColor' opacity='.6'>"+fu(h.hi)+" µs</text>"+
   "<text x='"+W/2+"' y='"+(H+11)+"' font-size='10' text-anchor='middle' fill='currentColor' opacity='.6'>"+lab+"</text></svg>";return s;}
 const nlink=i=>"<a class='lnk' data-node='"+i+"'>"+esc(D.nodes[i].name)+"</a>";
+const signed=(v,d)=>Number.isFinite(v)?(v>0?"+":"")+v.toFixed(d):"—";
+function kernelTiming(n){
+ const ks=D.pert?.kernels||{};
+ const key=[n.name,n.kernel,n.kind].find(k=>k!=null&&Object.hasOwn(ks,k));
+ const v=key==null?null:ks[key],a=v?.unstamped_us,b=v?.stamped_us;
+ if(!Number.isFinite(a)||!Number.isFinite(b))
+  return "<p class='muted'>Kernel overhead · "+(!v?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
+ const delta=v.delta_us??(b-a),pct=a>0?(v.delta_pct??100*delta/a):null;
+ const hint="Median CUPTI duration · "+key+(v.n?" · samples "+v.n.join(" → "):"");
+ return '<p title="'+esc(hint)+'"><b>'+(v.stamped===false?"Control":"Kernel overhead")+"</b> · "+
+  a.toFixed(3)+" → "+b.toFixed(3)+" µs · "+signed(delta,3)+" µs ("+
+  (pct==null?"zero baseline":signed(pct,2)+"%")+")</p>";
+}
 function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  const segs=[];D.path.forEach((s,j)=>{if(s.n===i)segs.push(j);});
  const sp=Object.fromEntries(pathKinds.map(k=>[k,0]));let wp=0;const prods=new Map();
@@ -1136,6 +1170,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   (segs.length?"<span class='chip' style='color:"+RED+"'>on the critical path</span>":"<span class='chip'>not on the path</span>")+
   (n.opaque?"<span class='chip' title='no named phases: the map cannot see inside'>opaque</span>":"")+(n.comm?"<span class='chip'>communication</span>":"")+
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
+ h+=kernelTiming(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
   esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}
@@ -1172,9 +1207,6 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  if(D.counters&&!n.ctr)h+=sec("Counters during the launch","No overlapping samples","");
  if(D.counters&&n.ctr)h+=sec("Counters during the launch","Device mean · max, % of peak"+((n.e-n.s)*1000<D.counters.interval_ns?" · shorter than one sample, includes other work":""),
   barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+" · "+f1(n.counter_coverage_pct[q])+"% covered</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
- const pk=D.pert&&D.pert.kernels?(D.pert.kernels[n.name]||D.pert.kernels[n.kernel]||D.pert.kernels[n.kind]):null;
- if(pk)h+=sec("Perturbation","CUPTI, median","<div class='grid'>"+met("unstamped",f2(pk.unstamped_us),"µs")+met("stamped",f2(pk.stamped_us),"µs")+
-  met("delta",pk.delta_pct==null?"-":esc(pk.delta_pct),"%")+"</div>");
  const deps=n.preds||[],succ=SUCC[i]||[];
  h+=sec("Dependencies (edges)","",(deps.length?"<p style='margin:2px 0'>depends on: "+deps.slice(0,12).map(nlink).join(", ")+(deps.length>12?" …":"")+"</p>":"<p class='muted' style='margin:2px 0'>no incoming edges in the map</p>")+
   (succ.length?"<p style='margin:2px 0'>used by: "+succ.slice(0,12).map(nlink).join(", ")+(succ.length>12?" …":"")+"</p>":""));
@@ -1219,7 +1251,7 @@ function jump(dir){if(!qm.length){search();if(!qm.length)return;}qi=(qi+dir+qm.l
 function openLaunch(i){
  const n=D.nodes[i];if(!n||!n.jobs.length)return;
  if(focusId<0)priorWindow=[t0,t1];
- focusId=i;closePanel();chain=hl=null;rangeSel=null;$("sel").textContent="";$("rsel").textContent="";
+ COLL.rank=COLL.worker=false;focusId=i;closePanel();chain=hl=null;rangeSel=null;$("sel").textContent="";$("rsel").textContent="";
  $("b-back").hidden=false;
  const pad=Math.max((n.e-n.s)*.025,.001);t0=n.s-pad;t1=n.e+pad;req();
 }
