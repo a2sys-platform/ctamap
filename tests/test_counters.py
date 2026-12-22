@@ -172,7 +172,8 @@ def test_saved_samples_match_in_memory_json_across_batches(tmp_path, n):
 
 
 @pytest.mark.parametrize("release_code", [0, 201])
-def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch, release_code):
+@pytest.mark.parametrize("reuse", [False, True])
+def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch, release_code, reuse):
     from types import SimpleNamespace
     from ctamap import counter_capture
     events = []
@@ -224,7 +225,17 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
         ticks.append(len(ticks) * 123)
         return ticks[-1]
     monkeypatch.setattr(counter_capture.time, 'monotonic_ns', clock)
-    result = counter_capture.collect(tmp_path, [0, 1], 2000)
+    first = tmp_path / "first" if reuse else tmp_path
+    if reuse:
+        first.mkdir()
+        (first/'pm-start').touch()
+        (first/'disarm').touch()
+    result = counter_capture.collect(first, [0, 1], 2000, following=(tmp_path,) if reuse else ())
+    if reuse:
+        assert not (first/'pm-done').exists()
+        initial = json.loads((first/'pm-saved').read_text())
+        assert initial['worker_wall_ns']['cleanup'] == 0
+        assert all((first/name).exists() for name in initial['files'])
     assert events[-2:] == ['release 0', 'release 1']
     if release_code:
         assert result == 1 and not (tmp_path/'pm-done').exists()
@@ -232,7 +243,8 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
         return
     assert result == 0
     times = json.loads((tmp_path/'pm-done').read_text())['worker_wall_ns']
-    assert sum(times.values()) == ticks[-1] - ticks[0]
+    if not reuse:
+        assert sum(times.values()) == ticks[-1] - ticks[0]
     assert times['wait_for_trigger'] == 123
     assert times['decode'] == times['save'] == 246
     assert times['postprocess'] > 0
@@ -241,7 +253,8 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     assert timeline.t0 == [1200] and timeline.t1 == [1400]
     assert timeline.meta['pass'] == 'same'
     assert timeline.meta['alignment']['verified'] is False
-    assert events[:-2] == ['start', 'start', 'stop', 'stop', 'decode', 'decode', 'close', 'close']
+    capture = ['start', 'start', 'stop', 'stop', 'decode', 'decode']
+    assert events[:-2] == capture * (2 if reuse else 1) + ['close', 'close']
     assert (tmp_path/'counters-device-1.json').exists()
 
 
