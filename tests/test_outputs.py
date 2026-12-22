@@ -112,7 +112,8 @@ def test_viewer_rows_strips_and_phases():
     w13 = next(n for n in vm["nodes"] if n["name"] == "layers.12.ffn.moe.w13")
     # 3 CTAs with warp records (one role set) + 1401 without: one row, as Figure 13 draws it
     assert len(w13["jobs"]) == 1 and w13["jobs"][0]["n"] == 1404 and "warp records" in w13["jobs"][0]["note"]
-    assert w13["jobs"][0]["role"] == "compute + epilogue *"
+    assert w13["jobs"][0]["role"] == w13["kind"]
+    assert w13["jobs"][0]["ctaLabel"] == "CTAs 0-1403 · n=1404 *"
     assert sorted(w13["jobs"][0]["path_ctas"]) == [449, 616, 1093]
     rep = w13["jobs"][0]["reps"][0]
     assert [p[0] for p in rep["ph"]["compute"]][:3] == ["waited", "plan", "mma"]
