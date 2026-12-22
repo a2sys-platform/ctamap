@@ -335,8 +335,9 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     for m in re.finditer(r"\bCTAMAP_ROLES\s*\(", s):
         q = _match(s, m.end() - 1, "(", ")")
         roles += [x.strip() for x in s[m.end():q].split(",") if x.strip()]
-    if len(phases) > 24:
-        rep.findings.append(Finding("E010", 1, f"{len(phases)} named phases declared, at most 24"))
+    limit = 48 if re.search(r"(?m)^\s*#\s*define\s+CTAMAP_PACKED\s+1\b", s) else 24
+    if len(phases) > limit:
+        rep.findings.append(Finding("E010", 1, f"{len(phases)} named phases declared, at most {limit}"))
     funcs = _functions(s)
     waiters = {name for kind, name, _, _, a, b in funcs if kind == "device"
                and any(re.search(p, src[a:b]) for p in WAIT_PATTERNS)}

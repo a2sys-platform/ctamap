@@ -64,6 +64,11 @@ Set `movable: true` only for work known to be independent and ready by wait entr
 the wait and subsequent work, zero for a declared dependency, unknown without mobility evidence. It ignores
 resource contention. See `phase_flow` in summary JSON and the launch panel.
 
+For up to 48 timestamp-only CUDA phases, define `CTAMAP_PACKED 1` before the include and use
+`Slot(..., fmt="ctamap1-packed")`. Each word holds two timestamps; a presence bit distinguishes missing
+marks from rollover. Duration must be below 2³¹ ns per warp. ACC and direct stores require the normal format.
+`CTAMAP_ENTRY_CLOCK=1` skips the ordering load at START only; use only before any work, barrier or PDL wait.
+
 ## The macros (CUDA C++)
 
 ```cpp

@@ -59,6 +59,10 @@
 #define CTAMAP_HDR_WORDS 16
 #define CTAMAP_WARP_WORDS 32
 #define CTAMAP_MAX_NAMED 24
+#ifndef CTAMAP_PACKED
+#define CTAMAP_PACKED 0
+#endif
+#define CTAMAP_PACKED_MAGIC 0xC7A5
 #define CTAMAP_LANE_GT_START 29
 #define CTAMAP_LANE_GT_WAITED 30
 #define CTAMAP_LANE_GT_END 31
@@ -82,12 +86,12 @@
 #define CTAMAP_DIRECT 0  // comparisons only (tests/gpu/overhead.py): FIRST / ACC keep register semantics.
 #endif
 
-// ------------------------------------------------------------------ name lists (FOR_EACH up to 24 names)
+// ------------------------------------------------------------------ name lists (FOR_EACH up to 48 names)
 #define CTAMAP_CAT_(a, b) a##b
 #define CTAMAP_CAT(a, b) CTAMAP_CAT_(a, b)
 #define CTAMAP_NARG_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, \
-                     _22, _23, _24, N, ...) N
-#define CTAMAP_NARG(...) CTAMAP_NARG_(__VA_ARGS__, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, \
+                     _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, N, ...) N
+#define CTAMAP_NARG(...) CTAMAP_NARG_(__VA_ARGS__, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, \
                                       6, 5, 4, 3, 2, 1)
 #define CTAMAP_FE_1(m, x) m(x)
 #define CTAMAP_FE_2(m, x, ...) m(x) CTAMAP_FE_1(m, __VA_ARGS__)
@@ -113,6 +117,30 @@
 #define CTAMAP_FE_22(m, x, ...) m(x) CTAMAP_FE_21(m, __VA_ARGS__)
 #define CTAMAP_FE_23(m, x, ...) m(x) CTAMAP_FE_22(m, __VA_ARGS__)
 #define CTAMAP_FE_24(m, x, ...) m(x) CTAMAP_FE_23(m, __VA_ARGS__)
+#define CTAMAP_FE_25(m, x, ...) m(x) CTAMAP_FE_24(m, __VA_ARGS__)
+#define CTAMAP_FE_26(m, x, ...) m(x) CTAMAP_FE_25(m, __VA_ARGS__)
+#define CTAMAP_FE_27(m, x, ...) m(x) CTAMAP_FE_26(m, __VA_ARGS__)
+#define CTAMAP_FE_28(m, x, ...) m(x) CTAMAP_FE_27(m, __VA_ARGS__)
+#define CTAMAP_FE_29(m, x, ...) m(x) CTAMAP_FE_28(m, __VA_ARGS__)
+#define CTAMAP_FE_30(m, x, ...) m(x) CTAMAP_FE_29(m, __VA_ARGS__)
+#define CTAMAP_FE_31(m, x, ...) m(x) CTAMAP_FE_30(m, __VA_ARGS__)
+#define CTAMAP_FE_32(m, x, ...) m(x) CTAMAP_FE_31(m, __VA_ARGS__)
+#define CTAMAP_FE_33(m, x, ...) m(x) CTAMAP_FE_32(m, __VA_ARGS__)
+#define CTAMAP_FE_34(m, x, ...) m(x) CTAMAP_FE_33(m, __VA_ARGS__)
+#define CTAMAP_FE_35(m, x, ...) m(x) CTAMAP_FE_34(m, __VA_ARGS__)
+#define CTAMAP_FE_36(m, x, ...) m(x) CTAMAP_FE_35(m, __VA_ARGS__)
+#define CTAMAP_FE_37(m, x, ...) m(x) CTAMAP_FE_36(m, __VA_ARGS__)
+#define CTAMAP_FE_38(m, x, ...) m(x) CTAMAP_FE_37(m, __VA_ARGS__)
+#define CTAMAP_FE_39(m, x, ...) m(x) CTAMAP_FE_38(m, __VA_ARGS__)
+#define CTAMAP_FE_40(m, x, ...) m(x) CTAMAP_FE_39(m, __VA_ARGS__)
+#define CTAMAP_FE_41(m, x, ...) m(x) CTAMAP_FE_40(m, __VA_ARGS__)
+#define CTAMAP_FE_42(m, x, ...) m(x) CTAMAP_FE_41(m, __VA_ARGS__)
+#define CTAMAP_FE_43(m, x, ...) m(x) CTAMAP_FE_42(m, __VA_ARGS__)
+#define CTAMAP_FE_44(m, x, ...) m(x) CTAMAP_FE_43(m, __VA_ARGS__)
+#define CTAMAP_FE_45(m, x, ...) m(x) CTAMAP_FE_44(m, __VA_ARGS__)
+#define CTAMAP_FE_46(m, x, ...) m(x) CTAMAP_FE_45(m, __VA_ARGS__)
+#define CTAMAP_FE_47(m, x, ...) m(x) CTAMAP_FE_46(m, __VA_ARGS__)
+#define CTAMAP_FE_48(m, x, ...) m(x) CTAMAP_FE_47(m, __VA_ARGS__)
 #define CTAMAP_FOR_EACH(m, ...) CTAMAP_CAT(CTAMAP_FE_, CTAMAP_NARG(__VA_ARGS__))(m, __VA_ARGS__)
 #define CTAMAP_PH_ENUM_(x) ctamap_ph_##x,
 #define CTAMAP_ROLE_ENUM_(x) ctamap_role_##x,
@@ -165,7 +193,7 @@ __device__ __forceinline__ unsigned warp() {
 }
 // word 0 of the warp record without the role: magic | cta id mod 2^16 | %smid
 __device__ __forceinline__ long long ident(unsigned id) {
-  return (long long)(((unsigned long long)CTAMAP_WARP_MAGIC << 48) | ((unsigned long long)(id & 0xFFFFu) << 32) |
+  return (long long)(((unsigned long long)(CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC) << 48) | ((unsigned long long)(id & 0xFFFFu) << 32) |
                      ((unsigned long long)smid() << 16));
 }
 // word offset of lane ln's record word from the stamp pointer; ~0u for warps that record nothing
@@ -200,14 +228,35 @@ __device__ __forceinline__ void keep(long long* buf, St& s, unsigned L, long lon
   s.r = sel(s.r, s.ln, L, v);
   direct(buf, s, L, v);
 }
+#if CTAMAP_PACKED
+#if CTAMAP_DIRECT
+#error "packed marks require register storage"
+#endif
+// Preserve both the partner mark and the identity/anchor lanes. Zero means absent.
+__device__ __forceinline__ void phase(long long*, St& s, unsigned L, long long v, bool first = false) {
+  unsigned lo = (unsigned)s.r, hi = (unsigned)((unsigned long long)s.r >> 32);
+  const unsigned mark = (unsigned)v | 0x80000000u;
+  if (L < CTAMAP_LANE_GT_START && s.ln == L && (!first || !lo)) lo = mark;
+  if (L >= CTAMAP_LANE_GT_START && s.ln + CTAMAP_MAX_NAMED == L && (!first || !hi)) hi = mark;
+  s.r = (long long)(((unsigned long long)hi << 32) | lo);
+}
+#else
+__device__ __forceinline__ void phase(long long* buf, St& s, unsigned L, long long v) {
+  keep(buf, s, L, v);
+}
+#endif
 __device__ __forceinline__ void keep_first(long long* buf, St& s, unsigned L, long long v) {
+#if CTAMAP_PACKED
+  phase(buf, s, L, v, true);
+#else
   s.r = sel(s.r, s.ln, s.r == 0 ? L : 32u, v);
+#endif
   direct(buf, s, L, v);
 }
 // Only the lane owning this word needs its first timestamp. Skip later reads without changing
 // the ordered timer, record layout, or ACC coverage.
 __device__ __forceinline__ void mark_first(long long* buf, St& s, unsigned L) {
-#if CTAMAP_DIRECT
+#if CTAMAP_DIRECT || CTAMAP_PACKED
   keep_first(buf, s, L, now(buf));  // preserve the diagnostic direct-store mode
 #else
   if (s.ln == L && s.r == 0) s.r = now(buf);
@@ -235,7 +284,13 @@ __device__ __forceinline__ St begin(long long* buf) {
   s.o = ~0u;
   s.on = CTAMAP_GUARD ? warp() < (unsigned)CTAMAP_WARPS : true;
   const long long c = clk();
+#if defined(CTAMAP_ENTRY_CLOCK) && CTAMAP_ENTRY_CLOCK
+  // Only before any user work, barrier, or PDL wait. All subsequent reads stay ordered.
+  long long g;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g) :: "memory");
+#else
   const long long g = now(buf);
+#endif
   s.r = sel(s.r, s.ln, 1, c);
   s.r = sel(s.r, s.ln, CTAMAP_LANE_GT_START, g);
 #if CTAMAP_EARLY
@@ -260,7 +315,7 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_PHASES(...)                                                                          \
   enum ctamap_phase_ids_ : int { ctamap_ph__base_ = 3, CTAMAP_FOR_EACH(CTAMAP_PH_ENUM_, __VA_ARGS__) \
                                  ctamap_ph__end_ };                                                  \
-  static_assert(ctamap_ph__end_ - 4 <= CTAMAP_MAX_NAMED, "ctamap: at most 24 named phases");         \
+  static_assert(ctamap_ph__end_ - 4 <= CTAMAP_MAX_NAMED * (1 + CTAMAP_PACKED), "ctamap: too many phases");         \
   __device__ const char ctamap_phase_names[] = #__VA_ARGS__
 #define CTAMAP_ROLES(...)                                                                    \
   enum ctamap_role_ids_ : int { CTAMAP_FOR_EACH(CTAMAP_ROLE_ENUM_, __VA_ARGS__) ctamap_role__end_ }; \
@@ -290,17 +345,17 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
              ctamap::keep(ctamap_buf, ctamap_s, CTAMAP_LANE_GT_WAITED, ctamap::now(ctamap_buf)))
 #define CTAMAP_MAIN(dep) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 3, ctamap::now_after(dep, ctamap_buf)))
 #define CTAMAP_ROLE(name) CTAMAP_ON_(ctamap::keep_role(ctamap_s, (long long)(ctamap_role_##name) + 1))
-#define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+#define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 #define CTAMAP_PHASE_LAST(name) CTAMAP_PHASE(name)
 #define CTAMAP_PHASE_FIRST(name) \
   CTAMAP_ON_(ctamap::mark_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
 #define CTAMAP_PHASE_AFTER(name, dep) \
-  CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now_after(dep, ctamap_buf)))
+  CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now_after(dep, ctamap_buf)))
 // phase number (ctamap_ph_<name0> + i) for a runtime i: names declared consecutively (arrive0, arrive1, ...)
 #define CTAMAP_PHASE_AT(name0, i)                                                                  \
   CTAMAP_ON_(const unsigned ctamap_l_ = 1u + (unsigned)(ctamap_ph_##name0) + (unsigned)(i);        \
-             if (ctamap_l_ < (unsigned)CTAMAP_LANE_GT_START)                                       \
-                 ctamap::keep(ctamap_buf, ctamap_s, ctamap_l_, ctamap::now(ctamap_buf)))
+             if (ctamap_l_ >= 5 && ctamap_l_ < (unsigned)ctamap_ph__end_)                                       \
+                 ctamap::phase(ctamap_buf, ctamap_s, ctamap_l_, ctamap::now(ctamap_buf)))
 // guarded forms for loops: the mark (and its clock read) runs only where cond is true; cond must be warp-uniform.
 // FIRST once: CTAMAP_PHASE_IF(x, i == 0); LAST once: CTAMAP_PHASE_IF(x, i == n - 1); sampled ACC every 4th pass:
 // CTAMAP_ACC_BEGIN_IF(x, (i & 3) == 0) ... CTAMAP_ACC_END_IF(x, (i & 3) == 0) (the record's count says how many).
@@ -323,9 +378,9 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 // communication marks (docs/instrumenting-kernels.md "Communication kernels"): phases sent / wait / received, declared
 // in CTAMAP_PHASES; never inside a spin / poll loop. Level 1 marks (the cross-GPU clock fit and the wait split need
 // them), register-held like every mark. sent / received keep the last pass of a chunk loop, wait the first.
-#define CTAMAP_SENT() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_sent), ctamap::now(ctamap_buf)))
+#define CTAMAP_SENT() CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_sent), ctamap::now(ctamap_buf)))
 #define CTAMAP_WAIT() CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_wait), ctamap::now(ctamap_buf)))
-#define CTAMAP_RECEIVED() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_received), ctamap::now(ctamap_buf)))
+#define CTAMAP_RECEIVED() CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_received), ctamap::now(ctamap_buf)))
 // _IF: only where the warp-uniform cond holds (e.g. "this warp moves data": a warp without a chunk records nothing)
 #define CTAMAP_SENT_IF(cond) \
   do {                       \
@@ -405,4 +460,16 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #else
 #define CTAMAP_ACC_BEGIN_FIRST(name, first) ((void)0)
 #define CTAMAP_ACC_END_FIRST(name, first) ((void)0)
+#endif
+
+
+#if defined(CTAMAP) && CTAMAP && CTAMAP_PACKED && CTAMAP_LEVEL >= 3
+#undef CTAMAP_ACC_BEGIN
+#undef CTAMAP_ACC_END
+#undef CTAMAP_ACC_BEGIN_FIRST
+#undef CTAMAP_ACC_END_FIRST
+#define CTAMAP_ACC_BEGIN(...) static_assert(false, "packed phases do not support ACC")
+#define CTAMAP_ACC_END(...) CTAMAP_ACC_BEGIN()
+#define CTAMAP_ACC_BEGIN_FIRST(...) CTAMAP_ACC_BEGIN()
+#define CTAMAP_ACC_END_FIRST(...) CTAMAP_ACC_BEGIN()
 #endif
