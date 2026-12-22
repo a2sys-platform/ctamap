@@ -79,11 +79,13 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
         }
 #endif
     }
-    if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2+1]=timer_after(a+b+c+d);
+    // Keep the reference store and lane reconvergence outside the measured gap.
+    const auto reference_end = timer_after(a+b+c+d);
     if (phase==0) CTAMAP_PHASE_AFTER(compute0, a+b+c+d);
     if (phase==1) CTAMAP_PHASE(memory0);
     if (phase==2) CTAMAP_PHASE_AFTER(compute1, a+b+c+d);
     if (phase==3) CTAMAP_PHASE(memory1);
+    if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2+1]=reference_end;
   }
   y[blockIdx.x*blockDim.x+threadIdx.x]=a+b+c+d;
   CTAMAP_END();
