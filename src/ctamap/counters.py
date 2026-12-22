@@ -108,6 +108,9 @@ def evidence(c: Mapping, span_us=None) -> dict:
         if gaps:
             warnings.append("PM coverage is partial. Hatched counter intervals are unmeasured, not zero.")
     return {"unmeasured_us": gaps, "metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+            "scope_note": ("Device-wide samples, not per CTA. SM active is not compute throughput. "
+                           "Tensor and FMA pipes cover only their own operations. "
+                           "DRAM read and write percentages are separate, not total HBM utilization."),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "dropped_samples": dropped, "excluded_sample_count": excluded,
             "missing_metrics": missing, "warnings": warnings}

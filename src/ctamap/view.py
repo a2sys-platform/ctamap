@@ -586,8 +586,7 @@ function summary(){
 function notesHTML(){
  const t=D.totals,parts=pathKinds.filter(k=>t[k]!=null).map(k=>k+" "+f1(t[k]));
  let h="<h4>Legend</h4><canvas id='leg'></canvas><h4>This map</h4>";
- if(D.counters){h+="<h4>Counter evidence</h4><p>Device-wide samples; SM active is not compute throughput. "+
-  "Tensor-pipe activity does not cover every compute unit.</p>";
+ if(D.counters){h+="<h4>Counter evidence</h4><p>"+esc(D.counters.evidence?.scope_note||"")+"</p>";
   const ev=D.counters.evidence||{};
   for(const message of ev.warnings||[])h+="<p class='warn'>"+esc(message)+"</p>";
   if(ev.alignment)h+="<p>Alignment: "+esc(JSON.stringify(ev.alignment))+"</p>";}
@@ -735,7 +734,7 @@ const COLL={rank:false,worker:false,path:false,launches:false,counters:false};
 const SUCC={};D.nodes.forEach((n,i)=>(n.preds||[]).forEach(p=>(SUCC[p]=SUCC[p]||[]).push(i)));
 // counter strips that stay below 1 % over the whole step are drawn as thin rows (no empty 0-100 % boxes)
 const FLAT=new Set();if(D.counters)D.counters.labels.forEach((l,i)=>{let mx=0;for(const s of D.counters.samples)
- if(s[2+i]!=null)mx=Math.max(mx,+s[2+i]);if(mx<1)FLAT.add(l);});
+ if(s[2+i]!=null)mx=Math.max(mx,+s[2+i]);if(mx<1&&!D.counters.evidence.unmeasured_us[l])FLAT.add(l);});
 const width=()=>Math.max(600,$("wrap").clientWidth||window.innerWidth);
 let pxu=1;const X=t=>LEFT+(t-t0)*pxu,tAt=x=>t0+(x-LEFT)/pxu;
 function ticks(W){const shift=axisShift(),span=t1-t0;let tick=1e-3;for(const t of [.001,.002,.005,.01,.02,.05,.1,.2,.5,1,2,5,10,20,50,100,200,500,1e3,2e3,5e3,1e4,2e4,5e4,1e5,2e5,5e5])
@@ -1059,7 +1058,7 @@ function draw(){
    ctx.fillStyle=T.amber;ctx.globalAlpha=T.amberA*.6;
    for(const [a,b] of D.gaps)if(vis(a,b)&&(b-a)*pxu>=3){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,L.sy0,w,stripsBottom-L.sy0);}
    ctx.globalAlpha=1;
-   cn.labels.forEach((l,i)=>{const h=sh(l);strip(cn,i,yy,h,scol(l,i),slab(l)+" %"+(FLAT.has(l)?" (<1% all step)":""),FLAT.has(l));
+   cn.labels.forEach((l,i)=>{const h=sh(l);strip(cn,i,yy,h,scol(l,i),slab(l)+" %"+(FLAT.has(l)?" (<1% measured)":""),FLAT.has(l));
     yy+=h+(FLAT.has(l)?2:STRIPGAP);});}}
  // ---- every GPU's strips: collapsed = one DRAM-read heat row per GPU; expanded = DRAM read, SM, tensor per GPU
  if(ranks.length){groupHead(L.gpus,W,"gpus","Every GPU on this axis",ranks.length+" GPUs"+(showGpus?" · DRAM read, SM active, tensor":

@@ -43,7 +43,7 @@ def capture_model(run):
             errors.append(f"{path.name}: {exc}")
             continue
         strips = timeline.strips(origin, span * 1000)
-        provenance = evidence(strips)
+        provenance = evidence(strips, span)
         # These are the original PM timestamps, not an inferred offset or a separate-run warp.
         counters.append({"gpu": timeline.meta.get("device"), "source": path.name,
                          **strips, "evidence": provenance})
@@ -128,15 +128,26 @@ function draw(){const W=canvas.clientWidth,H=TOP+ROW*D.lanes.length+54*tracks.le
  tracks.forEach(({c,label,index},i)=>{const y=TOP+ROW*D.lanes.length+54*i;
  ctx.fillStyle='#141b24';ctx.fillRect(0,y,LEFT,54);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${c.gpu} ${label}`,12,y+15);
  ctx.fillStyle='#9aa9ba';ctx.fillText(`0–100% · ${(c.interval_ns||0)/1000} µs/sample`,12,y+31);
- ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,50);ctx.clip();ctx.fillStyle=label.startsWith('dram')?'#56b9e9':'#d89eea';
+ ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,50);ctx.clip();
+ for(const r of c.evidence.unmeasured_us?.[label]||[]){
+  const a=x(Math.max(lo,r[0])),b=x(Math.min(hi,r[1]));if(b<=a)continue;
+  ctx.save();ctx.beginPath();ctx.rect(a,y,b-a,50);ctx.clip();ctx.strokeStyle='#566579';ctx.beginPath();
+  for(let u=a-50;u<b;u+=7){ctx.moveTo(u,y+50);ctx.lineTo(u+50,y);}ctx.stroke();ctx.restore();
+  hits.push({x:a,e:b,y,height:50,row:r,counter:{gpu:c.gpu,label,value:null,evidence:c.evidence}});
+ }
+ ctx.fillStyle=label.startsWith('dram')?'#56b9e9':'#d89eea';
  for(const r of c.samples){if(r[1]<lo||r[0]>hi)continue;const value=r[index+2];if(value==null||!Number.isFinite(value))continue;
  const height=Math.max(0,Math.min(100,value))*.4;ctx.fillRect(x(r[0]),y+46-height,Math.max(.5,x(r[1])-x(r[0])),height);
- hits.push({x:x(r[0]),e:Math.max(x(r[0])+2,x(r[1])),y,height:50,row:r,counter:{gpu:c.gpu,label,value,evidence:c.evidence}});}
+ hits.push({x:Math.max(LEFT,x(r[0])),e:Math.min(LEFT+width,x(r[1])),y,height:50,row:r,counter:{gpu:c.gpu,label,value,evidence:c.evidence}});}
  ctx.restore();});
  $('#range').textContent=`${lo.toFixed(1)}–${hi.toFixed(1)} µs`;
 }
-function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;return hits.findLast(h=>x>=h.x&&x<=h.e&&y>=h.y&&y<h.y+(h.height||ROW));}
-function counterText(h){return `GPU ${h.counter.gpu} · ${h.counter.label}: ${h.counter.value.toFixed(2)}% · sample ${h.row[0].toFixed(3)}–${h.row[1].toFixed(3)} µs · device-wide, not attributable to one CTA`+((h.counter.evidence.warnings||[]).length?' · '+h.counter.evidence.warnings.join(' '):'');}
+function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;return hits.findLast(h=>x>=h.x&&x<h.e&&y>=h.y&&y<h.y+(h.height||ROW));}
+function counterText(h){
+ const {gpu,label,value,evidence}=h.counter;
+ const time=`${h.row[0].toFixed(3)}–${h.row[1].toFixed(3)} µs`;
+ if(value==null)return `GPU ${gpu} · ${label}: unmeasured · ${time}`;
+ return `GPU ${gpu} · ${label}: ${value.toFixed(2)}% · sample ${time} · ${evidence.scope_note}`+((evidence.warnings||[]).length?' · '+evidence.warnings.join(' '):'');}
 function inspect(h){if(!h)return;if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;matchMap(l,r);draw();}
 canvas.addEventListener('wheel',e=>{e.preventDefault();const b=canvas.getBoundingClientRect(),fraction=Math.max(0,Math.min(1,(e.clientX-b.left-LEFT)/(b.width-LEFT-20)));zoom(Math.exp(e.deltaY*.002),lo+(hi-lo)*fraction);},{passive:false});
 canvas.addEventListener('pointerdown',e=>{down={x:e.clientX,lo,hi,moved:false};canvas.setPointerCapture(e.pointerId);});

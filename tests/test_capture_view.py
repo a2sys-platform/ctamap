@@ -33,6 +33,8 @@ def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
     model = capture_model(tmp_path)
     assert model['counters'][0]['samples'] == [[2.0, 4.0, 71]]
     assert model['counters'][0]['evidence']['pass'] == 'same'
+    assert model['counters'][0]['evidence']['unmeasured_us'] == {'dram_read_pct': [[0, 2], [4, 10]]}
+    assert 'not total HBM' in model['counters'][0]['evidence']['scope_note']
     assert any('not been validated' in error for error in model['errors'])
     page = render_capture(tmp_path, model=model)
     assert 'let tracks=D.counters.flatMap' in page
@@ -42,6 +44,7 @@ def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
     save(timeline, str(tmp_path/'counters-device-0.json'))
     model = capture_model(tmp_path)
     assert model['counters'][0]['samples'] == []
+    assert model['counters'][0]['evidence']['unmeasured_us'] == {'dram_read_pct': [[0, 10]]}
     assert any('no offset inferred' in error for error in model['errors'])
 
 
