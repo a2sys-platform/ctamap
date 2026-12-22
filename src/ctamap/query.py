@@ -679,6 +679,8 @@ def _coords(cta: int, grid) -> tuple:
 def _sm_index(m: Mapping) -> dict:
     by: dict = defaultdict(list)
     for n in m.get("nodes", []):
+        if MI.is_cupti_only(n):
+            continue
         for c in n.get("ctas", []):
             if c[1] is not None and c[1] >= 0 and c[5] is not None:
                 by[c[1]].append((c[5], n["name"], c[0], c[2]))
@@ -730,7 +732,8 @@ def ctas_query(m: Mapping, flt: Filter, launch: Optional[str] = None, group_by: 
                 continue
             w = c[3]
             x, y, z = _coords(c[0], n.get("grid"))
-            recs.append({"node": n["name"], "cta": c[0], "sm": c[1], "x": x, "y": y, "z": z, "job": job_of.get(c[0]),
+            recs.append({"node": n["name"], "cta": c[0], "sm": c[1] if c[1] is not None and c[1] >= 0 else None,
+                         "x": x, "y": y, "z": z, "job": job_of.get(c[0]),
                          "start": c[2] - t0, "waited": None if w is None else w - t0, "main": None if c[4] is None else c[4] - t0,
                          "end": c[5] - t0, "wait": None if w is None else w - c[2],
                          "work": None if w is None else c[5] - w, "dur": c[5] - c[2],
@@ -742,12 +745,14 @@ def ctas_query(m: Mapping, flt: Filter, launch: Optional[str] = None, group_by: 
     metrics = ("start", "wait", "work", "end")
     grows = []
     for k, rs in sorted(groups.items(), key=lambda kv: sort_key(kv[0])):
-        d = {"group": k, "ctas": len(rs), "sms": len({r["sm"] for r in rs})}
+        sms = {r["sm"] for r in rs}
+        d = {"group": k, "ctas": len(rs), "sms": None if None in sms else len(sms)}
         for mt in metrics:
             v = [r[mt] for r in rs if r[mt] is not None]
             d[mt] = {"n": len(v), "p10": pct(v, 10), "p50": pct(v, 50), "p90": pct(v, 90), "max": _r(max(v, default=None))}
         grows.append(d)
-    per_sm = Counter(Counter((r["node"], r["sm"]) for r in recs).values())
+    incomplete = {r["node"] for r in recs if r["sm"] is None}
+    per_sm = Counter(Counter((r["node"], r["sm"]) for r in recs if r["node"] not in incomplete).values())
     med = {}
     for mt in metrics:
         values = [r[mt] for r in recs if r[mt] is not None]
@@ -770,12 +775,15 @@ def ctas_query(m: Mapping, flt: Filter, launch: Optional[str] = None, group_by: 
         dom = max(why, key=lambda k2: why[k2] or 0)
         reason = {"start_excess_us": "started late" + (f" (SM {r['sm']} slot: {holder['node']} cta {holder['cta']} "
                                                          f"ended {holder['ended_before_us']} µs before)" if holder
+                                                        else " (SM unknown)" if r["sm"] is None
                                                         else " (no nearby recorded CTA end on this SM)"),
                   "wait_excess_us": "longer start-to-release interval",
                   "work_excess_us": "longer release-to-end interval"}[dom] if (why[dom] or 0) > 0 else "no positive measured excess"
         lrows.append({k2: (_r(v2) if isinstance(v2, float) else v2) for k2, v2 in r.items() if k2 != "abs_start"}
                      | why | {"slot_holder": holder, "reason": reason})
     note = "Work is elapsed time after release, including internal waits, not compute time."
+    if incomplete:
+        note += f" Missing SM IDs: {len(incomplete)} launches excluded from CTAs per SM."
     missing = sum(r["waited"] is None for r in recs)
     if missing:
         note += f" Missing release: {missing} CTAs excluded from wait and work statistics."
@@ -810,7 +818,7 @@ def render_ctas(d: Mapping) -> str:
          "end, end = CTA end; p10/p50/p90/max over the CTAs of the group",
          "CTAs per SM (per launch; most frequent first): " + ", ".join(
              f"{k} on {v} SMs" for k, v in sorted(d["ctas_per_sm"].items(), key=lambda kv: -kv[1])[:8])
-         + (" ..." if len(d["ctas_per_sm"]) > 8 else "")]
+         + (" ..." if len(d["ctas_per_sm"]) > 8 else "" if d["ctas_per_sm"] else "unavailable")]
     if d["cupti_only"]:
         L.append(f"skipped (CUPTI interval only, no CTA records): {', '.join(d['cupti_only'][:10])}")
     W = _w([str(g["group"]) if g["group"] != "unrecorded" else "unrecorded (no warp rows)" for g in d["groups"]], 6,
@@ -821,7 +829,7 @@ def render_ctas(d: Mapping) -> str:
     for g in d["groups"]:
         c = lambda mt, ks: "/".join(_f(g[mt][k], ".2f", 1) for k in ks)  # noqa: E731
         gname = "unrecorded (no warp rows)" if g["group"] == "unrecorded" else g["group"]
-        L.append(f"  {_cut(gname, W):<{W}} {g['ctas']:>6} {g['sms']:>4} | {c('start', ('p50', 'p90', 'max')):>20} | "
+        L.append(f"  {_cut(gname, W):<{W}} {g['ctas']:>6} {_f(g['sms'], '4d', 4)} | {c('start', ('p50', 'p90', 'max')):>20} | "
                  f"{c('wait', ('p50', 'p90', 'max')):>20} | {c('work', ('p10', 'p50', 'p90', 'max')):>27} | "
                  f"{c('end', ('p10', 'p50', 'p90', 'max')):>27}")
     L += _more(d["n_groups"], len(d["groups"]))
@@ -835,7 +843,7 @@ def render_ctas(d: Mapping) -> str:
         for r in d["late"]:
             L.append(f"  {_cut(r['node'], N):<{N}} {r['cta']:>5}{'P' if r['on_path'] else ' '} "
                      f"{(f'{r[chr(120)]},{r[chr(121)]},{r[chr(122)]}' if r['x'] is not None else '-'):>11} "
-                     f"{r['sm']:>4} {r['start']:>7.2f} "
+                     f"{_f(r['sm'], '4d', 4)} {r['start']:>7.2f} "
                      f"{_f(r['wait'], '7.2f', 7)} {_f(r['work'], '7.2f', 7)} {r['end']:>7.2f} {r['start_excess_us']:>+7.2f} "
                      f"{_f(r['wait_excess_us'], '+7.2f', 7)} {_f(r['work_excess_us'], '+7.2f', 7)}  {r['reason']}")
     return "\n".join(L)

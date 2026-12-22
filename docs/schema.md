@@ -172,7 +172,8 @@ launch on the path: `name`, `kind`, `op`, `layer`, `send`, `skew`, `late`, `tran
 `late` (`node`, `cta`, `sm`, `x`, `y`, `z` grid coordinates, `job`, `start`, `waited`, `main`, `end`, `wait`, `work`,
 `dur`, `on_path`, `start_excess_us`, `wait_excess_us`, `work_excess_us` (vs the median CTA), `slot_holder` (`node`,
 `cta`, `ended_before_us`: the CTA that left the SM within 2 µs before this one started, or null), `reason`). Times are
-relative to each launch's first CTA start.
+relative to each launch's first CTA start. Missing SM IDs make group `sms` null and exclude the affected
+launch from `ctas_per_sm`, not from timing statistics.
 
 Per metric, `full_bin_count` and `full_bin_mean` count each valid device sample once per row and weight it by duration.
 A sample must fit inside an individual interval after the stamp-clock margin. `full_bin_pct` measures coverage of

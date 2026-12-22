@@ -459,3 +459,15 @@ def test_during_distinguishes_launch_overlap_from_shared_residency(ref_sm, other
     assert o["overlap_us"] == 7
     assert (o["live_at_start"], o["shared_sms"], o["sms"]) == expected
     assert "7.00" in Q.render_launches(d)
+
+
+@pytest.mark.parametrize("unknown", [None, -1])
+def test_partial_sm_evidence_keeps_ctas_but_does_not_invent_an_sm(unknown):
+    m = _late_map()
+    node = next(n for n in m["nodes"] if n["name"] == "l1.late")
+    node["ctas"][1][1] = unknown
+    d = Q.ctas_query(m, Q.Filter(), launch="l1.late", group_by="none")
+    assert d["ctas"] == 2 and not d["ctas_per_sm"]
+    assert d["groups"][0]["sms"] is None
+    assert d["late"][0]["sm"] is None and d["late"][0]["slot_holder"] is None
+    assert "SM unknown" in Q.render_ctas(d)
