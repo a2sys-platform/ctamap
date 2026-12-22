@@ -165,18 +165,34 @@ class Timeline:
         CUPTI can return a first sample spanning the idle gap since the previous acquisition.
         Clipping its interval would falsely attribute the whole sample's counter value to this run.
         """
-        rejected, keep = [], []
-        for i, (a, b, values) in enumerate(zip(self.t0, self.t1, self.values)):
-            if begin_ns <= a < b <= end_ns:
-                keep.append(i)
-            else:
-                rejected.append({"index": i, "start_ns": a, "end_ns": b, "values": [_finite(x) for x in values],
-                                 "reason": "outside acquisition bounds"})
+        # Known capture bounds supersede clean()'s median heuristic, which can
+        # discard valid samples at either end of a long or sparse capture.
+        rejected = []
+        invalid = 0
+        keep = None
+        for i, (a, b) in enumerate(zip(self.t0, self.t1)):
+            if a > 0 and begin_ns <= a < b <= end_ns:
+                if keep is not None:
+                    keep.append(i)
+                continue
+            if keep is None:
+                keep = list(range(i))
+            bad = a <= 0 or b <= a
+            if bad:
+                invalid += 1
+                if len(self.meta.setdefault("invalid_samples", [])) >= 16:
+                    continue
+            target = self.meta["invalid_samples"] if bad else rejected
+            target.append({"index": i, "start_ns": a, "end_ns": b,
+                           "values": [_finite(x) for x in self.values[i]],
+                           "reason": "invalid timestamp" if bad else "outside acquisition bounds"})
         self.meta.update(acquisition_begin_ns=begin_ns, acquisition_end_ns=end_ns,
+                         dropped_samples=self.meta.get("dropped_samples", 0) + invalid,
                          excluded_samples=rejected)
-        self.t0 = [self.t0[i] for i in keep]
-        self.t1 = [self.t1[i] for i in keep]
-        self.values = [self.values[i] for i in keep]
+        if keep is not None:
+            self.t0 = [self.t0[i] for i in keep]
+            self.t1 = [self.t1[i] for i in keep]
+            self.values = [self.values[i] for i in keep]
 
     @classmethod
     def from_json(cls, d: Mapping) -> "Timeline":
@@ -599,7 +615,6 @@ class PmSampler:
                       [list(vals[i * m:(i + 1) * m]) for i in range(k)], self.interval_ns,
                       overflow=bool(L.pms_overflow(self.h)),
                       meta={"device": self.device, "scope": "device", **self.selection})
-        tl.clean()
         tl.trim_to_acquisition(self._begin_ns, self._end_ns)
         return tl
 

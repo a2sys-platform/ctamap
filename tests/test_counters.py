@@ -387,3 +387,14 @@ def test_bracket_clocks_without_tracing_workload(tmp_path, monkeypatch):
         attach_sampled_counters(tmp_path, dict(doc, _origin_ns=5000), probes, {})
     with pytest.raises(ValueError, match='consistent offset'):
         attach_sampled_counters(tmp_path, doc, dict(probes, stamps=[100, 5000]), {})
+
+
+def test_acquisition_preserves_sparse_samples_and_raw_rejection_indices():
+    t = 150_000_000_000
+    tl = counters.Timeline(["m"], ["read"], [0, 1, 100, t, t+5], [1, 20, 110, t+1, t+4],
+                           [[None], [90], [35], [70], [25]])
+    tl.trim_to_acquisition(100, t+10)
+    assert tl.t0 == [100, t] and tl.values == [[35], [70]]
+    assert tl.meta["dropped_samples"] == 2
+    assert [r["index"] for r in tl.meta["invalid_samples"]] == [0, 4]
+    assert [r["index"] for r in tl.meta["excluded_samples"]] == [1]
