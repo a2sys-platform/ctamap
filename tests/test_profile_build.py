@@ -115,3 +115,14 @@ def test_summary_failure_cannot_be_reported_as_a_successful_profile(tmp_path, mo
         outputs(tmp_path, 'step', level0_map([kernel('a', 7, 1000, 2000)], 'step', {}))
     assert (tmp_path / 'step.map.json.gz').is_file()  # evidence retained
     assert not (tmp_path / 'step.summary.json').exists()
+
+
+def test_process_local_stream_ids_cannot_create_cross_process_edges():
+    from ctamap.profile_build import steps_of
+    rows = [dict(kernel('a', 7, 1000, 4000), pid=10),
+            dict(kernel('b', 7, 1100, 2000), pid=20),
+            dict(kernel('c', 7, 4100, 5000), pid=10, correlation=2)]
+    _, steps = steps_of(rows, 20000)
+    assert [[r['name'] for r in step] for step in steps] == [['a', 'c'], ['b']]
+    with pytest.raises(ValueError, match='multiple processes'):
+        level0_map(rows, 'step', {})

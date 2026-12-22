@@ -90,15 +90,23 @@ def steps_of(rows, gap_ns):
     graphs = [g for g in by_corr.values() if len(g) > 1]
     if len(graphs) >= 3:
         return "cuda-graph replay", sorted(graphs, key=lambda g: g[0]["start"])
-    runs, cur = [], []
-    for r in rows:
-        if cur and r["start"] - max(x["end"] for x in cur) >= gap_ns:
+    # Stream and correlation IDs are process-local. An idle-gap step must not
+    # turn overlapping work from unrelated processes into a serial dependency.
+    by_pid = collections.defaultdict(list)
+    for row in rows:
+        by_pid[row['pid']].append(row)
+    runs = []
+    for process_rows in by_pid.values():
+        cur = []
+        for row in sorted(process_rows, key=lambda r: (r['start'], r['end'])):
+            if cur and row['start'] - max(x['end'] for x in cur) >= gap_ns:
+                runs.append(cur)
+                cur = []
+            cur.append(row)
+        if cur:
             runs.append(cur)
-            cur = []
-        cur.append(r)
-    if cur:
-        runs.append(cur)
-    return f"idle gap >= {gap_ns / 1000:g} us", runs
+    return f"per-process idle gap >= {gap_ns / 1000:g} us", sorted(runs, key=lambda g: g[0]['start'])
+
 
 
 def pick(steps):
@@ -122,6 +130,8 @@ def graph_edges(run):
 
 
 def level0_map(step, key, meta, graphs=()):
+    if len({r.get("pid") for r in step}) > 1:
+        raise ValueError("a step spans multiple processes without inter-process dependency evidence")
     names = [f"{i:03d}.{short(r['name'])}" for i, r in enumerate(step)]
     layout = Layout(tuple(Slot(n, kind=short(r["name"]), grid=tuple(r["grid"]) if any(r["grid"]) else (1, 1, 1),
                                stamped=False) for n, r in zip(names, step)))
