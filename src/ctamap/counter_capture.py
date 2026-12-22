@@ -105,9 +105,13 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
         _write(run / 'pm-error', {'error': '; '.join(filter(None, [failure, *cleanup_errors]))})
         return 1
     # Publish only after context release: the caller can start its next request immediately.
-    timings = {'setup': ready - start, 'start': started - trigger_seen,
+    # Disjoint stages: waiting for the caller to arm may include model loading.
+    timings = {'setup': ready - start, 'wait_for_trigger': trigger_seen - ready,
+               'start': started - trigger_seen,
                'sampling_window': disarmed - started, 'stop': stopped_at - disarmed,
-               'decode': decode_ns, 'save': save_ns, 'cleanup': clock() - cleanup}
+               'decode': decode_ns, 'save': save_ns,
+               'postprocess': cleanup - stopped_at - decode_ns - save_ns,
+               'cleanup': clock() - cleanup}
     _write(run / 'pm-done', {'files': files, 'errors': errors, 'worker_wall_ns': timings})
     return 0
 
