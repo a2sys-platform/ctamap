@@ -226,3 +226,39 @@ def test_packed_marks_wrap_and_missing_halves():
     raw[b + 31] = start + (1 << 31)
     with pytest.raises(ValueError, match="ambiguous"):
         parse(raw, lay)
+
+
+@pytest.mark.parametrize("n", [0, 1, 14, 15, 99])
+def test_counted_loop_and_schema_drift(n):
+    from ctamap.loop import Loop
+    from ctamap.flow import measure
+    source = """/*CTAMAP_LOOP
+    {"before": [], "each": [["fetch","skip"], "add"], "after": ["store"],
+     "jobs":{"worker":"sum"}, "requires":[["fetch","add"]], "windows":[]}
+    */"""
+    loop = Loop(source)
+    slot = loop.slot("sum", warps=1)
+    lay = Layout.from_json(Layout((slot,)).to_json())
+    raw = synth.ctamap1(lay, {(0, 0): dict(sm=7, warps={0: W(0, 1, 500)})}, header=False)
+    b = R.HDR_WORDS
+    raw[b] = synth._s64((R.LOOP_MAGIC << 48) | 1)
+    raw[b + 27], raw[b + 28] = synth._s64(loop.tag << 32), n << 32
+    assert loop.capacity == 14
+    for i, name in enumerate(slot.phases):
+        if name == "loop_tail" and n <= loop.capacity:
+            continue
+        if name.startswith("skip") or (i < 42 and i // 3 >= n):
+            continue
+        bank, lane = divmod(i, 24)
+        k = b + 5 + lane
+        raw[k] = synth._s64(raw[k] | (((synth.BASE + i + 2) & 0x7fffffff | 0x80000000) << (32 * bank)))
+    rows = parse(raw, lay).ctas[0]
+    assert rows[0].warps[0].iterations == n
+    assert measure(slot, rows)["counts"][0]["warps_by_count"] == {str(n): 1}
+    assert loop.named_slot(slot, raw).cta_jobs == ("sum",)
+    stale = Loop(source + "// changed kernel").slot("sum", warps=1)
+    with pytest.raises(ValueError, match="stale"):
+        parse(raw, Layout((stale,)))
+    raw[b+5] ^= ((synth.BASE + 2) & 0x7fffffff | 0x80000000)
+    with pytest.raises(ValueError, match="conflicting"):
+        parse(raw, lay)

@@ -7,7 +7,7 @@ from .overlay import _intersect, _len
 
 
 def validate(spec, phases, roles=()):
-    if not isinstance(spec, dict) or set(spec) - {"series", "overflow", "requires", "windows", "parallel"}:
+    if not isinstance(spec, dict) or set(spec) - {"series", "overflow", "requires", "windows", "parallel", "loop"}:
         raise ValueError("invalid phase flow")
     names = set(phases)
     refs = []
@@ -18,6 +18,14 @@ def validate(spec, phases, roles=()):
     if not set(spec.get("overflow", {})) <= set(spec.get("series", {})):
         raise ValueError("unknown overflow series")
     refs.extend(spec.get("overflow", {}).values())
+    if "loop" in spec:
+        loop = spec["loop"]
+        groups, cap = loop["groups"], loop["capacity"]
+        labels = [x for g in groups for x in g]
+        if (not groups or not all(groups) or len(labels) != len(set(labels)) or not 0 < cap <= 46
+                or len(phases) > 50 or "loop_tail" not in names
+                or spec.get("series") != {x: [x + str(i) for i in range(cap)] for x in labels}):
+            raise ValueError("invalid counted loop")
     parents = defaultdict(set)
     for src, dst in spec.get("requires", []):
         parents[dst].add(src)
@@ -44,6 +52,23 @@ def validate(spec, phases, roles=()):
             if src not in seen:
                 seen.add(src)
                 todo.extend(parents.get(src, ()))
+
+
+def check_loop(slot, times, count):
+    loop = slot.flow["loop"]
+    cap = loop["capacity"]
+    t = {k: v for k, v in zip(slot.all_phases[4:], times[4:]) if v is not None}
+    if ("loop_tail" in t) != (count > cap):
+        raise ValueError(f"{slot.name}: loop tail disagrees with count")
+    if list(t.values()) != sorted(t.values()):
+        raise ValueError(f"{slot.name}: out-of-order loop stamps")
+    for i in range(cap):
+        for group in loop["groups"]:
+            if sum(x + str(i) in t for x in group) != int(i < count):
+                raise ValueError(f"{slot.name}: missing or conflicting {group} at iteration {i}")
+    for src, dst in slot.flow.get("requires", []):
+        if src in t and dst in t and t[src] > t[dst]:
+            raise ValueError(f"{slot.name}: reversed dependency {src} -> {dst}")
 
 
 def _blocked(spec, window):
@@ -84,6 +109,9 @@ def annotate(node, spec):
 def measure(slot, ctas):
     """Measure before representative CTA selection. Never sum parallel warps as elapsed time."""
     spec = slot.flow or {}
+    if "loop" in spec:
+        repeated = {m for marks in spec["series"].values() for m in marks}
+        singles = [x for x in slot.phases if x not in repeated and x != "loop_tail"]
     hist = defaultdict(Counter)
     samples = [dict(valid=[], invalid=0) for _ in spec.get("windows", [])]
     edges = [dict(observed=0, reversed=0) for _ in spec.get("requires", [])]
@@ -101,8 +129,13 @@ def measure(slot, ctas):
             t = {k: v for k, v in zip(slot.all_phases, warp.t) if v is not None}
             if parallel and 0 <= warp.role < len(slot.roles):
                 intervals[slot.roles[warp.role]].append(t)
+            if warp.iterations is not None:
+                hist[("device_counter", "iterations")][warp.iterations] += 1
+            if "loop" in spec:
+                for label in singles:
+                    hist[("phase_presence", label)][int(label in t)] += 1
             for label, marks in spec.get("series", {}).items():
-                extra = spec.get("overflow", {}).get(label) in t
+                extra = spec.get("overflow", {}).get(label) in t or ("loop" in spec and "loop_tail" in t)
                 hist[("lower_bound" if extra else "iteration_marks", label)][sum(m in t for m in marks)] += 1
             for edge, (src, dst) in zip(edges, spec.get("requires", [])):
                 if src in t and dst in t:

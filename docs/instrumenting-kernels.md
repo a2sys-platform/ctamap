@@ -34,6 +34,18 @@ is optional: compare its decision-relevant information and measured overhead aga
 before enabling it broadly. Level 0 cannot separate a kernel's internal work from its waits. The same source can
 be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
 
+## Counted loop (CUDA C++, Level 3)
+
+For one warp-uniform loop, see `tests/gpu/counted_loop.py`. Put one `/*CTAMAP_LOOP ... */` JSON declaration
+in the CUDA source. Each entry in `each` must execute once per iteration; a list means exactly one alternative.
+Declare dependencies using unsuffixed repeated names for every pass, or indexed names for a particular pass.
+Use `CTAMAP_LOOP_BEGIN()`, `CTAMAP_ITERATION()` at the start of each pass, `CTAMAP_ITER(name)` after each phase,
+and `CTAMAP_LOOP_END()` even on zero trips. The installed NVRTC launcher adds `Loop(source).defines()` automatically;
+external launchers pass these as -D options and use the same source for `Loop(source).slot(...)`.
+The device counts all passes. Only the prefix fitting in 46 packed marks has individual timings; `loop_tail`
+covers the rest. The decoder rejects mismatched source fingerprints, missing/extra iteration marks and inversions.
+It cannot infer whether the declared data dependencies still describe the algorithm.
+
 ## How phases are named
 
 **A phase is named by the mark that ends it.** Each mark records when the warp passed it; the phase called `X` is the
