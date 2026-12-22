@@ -238,3 +238,16 @@ def test_full_sample_for_one_metric_does_not_certify_another():
     main = next(r for lane in lanes if lane["lane"] == "compute" for r in lane["rows"] if r["phase"] == "main")
     assert "tensor_pct" not in main["counters"]
     assert main["counters"]["dram_read_pct"]["full_bin_mean"] is not None
+
+
+def test_overlapping_warps_share_bins_but_cannot_join_partial_samples():
+    c = {"labels": ["tensor_pct", "dram_read_pct"],
+         "samples": [[0, 1, 10, None], [1, 3, 70, 80], [3, 5, 100, 100]]}
+    ov = overlay.Overlay({"counters": c})
+    # The last two intervals together cover the last bin, but neither contains it.
+    rows = ov.over([(1, 3), (0, 3), (1, 3), (3, 4), (4, 5)])["counters"]
+    assert rows["tensor_pct"]["full_bin_count"] == 2
+    assert rows["tensor_pct"]["full_bin_mean"] == 50
+    assert rows["tensor_pct"]["full_bin_pct"] == 77.778
+    assert rows["dram_read_pct"]["full_bin_count"] == 1
+    assert rows["dram_read_pct"]["full_bin_mean"] == 80

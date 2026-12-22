@@ -160,6 +160,10 @@ launch on the path: `name`, `kind`, `op`, `layer`, `send`, `skew`, `late`, `tran
 `cta`, `ended_before_us`: the CTA that left the SM within 2 µs before this one started, or null), `reason`). Times are
 relative to each launch's first CTA start.
 
+Per metric, `full_bin_count` and `full_bin_mean` count each valid device sample once per row and weight it by duration.
+A sample must fit inside an individual interval after the stamp-clock margin. `full_bin_pct` measures coverage of
+summed interval time; overlapping warps can share a sample. The device mean is not per-warp utilization.
+
 `ctamap.phases/1`: `launch`, `by`, `launches`, `ctas_with_warps`, `ctas_all`, `source` (`warps` / `warp_summary`
 launch counts), `counters`, `rows` (`group`, `role`, `lane` (`compute` / `loader`), `phase` (`<name> (acc)` for
 accumulated loop phases), `samples` (warps), `ctas`, `launches`, `us_med`, `us_p90`, `us_max`, `at_med` (mark time after

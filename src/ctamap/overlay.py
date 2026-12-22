@@ -92,6 +92,7 @@ class Strips:
         vz = np.where(self.ok, self.v, 0.0)
         self.cum = np.vstack([np.zeros((1, k)), np.cumsum(vz * w, axis=0)])
         self.cumw = np.vstack([np.zeros((1, k)), np.cumsum(self.ok * w, axis=0)])
+        self.valid_count = np.vstack([np.zeros((1, k), dtype=np.int64), np.cumsum(self.ok, axis=0)])
         self.vmin = np.where(self.ok, self.v, np.inf)
         self.interval_ns = c.get("interval_ns")
         self.windows = SampleWindows(c)
@@ -116,8 +117,17 @@ class Strips:
             lo, hi = self.windows.interior(A, B)
             first = np.searchsorted(self.t0, lo, "left")
             last = np.maximum(first, np.searchsorted(self.t1, hi, "right"))
-            full_sum = (self.cum[last] - self.cum[first]).sum(axis=0)
             full = (self.cumw[last] - self.cumw[first]).sum(axis=0)
+            # Coverage is per warp interval. Device measurements are shared: count a bin
+            # once, and only after testing containment in each individual interval.
+            if len(first) > 1:
+                order = np.argsort(first)
+                first, last = first[order], last[order]
+                first[1:] = np.maximum(first[1:], np.maximum.accumulate(last[:-1]))
+                first = np.minimum(first, last)
+            unique = (self.cumw[last] - self.cumw[first]).sum(axis=0)
+            full_sum = (self.cum[last] - self.cum[first]).sum(axis=0)
+            count = (self.valid_count[last] - self.valid_count[first]).sum(axis=0)
         keep = i1 > i0
         if not keep.any():
             return None
@@ -147,7 +157,8 @@ class Strips:
                         "min": round(min(float(mins[k]), mean), 1) if np.isfinite(mins[k]) else None}
             if coverage:
                 out[lab]["coverage_pct"] = round(100 * float(C[k] / requested), 3)
-                out[lab]["full_bin_mean"] = round(float(full_sum[k] / full[k]), 1) if full[k] > 0 else None
+                out[lab]["full_bin_count"] = int(count[k])
+                out[lab]["full_bin_mean"] = round(float(full_sum[k] / unique[k]), 1) if count[k] else None
                 out[lab]["full_bin_pct"] = round(100 * float(full[k] / requested), 3)
         return out or None
 

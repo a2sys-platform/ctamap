@@ -234,6 +234,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
         "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage,
+                      "full_bin_count": {lab: stats.get(lab, {}).get("full_bin_count", 0) for lab in cmean},
                       "full_bin_mean": {lab: stats.get(lab, {}).get("full_bin_mean") for lab in cmean},
                       "full_bin_pct": {lab: stats.get(lab, {}).get("full_bin_pct", 0) for lab in cmean},
                       "interval_ns": cnt.get("interval_ns"),

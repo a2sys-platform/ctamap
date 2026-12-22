@@ -230,14 +230,16 @@ def _counter_cells(row: Mapping, labels: Sequence[str]) -> str:
         pct = "-" if full is None else "<1" if 0 < full < 1 else str(int(full))
         valid = v.get("full_bin_mean")
         inner = "-" if valid is None else f"{valid:.0f}"
-        cells.append(f"{v['mean']:.0f}/{pct}/{inner}")
-    return "".join(f"{cell:>12}" for cell in cells) + " " + OV.sample_flags(row, labels)
+        count = v.get("full_bin_count")
+        suffix = f"×{count}" if count else ""
+        cells.append(f"{v['mean']:.0f}/{pct}/{inner}{suffix}")
+    return "".join(f" {cell:>15}" for cell in cells) + " " + OV.sample_flags(row, labels)
 
 
 def _counter_notes(meta):
     interval = meta.get("interval_ns")
     rate = f" every {interval / 1000:g} µs" if interval else ""
-    return [f"  counters: device mean (% of peak) / % of time in full bins (after stamp margin, rounded down) / full-bin mean (% of peak); device samples{rate}.",
+    return [f"  counters: device mean (% of peak) / % of time in full bins (after stamp margin, rounded down) / full-bin mean (% of peak) × distinct bins per row; device samples{rate}.",
             *OV.sample_notes(meta)]
 
 
@@ -423,7 +425,7 @@ def render_launches(d: Mapping) -> str:
     clabs = [x for x in COUNTER_TEXT if labs and x in labs]
     if clabs:
         L.extend(_counter_notes(d["counters"]))
-    ch = "".join(f"{OV.short(x):>12}" for x in clabs)
+    ch = "".join(f" {OV.short(x):>15}" for x in clabs)
     if d.get("groups") is not None:
         gs = d["groups"]
         W = _w([str(g["key"]) for g in gs], 8, 44)
@@ -940,7 +942,7 @@ def render_phases(d: Mapping) -> str:
     clabs = [x for x in COUNTER_TEXT if x in labs]
     if clabs:
         L.extend(_counter_notes(d["counters"]))
-    ch = "".join(f"{OV.short(x):>12}" for x in clabs)
+    ch = "".join(f" {OV.short(x):>15}" for x in clabs)
     rows = d["rows"]
     G = _w([str(r["group"]) for r in rows], 6, 36)
     R = _w([r["role"] for r in rows], 4, 14)
