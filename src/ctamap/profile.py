@@ -112,7 +112,11 @@ def stop(proc, grace_s: float = 30.0) -> int:
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
-                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
+                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor",
+                window_activity: bool = False) -> int:
+    if window_activity and (collector != "native" or not manual):
+        print("ctamap profile: --window-activity requires --manual and native collection", file=sys.stderr)
+        return 2
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
         return 2
@@ -170,6 +174,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     signal.signal(signal.SIGTERM, cancelled)
     try:
         report["collector"] = collector
+        if window_activity:
+            report["window_activity"] = True
+            open(os.path.join(run, "window-activity"), "x").close()
         if collector == "native":
             from .native_inject import child_env as injected_env
         elif collector == "python":

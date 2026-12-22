@@ -217,3 +217,10 @@ def test_stop_permission_error_requires_confirmed_child_exit(monkeypatch, exited
         with pytest.raises(PermissionError):
             P.stop(Child())
     assert len(calls) == 1  # no alternative signal or retry against a denied group
+
+
+@pytest.mark.parametrize("manual,collector", [(False, "native"), (True, "python")])
+def test_window_activity_requires_explicit_native_handshake(tmp_path, manual, collector):
+    assert P.run_profile(["never-start"], str(tmp_path), manual=manual, collector=collector,
+                         window_activity=True) == 2
+    assert not list(tmp_path.iterdir())

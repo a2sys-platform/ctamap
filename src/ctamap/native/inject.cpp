@@ -31,6 +31,7 @@ struct State {
   std::mutex mu;
   std::atomic<uint64_t> begin{0}, end{0};
   std::atomic<bool> saved{false};
+  bool window_activity = false;
   uint64_t dropped = 0;
   std::vector<std::string> rows, graphs;
   std::set<std::vector<uint64_t>> graph_keys;
@@ -157,12 +158,19 @@ void save() {
 void watch() {
   using namespace std::chrono_literals;
   while (!exists("arm")) std::this_thread::sleep_for(10ms);
+  if (state->window_activity &&
+      !check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "arm kernel activity")) {
+    write("error-" + std::to_string(getpid()), "{\"error\":\"cannot enable window activity\"}");
+    return;
+  }
   uint64_t t = 0; check(cuptiGetTimestamp(&t), "begin timestamp"); state->begin = t;
   write("armed-" + std::to_string(getpid()), "{\"begin_ns\":" + std::to_string(t) + "}");
   while (!exists("disarm")) std::this_thread::sleep_for(10ms);
   check(cuptiGetTimestamp(&t), "end timestamp"); state->end = t;
   std::this_thread::sleep_for(200ms);
   check(cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED), "final activity flush");
+  if (state->window_activity)
+    check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "disarm kernel activity");
   save();
 }
 } // namespace
@@ -175,10 +183,12 @@ extern "C" int InitializeInjection() {
     if (!check(cuptiGetVersion(&api), "CUPTI version") || api != CUPTI_API_VERSION) {
       write("error-" + std::to_string(getpid()), "{\"error\":\"CUPTI runtime API does not match the collector build header\"}"); return;
     }
+    // Graph creation can predate the requested window. Only defer kernel activity.
+    state->window_activity = exists("window-activity");
     bool ok = check(cuptiActivityRegisterCallbacks(request, complete), "activity callbacks") &&
               check(cuptiSubscribe(&state->subscriber, callback, nullptr), "graph subscription") &&
               check(cuptiEnableDomain(1, state->subscriber, CUPTI_CB_DOMAIN_RESOURCE), "resource callbacks") &&
-              check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "kernel activity") &&
+              (state->window_activity || check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "kernel activity")) &&
               check(cuptiActivityFlushPeriod(100), "flush period");
     if (!ok) { write("error-" + std::to_string(getpid()), "{\"error\":" + quote(state->error.c_str()) + '}'); return; }
     write("seen-" + std::to_string(getpid()), "{\"collector\":\"native\"}");
