@@ -122,7 +122,7 @@ def paired_lines(comparisons):
             label += f" [{row['timing_source']}]"
         count = sum(r["steps"] for r in row["pairs"])
         before, after = (sum(r[k] for r in row["pairs"]) / count / 1000 for k in ("control_ns", "measured_ns"))
-        yield (f"{label} ({len(row['pairs'])} pairs): mean {before:.3f} → {after:.3f} µs, "
+        yield (f"{label} ({len(row['pairs'])} pairs): {count} observations per condition, mean {before:.3f} → {after:.3f} µs, "
                f"median of pair median changes {_median_change(row)}, "
                f"total time {row['pooled_pct']:+.3f}%" +
                (f"; total omitting one pair {bounds[0]:+.3f}% to {bounds[1]:+.3f}% (not a CI)" if bounds else "")
