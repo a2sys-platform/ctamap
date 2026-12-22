@@ -576,7 +576,7 @@ def render_path(d: Mapping) -> str:
          + (f"; around {d['around']}" if d["around"] else ""),
          f"note: {d['note']}",
          "units: µs on the map's axis; path segments are contiguous and sum to the span; work = the launch's own "
-         "CTA work, handoff = producer done, consumer not yet released, slot = waited for an SM, launch = before "
+         "CTA work, handoff = producer done, consumer not yet released, slot = previous CTA end to release (includes resident time), launch = before "
          "the first kernel; prodw = consumer resident while its producer still worked (overlapped, not on the span)",
          f"matched: {t['segments']} segments, {t['on_span_us']} µs ({t['pct_of_span']}% of the span) = work "
          f"{t['work']} + handoff {t['handoff']} + slot {t['slot']} + launch {t['launch']}; prodw "

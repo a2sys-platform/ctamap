@@ -78,7 +78,8 @@ map cannot see inside, CUPTI-only or without named phases and listed in `opaque`
 of the path, `nodes`, `cupti`; `opaque` = at least 5 % of the path), `clock`, `perturbation`
 (`step`, `threshold_pct`, `flagged_kernels`, `flagged_nodes`, `top_segments_on_flagged_us`), `counters`
 (`labels`, `step_mean_pct`, `interval_ns`, `pass`), `decision_rule`, `overlay` (added; `null` without counters).
-Key order is fixed.
+Key order is fixed. `by_kind[].slot_detail` splits slot time into `before_start_us`, `resident_us`
+and `unresolved_us`; `same_launch` and `unknown_holder` count segments by inferred predecessor.
 
 `overlay`: the counter strips over the summary's items. `labels`, `short` (label -> column name), `interval_ns`,
 `gpus` (strips on this map: 1, or every GPU's from `rank_counters`), `rank`, `low_threshold_pct` (`--hbm-low`);
@@ -86,6 +87,7 @@ Key order is fixed.
 the threshold), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`, `dram_read_low_pct`: during the kind's
 work segments on the path), `phases` (per kernel kind with warp records on the path: `kind`, `launches`, `ctas`, `lanes` (`compute` /
 `loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median warp,
+`path_work_overlap_us` = summed intersection with each CTA's own path work (lanes can overlap),
 `at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (text `hbm_idle_on_waits`; only the times when
 no compute CTA works or the path waits, with DRAM read below the threshold: `threshold_pct`, `scope`, `us`,
 `pct_of_path`, `no_compute_us`, `path_wait_us`, `intervals`, `largest`: `start`, `end`, `us`, `during`, `before`,

@@ -249,26 +249,29 @@ def phase_spans(node: Mapping, cta: int) -> dict:
     return out
 
 
+def _cta_work(m: Mapping) -> dict:
+    """Path work windows by (launch, CTA), in path order."""
+    work = {}
+    for seg in m.get("path", []):
+        if seg["kind"] == "work":
+            work.setdefault((seg["node"], seg["cta"]), []).append((seg["start"], seg["end"]))
+    return work
+
+
 def path_ctas(m: Mapping) -> list:
-    """(node name, cta) of the path's work segments, in path order, once each."""
-    seen, out = set(), []
-    for s in m.get("path", []):
-        k = (s["node"], s["cta"])
-        if s["kind"] == "work" and k not in seen:
-            seen.add(k)
-            out.append(k)
-    return out
+    return list(_cta_work(m))
 
 
 def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
-    """Per kernel kind: the phases of its CTAs on the path, per lane, with the mean µs per launch and the counters
+    """Per kernel kind: the phases of its CTAs on the path, per lane, with mean µs per recorded CTA, summed overlap with that CTA's path work, and counters
     during each phase over all its launches on the path."""
     nodes = {n["name"]: n for n in m.get("nodes", [])}
+    work = _cta_work(m)
     out = []
     for kind in kinds:
         agg: dict = {}
         launches, lanes = set(), {}
-        for name, cta in path_ctas(m):
+        for (name, cta), windows in work.items():
             n = nodes.get(name)
             if n is None or n.get("kind", n["name"]) != kind:
                 continue
@@ -284,15 +287,17 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
                     continue
                 c0 = min(x[1] for x in d["spans"])
                 for ph, a, b in d["spans"]:
-                    agg.setdefault((lane, ph), []).append((a, b, a - c0))
+                    on_path = _len(_intersect([(a, b)], windows))
+                    agg.setdefault((lane, ph), []).append((a, b, a - c0, on_path))
         if not agg:
             continue
         rows = []
         for (lane, ph), v in agg.items():
-            o = ov.over([(a, b) for a, b, _ in v]) if ov else {"counters": {}}
+            o = ov.over([(a, b) for a, b, _, _ in v]) if ov else {"counters": {}}
             rows.append({"lane": lane, "phase": ph, "ctas": len(v),
-                         "us": round(sum(b - a for a, b, _ in v) / len(v), 3),
-                         "at_us": round(sum(x for _, _, x in v) / len(v), 3), **o})
+                         "us": round(sum(b - a for a, b, _, _ in v) / len(v), 3),
+                         "path_work_overlap_us": round(sum(t for _, _, _, t in v), 3),
+                         "at_us": round(sum(x for _, _, x, _ in v) / len(v), 3), **o})
         rows.sort(key=lambda r: (r["lane"] != "compute", r["at_us"]))
         out.append({"kind": kind, "launches": len(launches), "ctas": max(r["ctas"] for r in rows),
                     "lanes": {k: {"warps": v["warps"], "roles": sorted(v["roles"])} for k, v in lanes.items()},
@@ -430,6 +435,8 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
         if r["kind"] in has_warps and len(phased) < nph:
             phased.append(r["kind"])
     return {**ov.meta(), "low_threshold_pct": hbm_low, "top_segments": seg_rows, "by_kind": kind_rows,
+            "phase_scope": "us is mean per recorded CTA; path_work_overlap_us sums overlap with that CTA's path work. "
+                           "Lanes may overlap. Device samples cover full phases; they do not measure stall causes.",
             "phases": kind_phases(m, ov, phased), "hbm_idle": hbm_idle(m, ov, hbm_low, top=max(3, min(top, 8))),
             "dram_low": dram_low(m, ov, hbm_low)}
 
