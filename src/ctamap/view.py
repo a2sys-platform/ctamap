@@ -668,6 +668,9 @@ function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,lab
  item((g,x,y)=>{g.setLineDash([3,2]);g.strokeStyle=RED;g.lineWidth=1;g.strokeRect(x+.5,y+.5,21,13);g.setLineDash([])},"opaque");
  item((g,x,y)=>{g.strokeStyle=T.perturb;g.lineWidth=2;g.strokeRect(x+1,y+1,20,12)},"perturbed");
  item((g,x,y)=>{g.strokeStyle=T.sel;g.lineWidth=2;g.strokeRect(x+1,y+1,20,12)},"search / kind match");
+ for(const [key,[color,label]] of Object.entries(PHASE_GROUPS)){
+  if(D.warps.some(w=>w.phases.some(p=>phaseGroup(p)===key)))
+   item((g,x,y)=>{g.fillStyle=color;g.fillRect(x,y,22,14)},label);}
  if(g){g.font=fnt(11);g.textBaseline="middle";}const mc=document.createElement("canvas").getContext("2d");mc.font=fnt(11);
  for(const [draw,label] of items){const w=30+mc.measureText(label).width+14;if(x+w>W&&x>0){x=0;y+=LH;}
   if(g){draw(g,x,y+2);g.fillStyle=T.fg;g.fillText(label,x+28,y+9);}x+=w;}
@@ -684,7 +687,11 @@ const STRIPC=["#4e79a7","#f28e2b","#59a14f","#e15759","#76b7b2","#edc948","#b07a
 const slab=l=>SLAB[l]||String(l).replace(/_pct$/,""),scol=(l,i)=>SCOL[l]||STRIPC[i%STRIPC.length];
 const PHPAL=["#4e79a7","#59a14f","#b07aa1","#76b7b2","#9c755f","#edc948","#86bcb6","#8cd17d","#a0cbe8","#d4a6c8",
  "#499894","#b6992d"];
-function phCol(p){if(p==="waited")return T.wait;if(p==="main"||p==="end")return T.res;let h=0;
+const PHASE_GROUPS={load:["#397dcc","load issue"],wait:["#ffb340","wait"],compute:["#22845f","compute"],
+ score:["#875bb3","score"],empty_commit:["#a6afb9","empty commit"]};
+function phaseGroup(p){return /^(load|wait|compute|score|empty_commit)(?:_|[0-9]*$)/.exec(p)?.[1];}
+function phCol(p){if(p==="waited")return T.wait;if(p==="main"||p==="end")return T.res;
+ const group=phaseGroup(p);if(group)return PHASE_GROUPS[group][0];let h=0;
  for(const ch of String(p))h=(h*131+ch.charCodeAt(0))>>>0;return PHPAL[h%PHPAL.length];}
 function dark(hex){if(hex[0]!=="#")return false;const v=parseInt(String(hex).slice(1),16);return .299*(v>>16)+.587*((v>>8)&255)+.114*(v&255)<140;}
 function fitText(t,w,g){g=g||ctx;t=String(t);if(w<10)return "";if(g.measureText(t).width<=w)return t;let lo=0,hi=t.length;
@@ -1059,6 +1066,8 @@ function draw(){
     for(let q=0;q+1<pass.length;q++){const [k,t]=pass[q],[k2,t2]=pass[q+1];if(t2<=t||!vis(t,t2))continue;
      const nm=w.phases[k2]||String(k2),xa=clipL(X(t)),xb=clipR(X(t2));ctx.fillStyle=phCol(nm);
      ctx.fillRect(xa,y,Math.max(xb-xa,.4),WROW-1);
+     hits.push({x:xa,y,w:xb-xa,h:WROW,z:3,node:w.node,tip:n.name+" CTA "+w.cta+" warp "+r[0]+" ("+r[1]+")\n"+
+       nm+" · "+Math.round((t2-t)*1000)+" ns · ["+f2(t+axisShift())+", "+f2(t2+axisShift())+"] µs"});
      ctx.font=fnt(7);const tx=fitText(nm,xb-xa-2);if(tx){ctx.fillStyle=dark(phCol(nm))?"#fff":"#111";
       ctx.fillText(tx,xa+1,y+WROW/2);}}
     if(pass.length&&vis(pass[0][1],pass[pass.length-1][1]))hits.push({x:X(pass[0][1]),y,w:Math.max(X(pass[pass.length-1][1])-
