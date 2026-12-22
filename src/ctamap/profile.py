@@ -106,9 +106,12 @@ def stop(proc, grace_s: float = 30.0) -> int:
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
-                counter_devices=(), counter_interval_ns: int = 20000) -> int:
+                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
+        return 2
+    if counter_focus not in ("tensor", "fma"):
+        print("ctamap profile: counter focus must be tensor or fma", file=sys.stderr)
         return 2
     if counter_interval_ns <= 0 or any(d < 0 for d in counter_devices) or len(set(counter_devices)) != len(counter_devices):
         print("ctamap profile: counter devices must be distinct nonnegative indices and interval positive", file=sys.stderr)
@@ -166,9 +169,10 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             raise ValueError(f"unknown collector: {collector}")
         if counter_devices:
             report["counter_devices"] = list(counter_devices)
+            report["counter_focus"] = counter_focus
             pm_proc = subprocess.Popen(
                 [sys.executable, "-m", "ctamap.counter_capture", run,
-                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto"],
+                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             pm_wait("pm-ready", 120)
         command_start = time.monotonic()

@@ -42,6 +42,15 @@ For a slow-starting engine, use `--arm-when <ready-file>` instead of guessing a 
 contains GPU/process/stream lanes and links to step critical-path and CTA/warp details. `profile.json` records
 collector completion and failures; a partial capture is not reported as complete. In-kernel marks use the installed
 header: no profiler source needs to be copied into the engine.
+For simultaneous compute/HBM samples, add `--counter-devices 0` (or `0 1 ...`) and use a short
+window, for example `--window-ms 50 --counter-interval-ns 2000`. `--counter-focus tensor` (default)
+prioritizes Tensor activity; `--counter-focus fma` prioritizes full FMA activity. On H100 these two
+pipe counters cannot share one PM pass. FMA-lite may coexist with Tensor but is only part of FMA;
+SM-active is not compute utilization. Missing metrics and their hardware rejection reasons remain
+in JSON and viewer warnings. Counter values are device-wide, not per-CTA utilization. Raw samples
+and activity share `capture.json` and the viewer; stamp overlays require same-capture clock probes.
+Alignment uncertainty and overflow are retained rather than hidden or corrected by correlation.
+
 For multi-launch stamp dumps, provide dependency edges explicitly. An empty edge list means independent launches;
 missing dependency information is an error, including when rebuilding an existing map.
 

@@ -16,7 +16,7 @@ def _write(path, data):
     temporary.replace(path)
 
 
-def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False):
+def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False, focus: str = "tensor"):
     samplers, contexts, active = [], [], []
     driver = None
     try:
@@ -34,8 +34,8 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
             check(driver.cuDevicePrimaryCtxRetain(ctypes.byref(context), device))
             contexts.append(device)
             check(driver.cuCtxSetCurrent(context))
-            samplers.append(PmSampler(device, interval_ns=interval_ns))
-            missing = {'dram_read_pct', 'dram_write_pct', 'tensor_pct'} - {
+            samplers.append(PmSampler(device, interval_ns=interval_ns, focus=focus))
+            missing = {'dram_read_pct', 'dram_write_pct', 'tensor_pct' if focus == 'tensor' else 'fma_pct'} - {
                 label for label, _ in samplers[-1].metrics}
             if missing:
                 raise RuntimeError(f'device {device}: required counters unavailable: {sorted(missing)}')
@@ -84,4 +84,4 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
 
 if __name__ == '__main__':
     sys.exit(collect(Path(sys.argv[1]), [int(x) for x in sys.argv[2].split(',')],
-                     int(sys.argv[3]), sys.argv[4] == 'manual'))
+                     int(sys.argv[3]), sys.argv[4] == 'manual', sys.argv[5] if len(sys.argv) > 5 else 'tensor'))

@@ -77,7 +77,7 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
 
     class Sampler:
         metrics = [(label, label) for label in ('dram_read_pct', 'dram_write_pct', 'tensor_pct')]
-        def __init__(self, device, interval_ns):
+        def __init__(self, device, interval_ns, focus="tensor"):
             self.device = device
         def timestamp(self):
             return 10000

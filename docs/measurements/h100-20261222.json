@@ -1686,5 +1686,451 @@
       "pm-clock/kernels-1.json": "b071bee44478ab842eb863be11fae7255c81d1d6721a388b940bbdd691096e31",
       "pm-clock/samples-2.json": "0f34ca0f94d7a93ebd515c449855184461b93804fc2286d5d8e98e7986b1041a"
     }
+  },
+  "pm_metric_compatibility": {
+    "job": "j-bc07bdfb2468",
+    "package_commit": "f146f64ba13283738ca79ee542c5050f0a9fdce7",
+    "results": [
+      {
+        "metric": "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 3 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 3 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fma pipes were active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmaheavy pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fmalite pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where alu pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": null
+      },
+      {
+        "metric": "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 3 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 2 passes; PM sampling takes one"
+      },
+      {
+        "metric": "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",
+        "description": "# of cycles where fp64 pipe was active",
+        "metrics": [
+          "dram__read_throughput.avg.pct_of_peak_sustained_elapsed",
+          "dram__write_throughput.avg.pct_of_peak_sustained_elapsed",
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "sm__cycles_active.avg.pct_of_peak_sustained_elapsed",
+          "smsp__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed"
+        ],
+        "rejection": "metrics need 3 passes; PM sampling takes one"
+      }
+    ]
   }
 }

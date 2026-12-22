@@ -44,7 +44,7 @@ print('STANDALONE_PM_COLLECTION_PASS (alignment not yet certified)')
 PY
 fi
 if [[ ${CTAMAP_TEST_PM_STAMPS:-0} == 1 ]]; then
-  "$PY" -m ctamap.cli profile --counter-devices 0 --counter-interval-ns 2000 \
+  "$PY" -m ctamap.cli profile --counter-devices 0 --counter-focus fma --counter-interval-ns 2000 \
     --arm-when "$OUT/stamped/ready" --window-ms 80 --collect-timeout-s 30 --max-s 180 \
     --wait --out "$OUT/stamped" -- "$PY" "$REPO/tests/gpu/stamped_profile.py"
   "$PY" - "$OUT/stamped" <<'PY'

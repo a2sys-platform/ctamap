@@ -46,6 +46,7 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                     "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
                     "sm__inst_executed_pipe_tensor_op_hmma.avg.pct_of_peak_sustained_elapsed")),
     ("fma_pct", ("sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
+    ("fmalite_pct", ("sm__pipe_fmalite_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
     ("sm_throughput_pct", ("sm__throughput.avg.pct_of_peak_sustained_elapsed",)),
     ("alu_pct", ("sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
     ("fp64_pct", ("sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_elapsed",)),
@@ -449,10 +450,19 @@ class PmSampler:
     start right before the work (on several GPUs: open all, then start all)."""
 
     def __init__(self, device: int = 0, metrics: Optional[Sequence[tuple[str, str]]] = None,
-                 interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000):
+                 interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000, focus: str = "tensor"):
         self.lib = _Lib.get()
         self.selection = {}
-        self.metrics = list(metrics) if metrics is not None else pick_metrics(device, diagnostics=self.selection)
+        if focus not in ("tensor", "fma"):
+            raise ValueError(f"unknown counter focus: {focus}")
+        strips = list(STRIPS)
+        if focus == "fma":
+            # Full FMA and tensor/SM-active cannot share one PM pass on H100.
+            strips.sort(key=lambda item: 0 if item[0].startswith("dram_") else
+                        1 if item[0] == "fma_pct" else 2)
+        self.metrics = list(metrics) if metrics is not None else pick_metrics(
+            device, strips=strips, diagnostics=self.selection)
+        self.selection["focus"] = focus
         if not self.metrics:
             raise RuntimeError("no PM sampling metric accepted on this device")
         self.device, self.interval_ns = device, int(interval_ns)
