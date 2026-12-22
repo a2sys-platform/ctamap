@@ -170,6 +170,18 @@ class Layout:
             d["offsets"] = list(self.fixed_offsets)
         return d
 
+    def save_raw(self, path: str, raw: Sequence[int], extra: Optional[Mapping] = None) -> None:
+        """Save existing host words without allocating a second CUDA stamp buffer."""
+        import json
+
+        doc = {"schema": "ctamap.raw/1", "layout": self.to_json(), "words": raw, **dict(extra or {})}
+        with open(path, "w") as f:
+            # Use the C encoder for focused captures; stream large graphs to bound temporary memory.
+            if len(raw) <= 1 << 20:
+                f.write(json.dumps(doc, separators=(",", ":")))
+            else:
+                json.dump(doc, f, separators=(",", ":"))
+
     @classmethod
     def from_json(cls, d: Mapping) -> "Layout":
         return cls(tuple(Slot.from_json(x) for x in d["slots"]), int(d.get("align_words", NODE_ALIGN_WORDS)),
