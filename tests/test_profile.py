@@ -247,7 +247,8 @@ for i, folder in enumerate([sys.argv[1], sys.argv[7]]):
     t = 1000 + i*5000
     name = 'counters-device-0.json'
     (d/name).write_text(json.dumps(dict(metrics=['m'],labels=['sm'],values=[[i]],t0=[t],t1=[t+1000],
-                                       meta={'pass':'same','device':0})))
+                                       meta={'pass':'same','device':0,'acquisition_index':i+1,
+                                             'acquisition_begin_ns':t-100,'acquisition_end_ns':t+1100})))
     (d/('pm-done' if i else 'pm-saved')).write_text(json.dumps(dict(files=[name],errors=[])))
 """)
     engine = tmp_path/'engine.py'

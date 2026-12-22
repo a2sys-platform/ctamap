@@ -22,8 +22,8 @@ def combine_windows(root, windows, devices):
     for i, path in enumerate(windows):
         marker = 'pm-done' if i == len(windows) - 1 else 'pm-saved'
         receipt = json.loads((path / marker).read_text())
-        if receipt['errors']:
-            raise ValueError(f"{path.name}: {receipt['errors']}")
+        if receipt.get('complete') is False or receipt['errors']:
+            raise ValueError(f"{path.name}: incomplete PM receipt: {receipt.get('errors')}")
         receipts.append(receipt)
     files = []
     for device in devices:
@@ -36,20 +36,30 @@ def combine_windows(root, windows, devices):
             t = load_capture(path / name, device)
             if t.overflow or not len(t):
                 raise ValueError(f"{path.name}: incomplete {name}")
+            begin = t.meta.get('acquisition_begin_ns')
+            end = t.meta.get('acquisition_end_ns')
+            if (t.meta.get('acquisition_index') != len(metadata) + 1 or
+                    type(begin) is not int or type(end) is not int or
+                    not begin <= t.t0[0] < t.t1[-1] <= end or
+                    (metadata and begin < metadata[-1]['acquisition_end_ns'])):
+                raise ValueError(f"{path.name}: inconsistent PM acquisition order or bounds")
             metadata.append(t.meta)
             if timeline is None:
                 timeline = t
                 continue
             if (t.metrics, t.labels, t.interval_ns) != (timeline.metrics, timeline.labels, timeline.interval_ns):
                 raise ValueError(f"{path.name}: PM metrics or interval changed")
-            if t.t0[0] < timeline.t1[-1]:
-                raise ValueError(f"{path.name}: PM windows overlap or are out of order")
             timeline.t0.extend(t.t0)
             timeline.t1.extend(t.t1)
             timeline.values.extend(t.values)
         timeline.meta = {k: metadata[0][k] for k in ('device', 'pass', 'scope', 'clock', 'focus', 'alignment')
                          if k in metadata[0]}
-        timeline.meta['windows'] = metadata
+        timeline.meta.update(windows=metadata,
+                             acquisition_begin_ns=metadata[0]['acquisition_begin_ns'],
+                             acquisition_end_ns=metadata[-1]['acquisition_end_ns'],
+                             dropped_samples=sum(m.get('dropped_samples', 0) for m in metadata),
+                             excluded_samples=[dict(x, window=i) for i, m in enumerate(metadata)
+                                               for x in m.get('excluded_samples', [])])
         save(timeline, str(root / name))
         files.append(name)
     return dict(files=files, errors=[], windows=receipts)

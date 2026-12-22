@@ -682,6 +682,13 @@ def save(tl: Timeline, path: str) -> None:
 def load_capture(path, device: int) -> Timeline:
     """Validate identity and provenance before putting PM data on a live capture axis."""
     timeline = load(path)
+    if not (len(timeline.t0) == len(timeline.t1) == len(timeline.values)):
+        raise ValueError("inconsistent PM timestamp and sample counts")
+    if len(timeline.metrics) != len(timeline.labels) or any(len(v) != len(timeline.labels) for v in timeline.values):
+        raise ValueError("inconsistent PM metric and value counts")
+    if any(a >= b or (i and timeline.t1[i - 1] > a)
+           for i, (a, b) in enumerate(zip(timeline.t0, timeline.t1))):
+        raise ValueError("invalid or overlapping PM sample intervals")
     if timeline.meta.get("device") != device:
         raise ValueError(f"counter device mismatch for GPU {device}")
     if timeline.offset_ns != 0 or timeline.meta.get("pass") != "same":

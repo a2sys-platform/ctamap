@@ -432,3 +432,28 @@ def test_pm_windows_refuse_aliases_and_saved_results(tmp_path):
     with pytest.raises(ValueError, match='fresh'):
         collect(tmp_path, [0], 2000, following=(second,))
     assert saved.read_text() == 'prior capture'
+
+
+@pytest.mark.parametrize("bad", ["overlap", "order", "receipt", "edge", "shape"])
+def test_pm_windows_reject_invalid_data_before_publishing(tmp_path, bad):
+    import json
+    from ctamap.counter_capture import combine_windows
+    name = 'counters-device-0.json'
+    windows = [tmp_path/'first', tmp_path/'second']
+    for i, path in enumerate(windows):
+        path.mkdir()
+        t = 1000 + i * 3000
+        meta = dict(device=0, acquisition_index=i+1, acquisition_begin_ns=t-100, acquisition_end_ns=t+2200)
+        meta['pass'] = 'same'
+        if i and bad == 'order':
+            meta['acquisition_index'] = 1
+        if i and bad == 'edge':
+            meta['acquisition_begin_ns'] = t-900  # captures overlap even though samples do not
+        values = [[1]] if i and bad == 'shape' else [[1], [2]]
+        starts = [t, t+999 if i and bad == 'overlap' else t+1000]
+        counters.save(counters.Timeline(['m'], ['M'], starts, [t+1000, t+2000], values, meta=meta), str(path/name))
+        receipt = dict(files=[name], errors=[], complete=not (i and bad == 'receipt'))
+        (path/('pm-done' if i else 'pm-saved')).write_text(json.dumps(receipt))
+    with pytest.raises(ValueError, match="PM"):
+        combine_windows(tmp_path, windows, [0])
+    assert not (tmp_path/name).exists()
