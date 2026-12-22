@@ -228,11 +228,10 @@ def _counter_cells(row: Mapping, labels: Sequence[str]) -> str:
             continue
         full = v.get("full_bin_pct")
         pct = "-" if full is None else "<1" if 0 < full < 1 else str(int(full))
-        valid = v.get("full_bin_mean")
-        inner = "-" if valid is None else f"{valid:.0f}"
+        inner = OV.counter_pct(v.get("full_bin_mean"))
         count = v.get("full_bin_count")
         suffix = f"×{count}" if count else ""
-        cells.append(f"{v['mean']:.0f}/{pct}/{inner}{suffix}")
+        cells.append(f"{OV.counter_pct(v['mean'])}/{pct}/{inner}{suffix}")
     return "".join(f" {cell:>15}" for cell in cells) + " " + OV.sample_flags(row, labels)
 
 
@@ -240,6 +239,7 @@ def _counter_notes(meta):
     interval = meta.get("interval_ns")
     rate = f" every {interval / 1000:g} µs" if interval else ""
     return [f"  counters: device mean (% of peak) / % of time in full bins (after stamp margin, rounded down) / full-bin mean (% of peak) × distinct bins per row; device samples{rate}.",
+            "  - = unmeasured; 0 = reported zero; <1 = positive below 1%.",
             *OV.sample_notes(meta)]
 
 
@@ -908,7 +908,7 @@ def compare_phases(cur: Mapping, prev: Mapping) -> dict:
         old = pk.get((row["group"], row["role"], row["phase"]))
         if old and "counters" in old:
             row["prev_pm"] = {key: old[key] for key in ("counters", "ranks", "subsample_intervals",
-                                                        "intervals_without_full_sample") if key in old}
+                                                        "positive_intervals", "intervals_without_full_sample") if key in old}
         if old and "count_med" in old:
             row["prev_count_med"] = old["count_med"]
             row["prev_count_source"] = old.get("count_source", "unknown")
@@ -961,7 +961,11 @@ def render_phases(d: Mapping) -> str:
             for key, reason in (("different_metrics", "different metrics"), ("unknown_metrics", "unknown metric source")):
                 if vs.get(key):
                     L.append(f"  {reason} for same label: " + ", ".join(vs[key]))
-    ch = "".join(f" {OV.short(x):>15}" for x in clabs)
+    ch = (f" {'full/n':>10}" if clabs else "") + "".join(f" {OV.short(x):>15}" for x in clabs)
+
+    def phase_cells(row):
+        return f" {OV._phase_support(row):>10}" + _counter_cells(row, clabs)
+
     rows = d["rows"]
     G = _w([str(r["group"]) for r in rows], 6, 36)
     R = _w([r["role"] for r in rows], 4, 14)
@@ -974,9 +978,9 @@ def render_phases(d: Mapping) -> str:
                  f"{r['samples']:>6} {r['ctas']:>5} {r['launches']:>6} {_f(r['at_med'], '8.2f', 8)} "
                  f"{_f(r['us_med'], '8.2f', 8)} {_f(r['us_p90'], '8.2f', 8)} {_f(r['us_max'], '8.2f', 8)}"
                  + (f" {_f(r.get('prev_us_med'), '8.2f', 8)} {_f(r.get('delta_us_med'), '+8.2f', 8)}" if vs else "")
-                 + (_counter_cells(r, clabs) if clabs else ""))
+                 + (phase_cells(r) if clabs else ""))
         if clabs and r.get("prev_pm"):
-            L.append("    vs counters:".ljust(prefix_width) + _counter_cells(r["prev_pm"], clabs))
+            L.append("    vs counters:".ljust(prefix_width) + phase_cells(r["prev_pm"]))
         if "count_med" in r or "prev_count_med" in r:
             L.append(f"    accumulated count median: {r.get('count_med', '-')}"
                      + (f" vs {r.get('prev_count_med', '-')}" if vs else ""))

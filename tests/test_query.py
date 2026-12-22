@@ -345,3 +345,16 @@ def test_phase_cli_compares_counter_sources_and_keeps_previous_only_rows(tmp_pat
     assert main(args) == 0
     text = capsys.readouterr().out
     assert "different metrics for same label: tensor_pct" in text and "vs counters:" in text
+
+
+def test_phase_comparison_distinguishes_missing_zero_and_subpercent():
+    m = small_map()
+    m["counters"] = {"labels": ["tensor_pct", "dram_read_pct", "dram_write_pct"],
+                     "samples": [[12, 14, .3, 0, None]]}
+    old = Q.phase_table(m, Q.Filter(), counters=True)
+    m["counters"]["samples"] = [[9, 11, 0, None, None]]
+    comparison = Q.compare_phases(Q.phase_table(m, Q.Filter(), counters=True), old)
+    lines = Q.render_phases(comparison).splitlines()
+    i = next(i for i, line in enumerate(lines) if "big_gemm" in line and "compute main" in line)
+    assert "0/1" in lines[i] and "0/0/-" in lines[i]
+    assert lines[i+1].split()[-5:] == ["1/1", "0/5/0×1", "-", "<1/5/<1×1", "?"]

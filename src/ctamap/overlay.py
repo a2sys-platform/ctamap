@@ -548,11 +548,16 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
 # ------------------------------------------------------------------------------------------- text
 
 
+def counter_pct(value):
+    if value is None:
+        return "-"
+    return "<1" if 0 < value < 1 else f"{value:.0f}"
+
+
 def _cell(c: Optional[Mapping]) -> str:
     if not c:
         return "    -   "
-    mn = c.get("min")
-    return f"{c['mean']:4.0f}/{'-' if mn is None else f'{mn:.0f}':<3}"
+    return f"{counter_pct(c['mean']):>4}/{counter_pct(c.get('min')):<3}"
 
 
 def _cut(s: str, n: int) -> str:
