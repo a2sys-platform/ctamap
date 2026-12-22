@@ -36,11 +36,11 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
         .replace("CTAMAP_ACC_BEGIN(compute);", "").replace("CTAMAP_ACC_END(compute);", "")
     coarse = no_acc.replace("CTAMAP_PHASE_FIRST(first_full);", "CTAMAP_PHASE_IF(first_full, t == 0);")
     first_guard = src.replace("CTAMAP_PHASE_FIRST(first_full);", "CTAMAP_PHASE_IF(first_full, t == 0);")
-    # Trial only: let the lane owning FIRST's record skip the ordered timer after the first call.
-    owner_first = src.replace("#include <ctamap/ctamap.cuh>", """#include <ctamap/ctamap.cuh>
+    # Before optimization: every FIRST call reads the clock even after its word is filled.
+    legacy_first = src.replace("#include <ctamap/ctamap.cuh>", """#include <ctamap/ctamap.cuh>
 #if CTAMAP
 #undef CTAMAP_PHASE_FIRST
-#define CTAMAP_PHASE_FIRST(name) CTAMAP_ON_(if (ctamap_s.ln == 1u + ctamap_ph_##name && ctamap_s.r == 0) ctamap_s.r = ctamap::now(ctamap_buf))
+#define CTAMAP_PHASE_FIRST(name) CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 #endif
 """)
     guarded = src  # Sampled ACC loses per-pass coverage; FIRST still records the same first boundary.
@@ -57,7 +57,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L2": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=2"]),
            "L3": Kernel.build(src, "pc_kernel", True, 5),
            "L3-firstguard": Kernel.build(first_guard, "pc_kernel", True, 5),
-           "L3-ownerfirst": Kernel.build(owner_first, "pc_kernel", True, 5),
+           "L3-before": Kernel.build(legacy_first, "pc_kernel", True, 5),
            "L3-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_TIMER=1"]),
            "L3-noacc": Kernel.build(no_acc, "pc_kernel", True, 5),
            "L3-coarse": Kernel.build(coarse, "pc_kernel", True, 5),
@@ -94,7 +94,25 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     original_x = x.clone()
     records = {}
     expected_y = None
-    for pv in ("normal", "L3", "L3-firstguard", "L3-ownerfirst"):
+    first_errors = {}
+    # Separate correctness builds add a first-pass reference immediately after FIRST.
+    # Timed builds above retain exactly the original number of records.
+    for name, source in (("L3", src), ("L3-firstguard", first_guard), ("L3-before", legacy_first)):
+        marked = source.replace("first_full, mainloop);", "first_full, mainloop, first_reference);")
+        call = "CTAMAP_PHASE_IF(first_full, t == 0);" if name == "L3-firstguard" else "CTAMAP_PHASE_FIRST(first_full);"
+        marked = marked.replace(call, call + " CTAMAP_PHASE_IF(first_reference, t == 0);")
+        reference_kernel = Kernel.build(marked, "pc_kernel", True, 5)
+        buf.zero_()
+        reference_kernel.launch((CTAS,), (160,), [ptr(x), ptr(w), ptr(y), i32(TILES), i32(iters), ptr(pbuf)], st, pdl=True)
+        torch.cuda.synchronize()
+        reference_layout = Layout((Slot("pc", grid=(CTAS,), warps=5,
+            phases=("load", "compute", "first_full", "mainloop", "first_reference")),))
+        reference = parse(buf.cpu().tolist(), reference_layout)
+        assert not reference.missing and len(reference.ctas[0]) == CTAS
+        errors = [warp.t[8] - warp.t[6] for cta in reference.ctas[0] for warp in cta.warps]
+        assert len(errors) == CTAS * 5 and min(errors) >= 0 and max(errors) < 2000, (name, min(errors), max(errors))
+        first_errors[name] = max(errors)
+    for pv in ("normal", "L3", "L3-firstguard", "L3-before"):
         x.copy_(original_x)
         buf.zero_()
         step(pv)
@@ -114,8 +132,11 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                     if warp.warp != 4:
                         assert warp.t[6] <= warp.t[7] <= warp.t[3]
             records[pv] = {"ctas": CTAS, "warps": CTAS * 5, "acc_count_per_warp": TILES,
-                           "missing": 0, "output_bitwise_equal": True}
+                           "missing": 0, "output_bitwise_equal": True,
+                           "first_reference_max_error_ns": first_errors[pv]}
     del original_x, expected_y
+
+    print(f"RECORDS_OK iters={iters}: {json.dumps(records)}", flush=True)
 
     # tools: events without and with CUPTI (unstamped)
     def ev_time(n=200, pv="normal"):
@@ -162,7 +183,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     if os.environ.get("CTAMAP_PM_OVERHEAD") == "1":
         from ctamap.counters import PmSampler
         sampler = PmSampler(0, interval_ns=2000, focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
-        pm_variants = ("normal", "L3-coarse", "L3", "L3-firstguard", "L3-ownerfirst")
+        pm_variants = ("normal", "L3-coarse", "L3", "L3-firstguard", "L3-before")
         samples = {f"{pv}|pm={enabled}": [] for pv in pm_variants for enabled in (False, True)}
         captures = []
         try:

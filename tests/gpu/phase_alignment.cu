@@ -19,7 +19,12 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
   float a=threadIdx.x+1, b=a+1, c=a+2, d=a+3;
   for (int phase=0; phase<4; ++phase) {
     grid.sync();
-    CTAMAP_PHASE_AT(sync0, phase*2);
+    if (phase == 0) {
+      CTAMAP_PHASE_FIRST(sync0);
+      CTAMAP_PHASE_FIRST(sync0);  // repeated call must retain the first post-barrier boundary
+    } else {
+      CTAMAP_PHASE_AT(sync0, phase*2);
+    }
     if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2]=timer();
     if (!(phase&1)) {
       #pragma unroll 1

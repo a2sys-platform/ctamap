@@ -228,7 +228,8 @@ Across GPUs, use measured clock offsets rather than raw timer subtraction.
 
 The ordered read has a cost and can change scheduling. Start with a few coarse marks on the kernel under study;
 keep other kernels at Level 0. For loops, use explicit first/last-pass guards when possible, and sample ACC only
-when iteration timing is needed. FIRST/LAST retain a single timestamp but still execute the timer at each call.
+when iteration timing is needed. FIRST reads the ordered timer only while its owning lane has no timestamp; subsequent calls skip the read.
+LAST still reads at each call, so use an explicit last-pass guard when the final iteration is known.
 Compare the instrumented build with the unstamped build; the old register-only timer costs do not apply.
 
 `ctamap check-kernel --build` compiles both builds and reports registers, spills (stack), shared memory and CTAs per

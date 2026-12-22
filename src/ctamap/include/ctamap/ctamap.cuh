@@ -193,6 +193,15 @@ __device__ __forceinline__ void keep_first(long long* buf, St& s, unsigned L, lo
   s.r = sel(s.r, s.ln, s.r == 0 ? L : 32u, v);
   direct(buf, s, L, v);
 }
+// Only the lane owning this word needs the first timestamp. Skipping subsequent reads retains every
+// recorded boundary and ACC pass; the ordered timer itself is unchanged. No warp vote or barrier is added.
+__device__ __forceinline__ void mark_first(long long* buf, St& s, unsigned L) {
+#if CTAMAP_DIRECT
+  keep_first(buf, s, L, now(buf));  // preserve the diagnostic direct-store mode
+#else
+  if (s.ln == L && s.r == 0) s.r = now(buf);
+#endif
+}
 __device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.r, s.ln, 0, (s.r & ~0xFFFFLL) | role1); }
 // accumulated phase in lane L, modulo 2^64: begin subtracts the clock, end adds it back plus one count (2^48) and
 // sets bit 63; after n passes lane L holds 2^63 | n * 2^48 | summed nanoseconds. No extra register.
@@ -273,7 +282,7 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 #define CTAMAP_PHASE_LAST(name) CTAMAP_PHASE(name)
 #define CTAMAP_PHASE_FIRST(name) \
-  CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+  CTAMAP_ON_(ctamap::mark_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
 #define CTAMAP_PHASE_AFTER(name, dep) \
   CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now_after(dep, ctamap_buf)))
 // phase number (ctamap_ph_<name0> + i) for a runtime i: names declared consecutively (arrive0, arrive1, ...)
