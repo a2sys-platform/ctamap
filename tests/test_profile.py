@@ -85,6 +85,47 @@ def test_build_failure_is_recorded_with_raw_evidence(tmp_path, monkeypatch):
     assert (run / "command.log").exists()
 
 
+def test_stamps_only_collects_raw_without_activity_injection(tmp_path):
+    import synth
+    from ctamap.cli import main
+    from ctamap.record import Layout, Slot
+
+    lay = Layout((Slot("work", grid=(1,), warps=1),))
+    words = synth.ctamap1(lay, {(0, 0): dict(sm=0, warps={0: dict(start=1000, waited=1100, end=4500)})})
+    data = json.dumps({"schema": "ctamap.raw/1", "layout": lay.to_json(), "words": words})
+    run = tmp_path / "run"
+    code = ("import os,sys,pathlib; assert 'ctamap.hook' not in sys.modules; "
+            "p=pathlib.Path(os.environ['CTAMAP_RUN_DIR']); "
+            f"(p/'work.raw.json').write_text({data!r})")
+    args = ["profile", "--collector", "stamps", "--manual", "--wait", "--out"]
+    assert main(args + [str(run), "--", sys.executable, "-c", code]) == 0
+    report = json.loads((run / "profile.json").read_text())
+    assert not report["hook"]["seen"] and report["maps"] == ["work.map.json.gz"]
+    assert main(args + [str(tmp_path / "empty"), "--", sys.executable, "-c", "pass"]) == 1
+
+
+def test_stamp_pm_requires_device_coverage_and_alignment(tmp_path):
+    from common import small_map
+    from ctamap import mapjson
+
+    name = "counters-device-0.json"
+    report = {"counter_devices": [0], "counters": {"files": [name]}, "maps": ["a.map.json.gz"]}
+    path = str(tmp_path / report["maps"][0])
+    m = small_map()
+    m["meta"]["device"] = 0
+    m["counters"] = {"samples": [[0, 1, 12]], "labels": ["tensor_pct"]}
+    mapjson.save(m, path)
+    errors = P.stamp_counter_errors(tmp_path, report)
+    assert any("missing requested PM" in e for e in errors)
+    assert any("clock probes" in e for e in errors)
+    (tmp_path / name).touch()
+    m["capture_axis"] = {"device": 0, "stamp_clock": {"consistent": True}}
+    mapjson.save(m, path)
+    assert not P.stamp_counter_errors(tmp_path, report)
+    report["counter_devices"].append(1)
+    assert any("GPU 1: no stamped map" in e for e in P.stamp_counter_errors(tmp_path, report))
+
+
 def test_successful_build_cannot_hide_missing_collector(tmp_path, monkeypatch):
     from ctamap import profile_build
 

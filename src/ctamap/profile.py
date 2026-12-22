@@ -88,6 +88,40 @@ def collection_errors(run: str, hook: dict) -> list:
     return errors
 
 
+def stamp_counter_errors(run, report):
+    """A PM worker receipt alone does not place a device's samples on a stamped timeline."""
+    from . import mapjson
+
+    receipt = report.get("counters")
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("files"), list):
+        return ["missing or invalid PM file list"]
+    devices = set(report["counter_devices"])
+    errors, mapped = [], set()
+    for device in sorted(devices):
+        name = f"counters-device-{device}.json"
+        if name not in receipt["files"] or not os.path.isfile(os.path.join(run, name)):
+            errors.append(f"GPU {device}: missing requested PM capture")
+    if "maps" not in report:  # --no-build only promises the raw files.
+        return errors
+    for name in report["maps"]:
+        try:
+            doc = mapjson.load(os.path.join(run, name))
+            axis = doc.get("capture_axis") or {}
+            device = axis.get("device", (doc.get("meta") or {}).get("device"))
+            if device is not None and device not in devices:
+                continue
+            if device not in devices or not (axis.get("stamp_clock") or {}).get("consistent"):
+                errors.append(f"{name}: PM alignment requires enclosing clock probes and device ID")
+            elif not (doc.get("counters") or {}).get("samples"):
+                errors.append(f"{name}: no PM samples on stamp timeline")
+            else:
+                mapped.add(device)
+        except (ValueError, TypeError, OSError, AttributeError, EOFError, KeyError) as exc:
+            errors.append(f"{name}: invalid stamp map: {exc}")
+    errors.extend(f"GPU {d}: no stamped map with PM samples" for d in sorted(devices - mapped))
+    return errors
+
+
 def stop(proc, grace_s: float = 30.0) -> int:
     if proc.poll() is not None:
         return proc.returncode
@@ -121,6 +155,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         return 2
     if counter_interval_ns <= 0 or any(d < 0 for d in counter_devices) or len(set(counter_devices)) != len(counter_devices):
         print("ctamap profile: counter devices must be distinct nonnegative indices and interval positive", file=sys.stderr)
+        return 2
+    if collector == "stamps" and not (manual and wait):
+        print("ctamap profile: --collector stamps requires --manual --wait", file=sys.stderr)
         return 2
     run = os.path.abspath(out or os.path.join("ctamap-runs", time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"))
     if os.path.exists(run) and os.listdir(run):
@@ -172,6 +209,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         report["collector"] = collector
         if collector == "native":
             from .native_inject import child_env as injected_env
+        elif collector == "stamps":
+            def injected_env(run):
+                return dict(os.environ, CTAMAP_RUN_DIR=run, CTAMAP_OASIS_DIR=run)
         elif collector == "python":
             injected_env = child_env
         else:
@@ -214,8 +254,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             if report["counters"]["errors"]:
                 raise RuntimeError("; ".join(report["counters"]["errors"]))
         budget = remaining()
-        report["hook"] = wait_collected(
-            run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
+        if collector != "stamps":
+            report["hook"] = wait_collected(
+                run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
         budget = remaining()
         if wait:
             report["exit"] = proc.wait(timeout=budget)
@@ -254,7 +295,11 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         report["counters"] = {"files": sorted(n for n in os.listdir(run)
                                              if n.startswith("counters-device-") and n.endswith(".json")),
                               "errors": ["PM completion receipt missing"], "complete": False}
-    report["collection_errors"] = collection_errors(run, hook)
+    if collector == "stamps":
+        raw = [name for name in os.listdir(run) if name.endswith(".raw.json")]
+        report["collection_errors"] = [] if raw else ["stamps collector requires *.raw.json in CTAMAP_RUN_DIR"]
+    else:
+        report["collection_errors"] = collection_errors(run, hook)
     rc = 0
     if build:
         from . import profile_build
@@ -269,6 +314,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             report["build_error"] = f"{type(exc).__name__}: {exc}"
             print(f"ctamap profile: {report['build_error']}", file=sys.stderr)
         report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
+    if collector == "stamps" and counter_devices:
+        report["collection_errors"].extend(stamp_counter_errors(run, report))
     if report.get("error") or report["collection_errors"] or (wait and report.get("exit")):
         rc = rc or 1
     if report.get("timed_out"):

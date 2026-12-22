@@ -89,10 +89,16 @@ def evidence(c: Mapping) -> dict:
         warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
+    dropped = meta.get("dropped_samples", 0)
+    excluded = len(meta.get("excluded_samples") or [])
+    if dropped or excluded:
+        warnings.append(f"PM capture: {dropped} invalid timestamps, {excluded} samples outside acquisition bounds "
+                        "removed before slicing.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
     return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
+            "dropped_samples": dropped, "excluded_sample_count": excluded,
             "missing_metrics": missing, "warnings": warnings}
 
 
@@ -129,7 +135,17 @@ class Timeline:
         from statistics import median as _med
 
         m = _med(self.t0)
-        keep = [i for i, (a, b) in enumerate(zip(self.t0, self.t1)) if a > 0 and b > a and abs(a - m) <= max_dev_ns]
+        keep = []
+        for i, (a, b) in enumerate(zip(self.t0, self.t1)):
+            if a > 0 and b > a and abs(a - m) <= max_dev_ns:
+                keep.append(i)
+                continue
+            # Keep raw evidence without copying an unbounded broken capture into every map.
+            rejected = self.meta.setdefault("invalid_samples", [])
+            if len(rejected) < 16:
+                rejected.append({"index": i, "start_ns": a, "end_ns": b,
+                                 "values": [_finite(x) for x in self.values[i]],
+                                 "reason": "invalid timestamp" if a <= 0 or b <= a else "outside median window"})
         dropped = len(self.t0) - len(keep)
         self.t0 = [self.t0[i] for i in keep]
         self.t1 = [self.t1[i] for i in keep]

@@ -2,6 +2,15 @@
 from ctamap import counters
 
 
+def test_invalid_pm_timestamps_retain_original_indices_and_values():
+    tl = counters.Timeline(["m"], ["read"], [0, 10, 20, 30, 40], [10, 20, 19, 40, 50],
+                           [[float("nan")], [1], [2], [3], [4]])
+    assert tl.clean() == 2 and tl.clean() == 0
+    assert tl.t0 == [10, 30, 40] and tl.meta["dropped_samples"] == 2
+    assert [(r["index"], r["start_ns"], r["end_ns"], r["values"]) for r in tl.meta["invalid_samples"]] == [
+        (0, 0, 10, [None]), (2, 20, 19, [2])]
+
+
 def test_missing_and_incompatible_metrics_remain_explained(monkeypatch):
     def accepts(metrics, device):
         assert device == 3
@@ -41,9 +50,12 @@ def test_summary_overlay_and_view_share_counter_provenance():
     m['counters'] = {'labels': ['sm_active_pct'], 'samples': [[0, 10, 40]],
                      'interval_ns': 2000, 'overflow': True,
                      'meta': {'missing_metrics': {'tensor_pct': {'reason': 'unavailable'}}}}
+    m['counters']['meta'].update(dropped_samples=2, excluded_samples=[{'index': 0}])
     expected = counters.evidence(m['counters'])
+    assert expected['dropped_samples'] == 2 and expected['excluded_sample_count'] == 1
+    assert any('2 invalid timestamps' in msg for msg in expected['warnings'])
     assert expected['pass'] == 'unknown'
-    assert len(expected['warnings']) == 4
+    assert len(expected['warnings']) == 5
     for result in (summary.summarize(m)['counters'], overlay.Overlay(m).meta(),
                    view.view_model(m)['counters']['evidence']):
         assert all(result[k] == v for k, v in expected.items())
@@ -203,6 +215,46 @@ def test_stamped_target_identity_requires_unique_enclosing_activity(tmp_path):
 def test_alignment_method_without_validation_is_not_verified():
     result = counters.evidence({'meta': {'pass': 'same', 'alignment': {'method': 'correlation'}}})
     assert 'Counter alignment has not been validated.' in result['warnings']
+
+
+def test_bracket_clocks_without_tracing_workload(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from ctamap import nvrtc
+    from ctamap.cupti import KernelRec
+    from ctamap.profile_build import attach_sampled_counters
+
+    monkeypatch.delenv('CUDA_INJECTION64_PATH', raising=False)
+    monkeypatch.setattr(nvrtc, '_cu', lambda: SimpleNamespace(CUstream=int, cuStreamSynchronize=lambda _: (0,)))
+    probe = object.__new__(nvrtc.ClockProbe)
+    probe.stamps = SimpleNamespace(numel=lambda: 2, device=SimpleNamespace(index=0))
+    probe.kernel = SimpleNamespace(name='probe')
+    probe.collect = lambda: dict(pid=1, device=0, kernel='probe', stamps=[100, 4000])
+    base = 1_700_000_000_000_000_000
+    events = []
+    tracer = SimpleNamespace(enabled=False, start=lambda: events.append('start'), close=lambda: events.append('stop'))
+    times = iter([base+100, base+4000])
+    def records():
+        t = next(times)
+        return [KernelRec('probe', t-50, t+50), KernelRec('other', t, t+50)]
+    tracer.collect = records
+    probe.enqueue = lambda stream, start, size: events.append((start, size))
+    with probe.bracket(tracer, 0) as probes:
+        events.append('workload')
+    assert events == ['start', (0, 1), 'stop', 'workload', 'start', (1, 1), 'stop']
+    timeline = counters.Timeline(['m'], ['tensor_pct'], [base+1000], [base+3000], [[75]],
+                                 meta={'pass': 'same', 'device': 0})
+    counters.save(timeline, str(tmp_path/'counters-device-0.json'))
+    doc = {'_origin_ns': 1000, 'span_us': 2, 'meta': {'target': 'op'}}
+    attach_sampled_counters(tmp_path, doc, probes, {})
+    assert doc['capture_axis']['stamp_clock']['error_bound_ns'] == 50
+    assert 'correlations' not in doc['capture_axis']
+    assert doc['counters']['samples'] == [[0, 2, 75]]
+    assert not doc['counters']['meta']['alignment']['verified']
+    with pytest.raises(ValueError, match='bracket'):
+        attach_sampled_counters(tmp_path, dict(doc, _origin_ns=5000), probes, {})
+    with pytest.raises(ValueError, match='consistent offset'):
+        attach_sampled_counters(tmp_path, doc, dict(probes, stamps=[100, 5000]), {})
 
 
 def test_probe_bound_is_distinguished_from_unverified_pm_latency():
