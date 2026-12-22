@@ -319,7 +319,7 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
                "path": ({k: _r(p[k]) for k in SEG_KINDS} | {"producer_working": _r(p["producer_working"])})
                if p else None,
                "perturbed": n["name"] in flg or None}
-        if pert and not by:
+        if pert:
             key = timing_key(n, pert)
             if key is not None:
                 row["timing_key"] = key
@@ -344,6 +344,7 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
     out["totals"] = {"launches": len(rows), "us_sum": _r(sum(r["us"] for r in rows)),
                      "on_path_us": _r(sum(r["on_path_us"] for r in rows)),
                      "on_path_pct": _r(100 * sum(r["on_path_us"] for r in rows) / span, 2) if span else None}
+    out["totals"].update(_timing_counts(rows))
     if by:
         gkeys = {"us": "us_sum", "path": "on_path_us", "launches": "launches", "name": "key"}
         if sort and sort not in gkeys:
@@ -387,6 +388,16 @@ def _overlap(dur: Mapping, cs: Sequence) -> dict:
             "shared_sms": len(shared), "sms": len({c[1] for c in cs})}
 
 
+def _timing_counts(rows):
+    def timed(r):
+        v = r.get("timing") or {}
+        return bool(r.get("kernel_comparisons")) or (not v.get("sample_issue") and
+                v.get("unstamped_us") is not None and v.get("stamped_us") is not None)
+
+    return {"flagged_launches": sum(bool(r.get("perturbed")) for r in rows),
+            "timed_launches": sum(timed(r) for r in rows)}
+
+
 def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
     if by not in ("kind", "op", "layer", "name"):
         raise ValueError(f"--by {by}: kind, op, layer or name")
@@ -404,6 +415,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
                                     for r in rs)),
              "producer_working_us": _r(sum((r["path"] or {}).get("producer_working") or 0 for r in rs)),
              "after_prev_med": pct([r["after_prev_us"] for r in rs if r["after_prev_us"] is not None], 50)}
+        d.update(_timing_counts(rs))
         sk = [r["skew"] for r in rs if r.get("skew")]
         if sk:
             sp = [s["spread_us"] for s in sk if s.get("spread_us") is not None]
@@ -434,6 +446,10 @@ def render_launches(d: Mapping) -> str:
     t = d["totals"]
     L.append(f"matched: {t['launches']} launches, us sum {t['us_sum']} (launches overlap: not additive), on the path "
              f"{t['on_path_us']} µs ({t['on_path_pct']}% of the span)")
+    if "timed_launches" in t:
+        L.append(f"kernel comparisons: {t['timed_launches']}/{t['launches']} launches with timing data; "
+                 f"{t['flagged_launches']} flagged (timing threshold or occupancy change). "
+                 "Missing comparisons do not establish zero overhead.")
     labs = (d.get("counters") or {}).get("labels")
     clabs = [x for x in COUNTER_TEXT if labs and x in labs]
     if clabs:
@@ -443,10 +459,11 @@ def render_launches(d: Mapping) -> str:
         gs = d["groups"]
         W = _w([str(g["key"]) for g in gs], 8, 44)
         sk = any(g.get("skew") for g in gs)
+        show_cost = t.get("timed_launches") or t.get("flagged_launches")
         L.append(f"by {d['by']} ({d['n_groups']} groups):")
         L.append(f"  {d['by']:<{W}} {'n':>4} {'ctas':>6} {'us_sum':>10} {'us_med':>8} {'us_p90':>8} {'us_max':>8} "
                  f"{'rel_med':>8} {'path_us':>9} {'on_p':>4} {'wait_us':>8} {'prodw':>8} {'aft_med':>8}"
-                 + (f" {'spr_med':>8} {'spr_max':>8} last_rank" if sk else "") + ch)
+                 + (f" {'spr_med':>8} {'spr_max':>8} last_rank" if sk else "") + ch + (" timed flags" if show_cost else ""))
         for g in gs:
             s = g.get("skew") or {}
             lr = " ".join(f"r{k}x{v}" for k, v in list((s.get("last_rank_counts") or {}).items())[:3])
@@ -455,7 +472,8 @@ def render_launches(d: Mapping) -> str:
                      f"{_f(g['released_med'], '8.2f', 8)} {g['on_path_us']:>9.1f} {g['on_path_launches']:>4} "
                      f"{g['path_wait_us']:>8.1f} {g['producer_working_us']:>8.1f} {_f(g['after_prev_med'], '8.2f', 8)}"
                      + (f" {_f(s.get('spread_med'), '8.2f', 8)} {_f(s.get('spread_max'), '8.2f', 8)} {lr:<9}"
-                        if sk else "") + (_counter_cells(g, clabs) if clabs else ""))
+                        if sk else "") + (_counter_cells(g, clabs) if clabs else "")
+                     + (f" {g['timed_launches']:>5} {g['flagged_launches']:>5}" if show_cost else ""))
         L += _more(d["n_groups"], len(gs))
         return "\n".join(L)
     rows = d["rows"]

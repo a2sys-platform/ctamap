@@ -377,3 +377,21 @@ def test_pm_comparison_keeps_zero_margin_distinct_from_unknown():
     assert "PM scope: device vs sm" in text and "PM pass: same vs separate" in text
     assert "PM sample_margin_ns: 0 vs unknown" in text
     assert not Q.compare_phases(current, current)["vs"]["counter_differences"]
+
+
+def test_grouped_timing_counts_are_filtered_before_top_and_not_zero_overhead():
+    from ctamap import perturb
+
+    m = small_map()
+    m["perturbation"] = perturb.compare(
+        {"l0.gemm": [1000], "l1.gemm": [2000]}, {"l0.gemm": [1100]},
+        codegen={"l1.gemm": {"occupancy_changed": True}})
+    grouped = Q.launches(m, Q.Filter(), by="kind", top=1)
+    g, = grouped["groups"]
+    assert g["key"] == "big_gemm" and (g["timed_launches"], g["flagged_launches"]) == (1, 2)
+    assert "timed flags" in Q.render_launches(grouped)
+    filtered = Q.launches(m, Q.Filter(layers="1"), by="layer")
+    assert filtered["totals"]["timed_launches"] == 0 and filtered["totals"]["flagged_launches"] == 1
+    m["perturbation"] = {"kernel_comparisons": {"l0.attn": {"PM": perturb.paired_steps({0: [1]}, {0: [2]})}}}
+    grouped = Q.launches(m, Q.Filter(), by="kind", top=1)
+    assert grouped["totals"]["timed_launches"] == 1 and grouped["groups"][0]["timed_launches"] == 0
