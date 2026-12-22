@@ -49,7 +49,7 @@ struct Sampler {
   std::vector<uint64_t> t0, t1;
   std::vector<double> values;  // samples x metrics
   int overflow = 0;
-  bool open = false;
+  bool needs_reset = false;
 };
 std::vector<Sampler*> g_s;
 bool g_profiler_init = false;
@@ -137,6 +137,10 @@ int evaluate_completed(Sampler* s) {
     s->t1.push_back(sp.endTimestamp);
     s->values.insert(s->values.end(), v.begin(), v.end());
   }
+  return 0;
+}
+
+int reset_image(Sampler* s) {
   CUpti_PmSampling_CounterDataImage_Initialize_Params rp = {CUpti_PmSampling_CounterDataImage_Initialize_Params_STRUCT_SIZE};
   rp.pPmSamplingObject = s->pm;
   rp.counterDataSize = s->data.size();
@@ -304,13 +308,8 @@ static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t
     zp.maxSamples = max_samples;
     if (cuptiPmSamplingGetCounterDataSize(&zp) != CUPTI_SUCCESS) { g_err = "counter data size"; return fail_pm(); }
     s->data.assign(zp.counterDataSize, 0);
-    CUpti_PmSampling_CounterDataImage_Initialize_Params ip = {CUpti_PmSampling_CounterDataImage_Initialize_Params_STRUCT_SIZE};
-    ip.pPmSamplingObject = s->pm;
-    ip.counterDataSize = s->data.size();
-    ip.pCounterData = s->data.data();
-    if (cuptiPmSamplingCounterDataImageInitialize(&ip) != CUPTI_SUCCESS) { g_err = "counter data init"; return fail_pm(); }
+    if (reset_image(s) < 0) return fail_pm();
   }
-  s->open = true;
   g_s.push_back(s);
   return (int)g_s.size() - 1;
 }
@@ -355,16 +354,21 @@ int pms_decode(int h) {
   Sampler* s = get(h);
   if (!s) return -1;
   for (int guard = 0; guard < 100000; ++guard) {
+    // Reuse the image on another drain or full chunk, not after the final read.
+    if (s->needs_reset && reset_image(s) < 0) return -1;
     CUpti_PmSampling_DecodeData_Params dp = {CUpti_PmSampling_DecodeData_Params_STRUCT_SIZE};
     dp.pPmSamplingObject = s->pm;
     dp.pCounterDataImage = s->data.data();
     dp.counterDataImageSize = s->data.size();
+    s->needs_reset = true;
     CK(cuptiPmSamplingDecodeData(&dp));
     s->overflow |= dp.overflow;
     if (evaluate_completed(s) < 0) return -1;
-    if (dp.decodeStopReason != CUPTI_PM_SAMPLING_DECODE_STOP_REASON_COUNTER_DATA_FULL) break;
+    if (dp.decodeStopReason != CUPTI_PM_SAMPLING_DECODE_STOP_REASON_COUNTER_DATA_FULL)
+      return (int)s->t0.size();
   }
-  return (int)s->t0.size();
+  g_err = "PM decode did not finish; refusing truncated samples";
+  return -1;
 }
 
 int pms_overflow(int h) {
