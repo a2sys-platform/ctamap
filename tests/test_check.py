@@ -236,7 +236,7 @@ extern "C" __global__ void undeclared(int n CTAMAP_PARAM) {
 
 def test_usage_does_not_borrow_another_kernel_or_invent_zero_registers():
     from ctamap import codegen
-    from ctamap.check import _ptxas_info
+    from ctamap.codegen import ptxas_info
 
     log = """Compiling entry function 'sum_long' for 'sm_90'
     Used 80 registers, 1024 bytes smem
@@ -244,9 +244,9 @@ def test_usage_does_not_borrow_another_kernel_or_invent_zero_registers():
     Used 32 registers
     Compiling entry function 'next' for 'sm_90'
     Used 96 registers, 4096 bytes smem"""
-    usage = _ptxas_info(log, 'sum')
+    usage = ptxas_info(log, 'sum')
     assert usage == {"regs": 32, "static_smem": 0}
-    row = codegen.compare(dict(usage, occupancy=4), _ptxas_info(log, 'missing'))
+    row = codegen.compare(dict(usage, occupancy=4), ptxas_info(log, 'missing'))
     assert row["regs_added"] is None and row["occupancy_changed"] is None and row["smem_changed"] is None
     line = codegen.resource_line(row)
     assert "regs/thread 32 → —" in line and "static shared B/CTA 0 → —" in line
@@ -255,11 +255,30 @@ def test_usage_does_not_borrow_another_kernel_or_invent_zero_registers():
 
 def test_build_symbol_matches_cpp_but_rejects_overloads():
     import pytest
-    from ctamap.check import _ptxas_info
+    from ctamap.codegen import ptxas_info
 
     log = "Compiling entry function '_Z3sumPi' for 'sm_90'\nUsed 42 registers\n"
-    assert _ptxas_info(log, "sum")["regs"] == 42
+    assert ptxas_info(log, "sum")["regs"] == 42
     log += "Compiling entry function '_Z3sumPf' for 'sm_90'\nUsed 51 registers\n"
     with pytest.raises(ValueError, match="several mangled"):
-        _ptxas_info(log, "sum")
-    assert _ptxas_info(log, "_Z3sumPf")["regs"] == 51
+        ptxas_info(log, "sum")
+    assert ptxas_info(log, "_Z3sumPf")["regs"] == 51
+
+
+def test_ptxas_stack_is_not_local_allocation_or_spill_traffic():
+    from ctamap import codegen
+
+    log = """Compiling entry function 'op' for 'sm_100'
+    Function properties for op
+        64 bytes stack frame, 0 bytes spill stores, 8 bytes spill loads
+    Used 128 registers
+    Function properties for helper
+        32 bytes stack frame, 24 bytes spill stores, 24 bytes spill loads"""
+    diagnostics = []
+    info = codegen.ptxas_info(log, "op", diagnostics=diagnostics)
+    assert len(diagnostics) == 4 and "helper" not in str(diagnostics)
+    assert info == dict(stack_frame=64, spill_stores=0, spill_loads=8, regs=128, static_smem=0)
+    row = codegen.compare(dict(local_bytes=0), dict(info, local_bytes=96))
+    assert row["local_bytes_delta"] == 96 and row["spill_stores"] == [None, 0]
+    line = codegen.resource_line(row)
+    assert "ptxas stack B — → 64" in line and "ptxas spill loads B — → 8" in line

@@ -7,7 +7,7 @@ launcher works as long as it appends the stamp pointer as the last kernel argume
     ks = Kernel.build(src, "my_kernel", stamped=True, warps=8)          # -DCTAMAP=1 -DCTAMAP_WARPS=8
     k.launch(grid, block, [ptr(x), i32(n)], stream=torch.cuda.current_stream().cuda_stream)
     ks.launch(grid, block, [ptr(x), i32(n), ptr(stamp_slice)], ...)
-    k.attrs()   # registers, local memory (spills), static shared memory, ptxas log
+    k.attrs()   # registers, local memory, static shared memory, ptxas log
 """
 from __future__ import annotations
 
@@ -149,8 +149,10 @@ class Kernel:
         if block_threads:
             out["occupancy"] = int(_ck(cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(self.func, block_threads,
                                                                                     dyn_smem), "occupancy"))
-        out["ptxas"] = [ln.strip() for ln in self.log.splitlines() if "ptxas" in ln and self.name in ln
-                        or "registers" in ln or "spill" in ln]
+        from .codegen import ptxas_info
+        out["ptxas"] = []
+        usage = ptxas_info(self.log, self.name, diagnostics=out["ptxas"])
+        out.update({k: v for k, v in usage.items() if k not in out})
         return out
 
     def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False,

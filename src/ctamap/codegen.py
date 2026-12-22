@@ -118,6 +118,38 @@ def off_identity(src: str, kernels: Sequence[str], arch: Optional[str] = None, d
     return {"identical": all(v["identical"] for v in res.values()), "kernels": res}
 
 
+def ptxas_info(log: str, kernel: str, *, diagnostics=None) -> dict:
+    """Static compiler diagnostics for one entry, not dynamic memory traffic."""
+
+    out = {}
+    lines = log.splitlines()
+    entry = re.compile(r"""Compiling entry function\s+['"]?([^'"\s]+)""")
+    entries = {m.group(1): i for i, ln in enumerate(lines) if (m := entry.search(ln))}
+    symbol = kernel_symbol(entries, kernel)
+    if symbol is None:
+        return out
+    i = entries[symbol]
+    if diagnostics is not None:
+        diagnostics.append(lines[i].strip())
+    for nx in lines[i + 1:]:
+        if "Compiling entry function" in nx:
+            break
+        if "Function properties for" in nx and nx.split("Function properties for")[-1].strip() != symbol:
+            break
+        if diagnostics is not None and nx.strip():
+            diagnostics.append(nx.strip())
+        m = re.search(r"Used (\d+) registers", nx)
+        if m:
+            out["regs"] = int(m.group(1))
+            out.setdefault("static_smem", 0)  # ptxas omits zero bytes on the usage line
+        m = re.search(r"(\d+) bytes smem", nx)
+        if m:
+            out["static_smem"] = int(m.group(1))
+        for amount, kind in re.findall(r"(\d+) bytes (spill stores|spill loads|stack frame)", nx):
+            out[kind.replace(" ", "_")] = int(amount)
+    return out
+
+
 def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
     """``normal`` / ``stamped``: ``nvrtc.Kernel.attrs(block_threads)`` of the two builds."""
     out = {k: [normal.get(k), stamped.get(k)] for k in ("regs", "local_bytes", "static_smem", "occupancy")}
@@ -130,6 +162,9 @@ def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
     for field, delta in (("local_bytes", "local_bytes_delta"), ("regs", "regs_added")):
         a, b = out[field]
         out[delta] = None if field in missing else b - a
+    for key in ("stack_frame", "spill_stores", "spill_loads"):
+        if key in normal or key in stamped:
+            out[key] = [normal.get(key), stamped.get(key)]
     shared = [k for k in ("static_smem", "dynamic_smem") if k in out]
     changed = any(out[k][0] != out[k][1] for k in shared if k not in missing)
     out["smem_changed"] = changed if changed or not set(shared).intersection(missing) else None
@@ -141,7 +176,9 @@ def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
 def resource_line(row):
     """Original → instrumented; occupancy is the launch limit, not measured utilization."""
     labels = {"regs": "regs/thread", "local_bytes": "local B/thread", "static_smem": "static shared B/CTA",
-              "dynamic_smem": "dynamic shared B/CTA", "occupancy": "max CTAs/SM"}
+              "dynamic_smem": "dynamic shared B/CTA", "occupancy": "max CTAs/SM",
+              "stack_frame": "ptxas stack B", "spill_stores": "ptxas spill stores B",
+              "spill_loads": "ptxas spill loads B"}
     parts = []
     for key, label in labels.items():
         values = row.get(key)

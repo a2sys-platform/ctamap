@@ -569,36 +569,6 @@ def occupancy_sm90(regs: int, smem: int, threads: int) -> int:
     return max(0, min(32, by_regs, by_warps, by_smem))
 
 
-def _ptxas_info(log: str, kernel: str) -> dict:
-    from .codegen import kernel_symbol
-
-    out = {}
-    lines = log.splitlines()
-    entry = re.compile(r"""Compiling entry function\s+['"]?([^'"\s]+)""")
-    entries = {m.group(1): i for i, ln in enumerate(lines) if (m := entry.search(ln))}
-    symbol = kernel_symbol(entries, kernel)
-    if symbol is None:
-        return out
-    i = entries[symbol]
-    for nx in lines[i + 1:i + 6]:
-        if "Compiling entry function" in nx:
-            break
-        m = re.search(r"Used (\d+) registers", nx)
-        if m:
-            out["regs"] = int(m.group(1))
-            out.setdefault("static_smem", 0)  # ptxas omits zero bytes on the usage line
-        m = re.search(r"(\d+) bytes smem", nx)
-        if m:
-            out["static_smem"] = int(m.group(1))
-        m = re.search(r"(\d+) bytes spill stores", nx)
-        if m:
-            out["spill_stores"] = int(m.group(1))
-        m = re.search(r"(\d+) bytes stack frame", nx)
-        if m:
-            out["local_bytes"] = int(m.group(1))
-    return out
-
-
 def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, arch: Optional[str] = None,
                 sass: bool = True) -> dict:
     """Compile normal and stamped builds of each kernel (NVRTC) and compare registers / spills / shared memory /
@@ -617,13 +587,12 @@ def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, 
         m = re.search(r"__launch_bounds__\s*\(\s*(\d+)[^)]*\)\s*\w*\s*" + re.escape(k) + r"\s*\(", s)
         if bt is None:
             bt = int(m.group(1)) if m else 128
-        n, st = _ptxas_info(la, k), _ptxas_info(lb, k)
+        n, st = codegen.ptxas_info(la, k), codegen.ptxas_info(lb, k)
         for d in (n, st) if arch in ("sm_90", "sm_90a") else ():
             if "regs" in d:
                 d["occupancy"] = occupancy_sm90(d["regs"], d["static_smem"], bt)
         c = codegen.compare(n, st)
         c["block"] = bt
-        c["spill_stores"] = [n.get("spill_stores"), st.get("spill_stores")]
         res["kernels"][k] = c
         res["ok"] = res["ok"] and c["ok"]
     if sass:
