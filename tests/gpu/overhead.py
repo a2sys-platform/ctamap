@@ -34,7 +34,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                          "CTAMAP_ACC_END(load); CTAMAP_PHASE_FIRST(first_full);").replace(
         "CTAMAP_ACC_BEGIN_FIRST(compute, first_full);", "CTAMAP_PHASE_FIRST(first_full); CTAMAP_ACC_BEGIN(compute);")
     assert src.count("CTAMAP_PHASE_FIRST(first_full);") == 2
-    scratch = "#define CTAMAP_SHARED_TIMER 1\n" + shared
+    scratch = "#define CTAMAP_CTA_ACC 1\n" + shared
     torch.zeros(1, device="cuda")
     scale = Kernel.build(src, "scale_kernel")
     no_acc = src.replace("CTAMAP_ACC_BEGIN(load);", "").replace("CTAMAP_ACC_END(load);", "") \

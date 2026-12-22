@@ -66,8 +66,8 @@
 #ifndef CTAMAP_WARPS  // warps per CTA that keep a record (warps >= CTAMAP_WARPS record nothing); host must agree
 #define CTAMAP_WARPS 4
 #endif
-#ifndef CTAMAP_SHARED_TIMER  // 1: private shared byte per thread, 1 KiB static per CTA
-#define CTAMAP_SHARED_TIMER 0
+#ifndef CTAMAP_CTA_ACC  // 1: private shared byte per thread, 1 KiB static per CTA
+#define CTAMAP_CTA_ACC 0
 #endif
 #ifndef CTAMAP_EARLY  // 1: START computes the record address and identity word, so the end of the warp only reads two
 #define CTAMAP_EARLY 1  // clocks and stores (best when the end is on the critical path: PDL consumers, reductions);
@@ -120,7 +120,8 @@
 #if defined(CTAMAP) && CTAMAP
 
 namespace ctamap {
-#if CTAMAP_SHARED_TIMER
+#if CTAMAP_CTA_ACC && CTAMAP_LEVEL >= 3
+// CTA-local ACC boundaries only: never cross grid sync or peer communication.
 // Opt in only when 1 KiB of additional static shared storage fits. Every possible
 // thread owns its byte, including unrecorded warps. No barrier or inter-lane dependency.
 __device__ __forceinline__ volatile unsigned char* timer_byte() {
@@ -140,7 +141,7 @@ __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 
 }
 __device__ __forceinline__ long long now(long long* buf) { return ordered_now(buf); }
 __device__ __forceinline__ long long acc_now(long long* buf) {
-#if CTAMAP_SHARED_TIMER
+#if CTAMAP_CTA_ACC && CTAMAP_LEVEL >= 3
   const unsigned address = (unsigned)__cvta_generic_to_shared((const void*)timer_byte());
   long long t;
   asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.shared.u8 v, [%1]; "
@@ -242,7 +243,7 @@ __device__ __forceinline__ void place(St& s) {  // record address + identity wor
 }
 __device__ __forceinline__ St begin(long long* buf) {
   St s;
-#if CTAMAP_SHARED_TIMER
+#if CTAMAP_CTA_ACC && CTAMAP_LEVEL >= 3
   *timer_byte() = 0;
 #endif
   s.ln = lane();
@@ -410,11 +411,11 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 // Both marks use the same ordered clock read; the ACC still covers every iteration.
 #if defined(CTAMAP) && CTAMAP && CTAMAP_LEVEL >= 3
 #define CTAMAP_ACC_BEGIN_FIRST(name, first)                                                        \
-  CTAMAP_ON_(const auto ctamap_t_ = ctamap::now(ctamap_buf);                                       \
+  CTAMAP_ON_(const auto ctamap_t_ = ctamap::acc_now(ctamap_buf);                                   \
              ctamap::keep_first(ctamap_buf, ctamap_s, 1 + ctamap_ph_##first, ctamap_t_);           \
              ctamap::acc_begin(ctamap_s, 1 + ctamap_ph_##name, ctamap_t_))
 #define CTAMAP_ACC_END_FIRST(name, first)                                                          \
-  CTAMAP_ON_(const auto ctamap_t_ = ctamap::now(ctamap_buf);                                       \
+  CTAMAP_ON_(const auto ctamap_t_ = ctamap::acc_now(ctamap_buf);                                   \
              ctamap::acc_end(ctamap_buf, ctamap_s, 1 + ctamap_ph_##name, ctamap_t_);               \
              ctamap::keep_first(ctamap_buf, ctamap_s, 1 + ctamap_ph_##first, ctamap_t_))
 #else
