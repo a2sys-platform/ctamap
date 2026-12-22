@@ -4059,7 +4059,8 @@
           "dram_read_pct": 0.0
         }
       }
-    ]
+    ],
+    "limitation": "Compared only warp0 phase ends. Later UI/raw inspection found other-warps barrier timing inconsistency; these passes do not certify all-warp internal phase alignment."
   },
   "globaltimer_cli_revalidation": {
     "job": "j-8158ed29c137",
@@ -5012,6 +5013,348 @@
         }
       }
     ],
-    "cute_frontend": "{\n \"cute\": {\n  \"ctas\": 512,\n  \"missing\": 0,\n  \"bad_order\": 0,\n  \"clock_ghz\": 1.949,\n  \"span_us\": 0.672,\n  \"warp_rows\": 2048,\n  \"name\": \"cute\",\n  \"roles\": [\n   0\n  ],\n  \"warps_with_named_phases\": 2048,\n  \"path_us\": 0.672\n }\n}\nFRONTENDS_OK\n"
+    "cute_frontend": "{\n \"cute\": {\n  \"ctas\": 512,\n  \"missing\": 0,\n  \"bad_order\": 0,\n  \"clock_ghz\": 1.949,\n  \"span_us\": 0.672,\n  \"warp_rows\": 2048,\n  \"name\": \"cute\",\n  \"roles\": [\n   0\n  ],\n  \"warps_with_named_phases\": 2048,\n  \"path_us\": 0.672\n }\n}\nFRONTENDS_OK\n",
+    "limitation": "Compared only warp0 phase ends. Later UI/raw inspection found other-warps barrier timing inconsistency; these passes do not certify all-warp internal phase alignment."
+  },
+  "globaltimer_pm_overhead_before_ordering_fix": {
+    "job": "j-93d0101fd839",
+    "package_commit": "c2a9d0c248d83a4e4f0aaa3f65f6fd43c6ada2cd",
+    "scope": "synthetic two workload lengths; not final memory-clobber implementation",
+    "runs": [
+      {
+        "iters": 20,
+        "artifact_sha256": "c343c451de4985f81862d8ed07097e35ec18ea1f18815e5584f2a31240efd455",
+        "pm_overhead": {
+          "interval_ns": 2000,
+          "events_us_per_step": {
+            "normal|pm=False": [
+              64.30400013923645,
+              64.4208014011383,
+              64.43840265274048,
+              64.25120234489441,
+              64.33119773864746
+            ],
+            "normal|pm=True": [
+              64.34080004692078,
+              2279.412841796875,
+              64.40640091896057,
+              64.57599997520447,
+              64.54399824142456
+            ],
+            "L3|pm=False": [
+              68.57920289039612,
+              67.80160069465637,
+              68.11839938163757,
+              68.30080151557922,
+              68.07039976119995
+            ],
+            "L3|pm=True": [
+              68.62720251083374,
+              68.77920031547546,
+              67.85439848899841,
+              68.57600212097168,
+              68.0079996585846
+            ]
+          },
+          "captures": [
+            {
+              "variant": "normal",
+              "samples": 8067,
+              "overflow": false,
+              "excluded_samples": 0
+            },
+            {
+              "variant": "L3",
+              "samples": 8196,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 8384,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 30484,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 8165,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 8319,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 8878,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 8373,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 8451,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 8650,
+              "overflow": false,
+              "excluded_samples": 1
+            }
+          ],
+          "activity_tracing": true,
+          "instrumented_kernel": "pc_kernel",
+          "summary": {
+            "normal|pm=False": {
+              "median_us": 64.33119773864746,
+              "delta_pct": 0.0
+            },
+            "normal|pm=True": {
+              "median_us": 64.54399824142456,
+              "delta_pct": 0.33078896438649696
+            },
+            "L3|pm=False": {
+              "median_us": 68.11839938163757,
+              "delta_pct": 5.887037356860714
+            },
+            "L3|pm=True": {
+              "median_us": 68.57600212097168,
+              "delta_pct": 6.598360564603811
+            }
+          }
+        }
+      },
+      {
+        "iters": 200,
+        "artifact_sha256": "52a688a15b25eebe8afbc5ecb5ce796f6ad39d54f2d93fe990edd57ae5aedf38",
+        "pm_overhead": {
+          "interval_ns": 2000,
+          "events_us_per_step": {
+            "normal|pm=False": [
+              70.03679871559143,
+              69.77760195732117,
+              69.51040029525757,
+              69.73119974136353,
+              69.91680264472961
+            ],
+            "normal|pm=True": [
+              69.70880031585693,
+              70.0767993927002,
+              69.66559886932373,
+              69.5743978023529,
+              69.55839991569519
+            ],
+            "L3|pm=False": [
+              72.21599817276001,
+              71.7631995677948,
+              71.75679802894592,
+              71.98079824447632,
+              71.90399765968323
+            ],
+            "L3|pm=True": [
+              71.99360132217407,
+              72.05600142478943,
+              71.93120121955872,
+              71.39520049095154,
+              71.80320024490356
+            ]
+          },
+          "captures": [
+            {
+              "variant": "normal",
+              "samples": 8526,
+              "overflow": false,
+              "excluded_samples": 0
+            },
+            {
+              "variant": "L3",
+              "samples": 8499,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 9027,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 8794,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 8616,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 8817,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 9180,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 8751,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "normal",
+              "samples": 9014,
+              "overflow": false,
+              "excluded_samples": 1
+            },
+            {
+              "variant": "L3",
+              "samples": 8939,
+              "overflow": false,
+              "excluded_samples": 1
+            }
+          ],
+          "activity_tracing": true,
+          "instrumented_kernel": "pc_kernel",
+          "summary": {
+            "normal|pm=False": {
+              "median_us": 69.77760195732117,
+              "delta_pct": 0.0
+            },
+            "normal|pm=True": {
+              "median_us": 69.66559886932373,
+              "delta_pct": -0.1605143840654466
+            },
+            "L3|pm=False": {
+              "median_us": 71.90399765968323,
+              "delta_pct": 3.0473900545660015
+            },
+            "L3|pm=True": {
+              "median_us": 71.93120121955872,
+              "delta_pct": 3.086376146252179
+            }
+          }
+        }
+      }
+    ]
+  },
+  "all_warp_boundary_failure": {
+    "job": "j-75ec8048a41b",
+    "package_commit": "ea6edf555d2ba704e5c3da6b67eb687be4d78a07",
+    "status": "failed",
+    "scope": "all eight warps per CTA, both starts/ends, independent globaltimer and grid-barrier order; memory clobber alone did not fix timing",
+    "artifact_sha256": "6a182691d72eee667dbab5b8d6cb811ce9a1aeda99cee678a53241b67d4c504e",
+    "runs": [
+      {
+        "clock": {
+          "method": "stamp enclosed by same-execution kernel activity",
+          "samples": 32,
+          "lower_ns": 763022366,
+          "upper_ns": 763023219,
+          "offset_ns": 763022792,
+          "error_bound_ns": 427,
+          "consistent": true,
+          "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+        },
+        "samples": 3231,
+        "overflow": false,
+        "warp_boundary_max_error_ns": 744672,
+        "barrier_order_margin_ns": [
+          832,
+          800,
+          864
+        ],
+        "stamp_barrier_order_margin_ns": [
+          -743040.0,
+          -35200.0,
+          -743616.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        }
+      },
+      {
+        "clock": {
+          "method": "stamp enclosed by same-execution kernel activity",
+          "samples": 32,
+          "lower_ns": 762968685,
+          "upper_ns": 762969520,
+          "offset_ns": 762969102,
+          "error_bound_ns": 418,
+          "consistent": true,
+          "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+        },
+        "samples": 3289,
+        "overflow": false,
+        "warp_boundary_max_error_ns": 745696,
+        "barrier_order_margin_ns": [
+          864,
+          864,
+          864
+        ],
+        "stamp_barrier_order_margin_ns": [
+          -744640.0,
+          -31456.0,
+          -744096.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        }
+      },
+      {
+        "clock": {
+          "method": "stamp enclosed by same-execution kernel activity",
+          "samples": 32,
+          "lower_ns": 762916598,
+          "upper_ns": 762917433,
+          "offset_ns": 762917015,
+          "error_bound_ns": 418,
+          "consistent": true,
+          "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+        },
+        "samples": 3327,
+        "overflow": false,
+        "warp_boundary_max_error_ns": 744864,
+        "barrier_order_margin_ns": [
+          928,
+          832,
+          864
+        ],
+        "stamp_barrier_order_margin_ns": [
+          -743904.0,
+          -34368.0,
+          -743424.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        }
+      }
+    ]
   }
 }
