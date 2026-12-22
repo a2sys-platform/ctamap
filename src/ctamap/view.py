@@ -29,7 +29,7 @@ from typing import Mapping, Optional
 
 from . import info as MI
 from .overlay import SampleWindows, phase_spans
-from .perturb import comparison_lines, flagged_kinds
+from .perturb import comparison_lines, flagged_kinds, paired_lines
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
            "#79706e", "#a0cbe8", "#8cd17d", "#b6992d", "#499894", "#e15759", "#ff9da7")
@@ -357,6 +357,10 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                                                                         "wait_producer")}})
     gaps = MI.compute_gaps(m)
     pert = whole.get("perturbation") or None
+    comparisons = (pert or {}).get("kernel_comparisons") or {}
+    for node in nodes:
+        if comparisons.get(node["name"]):
+            node["timings"] = list(paired_lines(comparisons[node["name"]]))
     identity = MI.gpu_identity(whole)
     me = str(identity["rank"]) if identity["rank"] is not None else None
     rk = whole.get("ranks") or ranks
@@ -1206,9 +1210,14 @@ function sampleInfo(v){
  return esc(info.filter(Boolean).join(" · "));
 }
 function kernelTiming(n){
+ const matched=(n.timings||[]).map(line=>"<p><b>Kernel</b> · "+esc(line)+"</p>").join("");
+ return matched+kernelMedians(n);
+}
+function kernelMedians(n){
  const ks=D.pert?.kernels||{};
  const key=[n.name,n.kernel,n.kind].find(k=>k!=null&&Object.hasOwn(ks,k));
  const v=key==null?null:ks[key],a=v?.unstamped_us,b=v?.stamped_us;
+ if(!v&&n.timings)return "";
  if(!Number.isFinite(a)||!Number.isFinite(b))
   return "<p class='muted'>Kernel overhead · "+(!v?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
  if(v.sample_issue)return "<p>Kernel medians · "+a.toFixed(3)+" → "+b.toFixed(3)+" µs · "+sampleInfo(v)+"</p>";

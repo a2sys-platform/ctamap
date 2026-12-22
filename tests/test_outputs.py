@@ -384,3 +384,18 @@ def test_condition_names_and_repeat_ids_survive_browser_and_summary():
             perturb.paired_steps({key: [1]}, {key: [2]})
     with pytest.raises(ValueError):
         perturb.paired_steps(durations, durations, control_name="PM", measured_name="PM")
+
+
+def test_matched_launch_timings_do_not_leak_to_another_layer():
+    from ctamap import perturb, summary
+
+    m = small_map()
+    row = perturb.paired_steps({"a": [1000, 3000]}, {"a": [1000, 2000]},
+                               control_name="marks", measured_name="marks + PM")
+    m["perturbation"] = {"kernel_comparisons": {"l0.gemm": {"PM": row}}}
+    report = summary.summarize(m)
+    assert report["perturbation"]["kernel_comparisons"]["l0.gemm"]["PM"] == row
+    nodes = {n["name"]: n for n in view.view_model(m)["nodes"]}
+    line, = nodes["l0.gemm"]["timings"]
+    assert "mean 2.000 → 1.500 µs" in line and "-25.000%" in line
+    assert line in summary.render_text(report) and "timings" not in nodes["l1.gemm"]

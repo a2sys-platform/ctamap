@@ -15,7 +15,7 @@ from typing import Mapping, Optional
 from . import info, overlay
 from .diff import segments
 from .mapjson import inverted_segments
-from .perturb import comparison_lines, flagged_kinds
+from .perturb import comparison_lines, flagged_kinds, paired_lines
 
 SCHEMA = "ctamap.summary/1"
 FIX = {
@@ -229,6 +229,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                   if clk else None),
         "warp_clock": info.phase_clock_evidence(m),
         "perturbation": ({"step": pert.get("step"), "step_comparisons": pert.get("step_comparisons", {}),
+                          "kernel_comparisons": pert.get("kernel_comparisons", {}),
                           "threshold_pct": pert.get("threshold_pct"),
                           "sample_issues": {
                               k: {key: v[key] for key in ("sample_issue", "own_sample_issue") if key in v}
@@ -320,6 +321,8 @@ def render_text(s: Mapping) -> str:
     elif st or not (pt or {}).get("step_comparisons"):
         L.append("perturbation: not measured for both step passes")
     L.extend(comparison_lines(pt))
+    for name, comparisons in ((pt or {}).get("kernel_comparisons") or {}).items():
+        L.extend(f"kernel {name} · {line}" for line in paired_lines(comparisons))
     issues = (pt or {}).get("sample_issues", {})
     if issues:
         L.append(f"  incomplete kernel comparisons: {len(issues)}; " + "; ".join(

@@ -86,14 +86,21 @@ def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: O
 
 
 def comparison_lines(pert):
-    for label, row in ((pert or {}).get("step_comparisons") or {}).items():
+    yield from paired_lines((pert or {}).get("step_comparisons"))
+
+
+def paired_lines(comparisons):
+    for label, row in (comparisons or {}).items():
         bounds = row.get("omit_one_pair_pooled_pct")
         order = row.get("by_order", {})
         names = {k: row.get(k + "_name", k) for k in ("control", "measured")}
         split = ", ".join(f"{names[k]} first {v['median_pair_pct']:+.3f}% (n={v['n']})" for k, v in order.items())
         if "control_name" in row:
             label = f"{label} · {names['control']} → {names['measured']}"
-        yield (f"{label} ({len(row['pairs'])} pairs): median of pair median changes {row['median_pair_pct']:+.3f}%, "
+        count = sum(r["steps"] for r in row["pairs"])
+        before, after = (sum(r[k] for r in row["pairs"]) / count / 1000 for k in ("control_ns", "measured_ns"))
+        yield (f"{label} ({len(row['pairs'])} pairs): mean {before:.3f} → {after:.3f} µs, "
+               f"median of pair median changes {row['median_pair_pct']:+.3f}%, "
                f"total time {row['pooled_pct']:+.3f}%" +
                (f"; total omitting one pair {bounds[0]:+.3f}% to {bounds[1]:+.3f}% (not a CI)" if bounds else "")
                + (f"; pair medians by order: {split}" if split else "")
