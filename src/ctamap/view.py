@@ -749,6 +749,25 @@ function groupHead(y,W,key,title,sub,open){ctx.fillStyle=T.grp;ctx.fillRect(0,y,
  ctx.fillStyle=T.grpFg;ctx.font=fnt(11,1);ctx.textBaseline="middle";const tt=(open?"▾ ":"▸ ")+title;ctx.fillText(tt,8,y+GH/2-1);
  if(sub){const w=ctx.measureText(tt).width;ctx.font=fnt(10);ctx.fillStyle=T.muted;ctx.fillText(sub,16+w,y+GH/2-1);}
  ctx.textBaseline="alphabetic";hits.push({x:0,y,w:W,h:GH-2,z:6,group:key,tip:"click: "+(open?"collapse":"expand")+" "+title});}
+const workerName=n=>/^worker\b/i.test(n.worker)?n.worker:"worker "+n.worker;
+// Step view with few launches: the GPU (rank) row with every launch in view and the no-compute time under them
+function drawRank(ids,W,y){const right=W-RPAD,rank=D.meta.rank==null?"GPU activity":"rank "+D.meta.rank;
+ ctx.fillStyle=T.grp;ctx.fillRect(0,y,W,29);
+ let idle=0;for(const [a,b] of D.gaps)idle+=Math.max(0,Math.min(b,t1)-Math.max(a,t0));
+ ctx.font=fnt(12,1);ctx.fillStyle=T.fg;ctx.fillText((COLL.launches?"▸ ":"▾ ")+rank,8,y+18);
+ ctx.font=fnt(10);ctx.fillStyle=RED;ctx.fillText(fitText("no compute "+f2(idle)+" µs ("+pc(idle,t1-t0)+")",LEFT-114),109,y+18);
+ for(const i of ids){const n=D.nodes[i],a=Math.max(LEFT,X(n.s)),b=Math.min(right,X(n.e));if(b<=a)continue;
+  ctx.globalAlpha=.85;ctx.fillStyle=n.color;ctx.fillRect(a,y+5,b-a,14);ctx.globalAlpha=1;
+  hits.push({x:a,y:y+5,w:b-a,h:14,z:2,node:i,tip:nodeTip(n)});}
+ for(const [a,b] of D.gaps){const xa=Math.max(LEFT,X(a)),xb=Math.min(right,X(b));if(xb>xa){ctx.fillStyle=T.amber;ctx.fillRect(xa,y+21,xb-xa,5);}}
+ hits.push({x:0,y,w:LEFT,h:29,z:6,group:"launches",tip:"click: "+(COLL.launches?"expand ":"collapse ")+rank});}
+function drawWorker(i,W,y,h,key){const n=D.nodes[i],a=Math.max(LEFT,X(n.s)),b=Math.min(W-RPAD,X(n.e)),name=workerName(n);
+ ctx.fillStyle=T.strip;ctx.fillRect(0,y,W,h);
+ ctx.font=fnt(11,1);ctx.fillStyle=T.fg;ctx.fillText(fitText((COLL[key]?"▸ ":"▾ ")+name,LEFT-26),20,y+h/2+4);
+ hits.push({x:0,y,w:LEFT,h,z:6,group:key,tip:"click: "+(COLL[key]?"expand ":"collapse ")+name});
+ if(b>a){ctx.fillStyle=n.color;ctx.fillRect(a,y+3,b-a,h-6);ctx.font=fnt(10);ctx.fillStyle=dark(n.color)?"#fff":"#111";
+  ctx.fillText(fitText(name+" · "+n.nt,b-a-6),a+3,y+h/2+3.5);
+  hits.push({x:a,y:y+3,w:b-a,h:h-6,z:2,node:i,tip:nodeTip(n)});}}
 // Single invocation: keep all timestamps in step coordinates until drawing the axis.
 function drawLaunch(n,W,ys,header,top,bottom){
  const right=W-RPAD,lo=a=>Math.max(LEFT,X(a)),hi=b=>Math.min(right,X(b));
@@ -770,7 +789,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
   text((COLL[key]?"▸ ":"▾ ")+label,x,y+h/2+4,key==="rank"?100:LEFT-x-4,T.fg,12,true);
   hits.push({x:0,y,w:LEFT,h,z:6,group:key,tip:(COLL[key]?"Expand ":"Collapse ")+tip});
  };
- const worker=/^worker\b/i.test(n.worker)?n.worker:"worker "+n.worker;
+ const worker=workerName(n);
  const detail=n.name+" · "+n.nt+" · "+laneText(n);
  fold("rank",rank,8,header,29,rank+" · no compute in recorded scope");
  text("no compute "+f2(idle)+" µs ("+pc(idle,n.e-n.s)+")",109,header+18,LEFT-114,RED,10);
@@ -856,10 +875,11 @@ function draw(){
  const visN=[];if(one)visN.push(focusId);else D.nodes.forEach((n,i)=>{if(n.jobs.length&&vis(n.s,n.e))visN.push(i);});
  const PK=one?null:launchRows(visN,TRACKS);
  // ---- layout: groups top to bottom
- let y=2;const L={};
- L.launches=y;y+=one?(COLL.rank?29:56):GH;const rowY=[],lanesTop=y;
+ let y=2;const L={},WH=22,foldKey=r=>"w:"+PK.items.find(q=>q.r===r).i;
+ const hier=!one&&PK.n>0&&PK.n<=12&&PK.items.length===PK.n;  // few launches, one per row: rank -> worker -> CTA
+ L.launches=y;y+=one?(COLL.rank?29:56):hier?29:GH;const rowY=[],lanesTop=y;
  if(one){if(!COLL.rank&&!COLL.worker)for(const j of focus.jobs){rowY.push(y);y+=43;}}
- else if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){rowY.push(y);y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
+ else if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){if(hier)y+=WH;rowY.push(y);if(!hier||!COLL[foldKey(r)])y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
  const lanesBottom=y;
  const cn=D.counters,rc=D.rank_counters;
  const sh=l=>FLAT.has(l)?FLATH:(l==="dram_read_pct"?36:STRIPH);
@@ -892,7 +912,8 @@ function draw(){
  // ---- launches group
  if(one)drawLaunch(focus,W,rowY,L.launches,lanesTop,lanesBottom);
  else{
- groupHead(L.launches,W,"launches","Launches · CTA jobs",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
+ if(hier)drawRank(visN,W,L.launches);
+ else groupHead(L.launches,W,"launches","Launches · CTA jobs",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
   " · thick: compute · thin: loader"+(PK.rows.some(g=>g.cta.endsWith(" *"))?" · * roles sampled":""),!COLL.launches);
  const rowpos={},rowof={},occ=rowY.map(()=>[]);
  if(!COLL.launches){
@@ -905,8 +926,9 @@ function draw(){
  for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const g=PK.rows[r],lane=D.lanes[g.lane];
   const top=rowY[r],sub=lane.device==null&&lane.stream==null?"":lane.label;
   const label=[sub,lane.pid==null?"":"PID "+lane.pid].filter(Boolean).join(" · ");
-  ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(fitText(g.role,LEFT-80),12,top+12);
-  ctx.fillStyle=T.muted;ctx.font=fnt(10);ctx.fillText(fitText(g.cta,LEFT-80),12,top+25);
+  if(hier){const key=foldKey(r);drawWorker(+key.slice(2),W,top-WH-3,WH-2,key);if(COLL[key])continue;}
+  ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(fitText(g.role,LEFT-80),hier?32:12,top+12);
+  ctx.fillStyle=T.muted;ctx.font=fnt(10);ctx.fillText(fitText(g.cta,LEFT-80),hier?32:12,top+25);
   if(label)ctx.fillText(label,12,top+37,LEFT-80);
   ctx.textAlign="right";ctx.font=fnt(9);
   if(g.compute)ctx.fillText("compute",LEFT-10,top+NAMEH+10);
@@ -916,7 +938,7 @@ function draw(){
  ctx.font=fnt(10);
  // narrow launches (no highlight active) go to 3-px buckets per row, each drawn in its dominant kind color
  const AGG=!chain&&!hl,BK=3,buckets=rowY.map(()=>new Map());
- for(const {i,j,r} of PK.items){const n=D.nodes[i],y0=rowY[r]+NAMEH;const dim=isDim(i),A=dim?.22:1;
+ for(const {i,j,r} of PK.items){if(hier&&COLL["w:"+i])continue;const n=D.nodes[i],y0=rowY[r]+NAMEH;const dim=isDim(i),A=dim?.22:1;
   ctx.globalAlpha=A;const compact=(j.e-j.s)*pxu<COMPACT;
   if(compact&&AGG&&selNode!==i){
    for(const c of j.path_ctas||[])if(rowpos[i+":"+c]==null){rowpos[i+":"+c]=y0;rowof[i+":"+c]=r;}
@@ -1009,7 +1031,7 @@ function draw(){
   if(tw+2>Lb.xb-Lb.xa)continue;const x=(Lb.xa+Lb.xb)/2-tw/2;const o=occ[Lb.r];if(room(o,x-1,x+tw+1)<tw+2)continue;
   ctx.globalAlpha=chain&&!chain.segs.has(Lb.k)?.25:1;ctx.fillStyle=RED;ctx.fillText(t,x,rowY[Lb.r]+NAMEH-3);o.push([x-2,x+tw+2]);}
  ctx.globalAlpha=1;ctx.font=fnt(10);
- for(const {i,j,r} of PK.items.sort((a,b)=>(b.e-b.s)-(a.e-a.s))){const n=D.nodes[i];
+ for(const {i,j,r} of PK.items.sort((a,b)=>(b.e-b.s)-(a.e-a.s))){if(hier&&COLL["w:"+i])continue;const n=D.nodes[i];
   const full=n.name+"  ["+(n.source==="cupti"?n.nt:j.n+" CTAs")+"]";
   const [xa,w0]=spot(occ[r],clipL(X(j.s))+1,clipR(X(j.e)),ctx.measureText(full).width+3);const w=w0-3;if(w<14)continue;
   ctx.fillStyle=n.flag?T.perturb:(isDim(i)?T.dimText:T.fg);
