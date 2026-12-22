@@ -27,7 +27,6 @@ def test_capture_preserves_parallel_streams_and_absolute_offsets(tmp_path):
     assert main(["view", str(tmp_path)]) == 0
     page = (tmp_path / "index.html").read_text()
     embedded, _ = json.JSONDecoder().raw_decode(page.split("const D=", 1)[1])
-    embedded.pop("maps")
     assert embedded == json.loads(snapshot.read_text())
     assert embedded["status"] == "complete"
     assert embedded["pm_worker_wall_ns"] == timings
@@ -50,7 +49,7 @@ def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
     assert any('not been validated' in error for error in model['errors'])
     page = render_capture(tmp_path, model=model)
     assert 'let tracks=D.counters.flatMap' in page
-    assert 'maps' not in model  # rendering does not mutate the JSON model
+    assert model['maps'] == []  # rendering does not mutate the JSON model
     (tmp_path/'profile.json').write_text(json.dumps({'status': 'complete', 'counter_devices': [0]}))
     assert capture_model(tmp_path)['status'] == 'complete'  # a limited PM window is supported
     timeline.values = [[None]]
@@ -139,3 +138,29 @@ def test_pm_without_kernel_activity_uses_one_device_counter_axis(tmp_path):
     assert model['gpus'] == 2 and model['span'] == 3.234
     assert not model['lanes'] and not model['kernel_gaps_us']
     assert [c['samples'] for c in model['counters']] == [[[1.234, 3.234, 0]], [[0, 2, 0]]]
+
+
+def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_path):
+    from common import small_map
+    from ctamap import mapjson
+    from ctamap.counters import Timeline, save
+
+    base = 1_700_000_000_000_000_001
+    save(Timeline(['dram'], ['dram_read_pct'], [base], [base+2000], [[42]],
+                  meta={'device': 2, 'pass': 'same'}), str(tmp_path/'counters-device-2.json'))
+    (tmp_path/'pm-done').write_text(json.dumps({'worker_wall_ns': {'decode': 1234}, 'errors': []}))
+    m = small_map()
+    m['capture_axis'] = {'device': 2, 'pid': 19, 'origin_ns': base+333,
+                         'stamp_clock': {'error_bound_ns': 75, 'bracket_split': 16}}
+    mapjson.save(m, str(tmp_path/'example.map.json.gz'))
+    assert main(['view', str(tmp_path)]) == 0
+    snapshot = json.loads((tmp_path/'capture.json').read_text())
+    assert snapshot == capture_model(tmp_path)
+    assert snapshot['pm_worker_wall_ns'] == {'decode': 1234}
+    assert snapshot['status'] == 'unknown'
+    page = (tmp_path/'index.html').read_text()
+    embedded, _ = json.JSONDecoder().raw_decode(page.split('const D=', 1)[1])
+    assert embedded['maps'][0].pop('html')
+    assert snapshot == embedded
+    window = snapshot['maps'][0]['window']
+    assert window['start'] == .333 and window['error_us'] == .075 and not window['correlations']

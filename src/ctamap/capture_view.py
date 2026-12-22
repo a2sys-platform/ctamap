@@ -27,7 +27,7 @@ def _capture_lane(key, rows):
     return lane
 
 
-def capture_model(run):
+def _timeline(run):
     run = Path(run)
     per_device = records(run)
     rows = [r for rs in per_device.values() for r in rs]
@@ -57,6 +57,8 @@ def capture_model(run):
         if report.get(key):
             errors.append(report[key])
     receipt = report.get("counters") or {}
+    if not report_path.exists() and (run / "pm-done").exists():
+        receipt = json.loads((run / "pm-done").read_text())
     requested = set(report.get("counter_devices", []))
     missing = requested.copy()
     failed = receipt.get("complete") is False or bool(receipt.get("errors"))
@@ -137,11 +139,25 @@ def map_window(m, origin_ns):
             "error_us": (axis.get("stamp_clock", {}).get("error_bound_ns") or 0) / 1000}
 
 
+def _maps(run, model, pages=None):
+    for path in sorted(Path(run).glob("*.map.json.gz")):
+        m = mapjson.load(str(path))
+        if pages is not None:
+            pages.append(render_html(m, title=path.name))
+        yield {"name": path.name, "device": m.get("capture_axis", {}).get("device", m.get("meta", {}).get("device")),
+               "window": map_window(m, model["origin_ns"]) if model.get("axis_source") else None}
+
+
+def capture_model(run):
+    model = _timeline(run)
+    model["maps"] = list(_maps(run, model))
+    return model
+
+
 def write_capture(run, title="ctamap capture", out=None):
     """Rebuild both default artifacts from one snapshot. Explicit exports leave the source alone."""
     run = Path(run)
-    model = capture_model(run)
-    page = render_capture(run, title=title, model=model)
+    model, page = _capture_page(run, title)
     target = Path(out) if out else run / "index.html"
     with TemporaryDirectory(dir=target.parent) as tmp:
         staging = Path(tmp)
@@ -155,16 +171,16 @@ def write_capture(run, title="ctamap capture", out=None):
 
 
 def render_capture(run, title="ctamap capture", model=None):
-    run = Path(run)
-    model = dict(capture_model(run) if model is None else model)
-    maps = []
-    for path in sorted(run.glob("*.map.json.gz")):
-        m = mapjson.load(str(path))
-        maps.append({"name": path.name, "device": m.get("capture_axis", {}).get("device", m.get("meta", {}).get("device")),
-                     "window": map_window(m, model["origin_ns"]), "html": render_html(m, title=path.name)})
-    model["maps"] = maps
-    data = json.dumps(model, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    return _PAGE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data, 1)
+    return _capture_page(run, title, model)[1]
+
+
+def _capture_page(run, title, model=None):
+    model = _timeline(run) if model is None else dict(model)
+    pages = []
+    model["maps"] = list(_maps(run, model, pages))
+    embedded = dict(model, maps=[dict(entry, html=page) for entry, page in zip(model["maps"], pages)])
+    data = json.dumps(embedded, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return model, _PAGE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data, 1)
 
 
 _PAGE = r'''<!DOCTYPE html>
