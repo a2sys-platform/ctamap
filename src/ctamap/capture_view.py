@@ -218,9 +218,17 @@ if(D.axis_source==='pm'){
   $('#detail').textContent='No kernel activity recorded. Device counters do not identify individual streams or launches.';
 }
 const stages=Object.entries(D.pm_worker_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns));
-if(stages.length){
+const nativeCosts=allCounters.flatMap(c=>{
+  const d=c.meta?.native_decode;
+  if(!d||![d.reset_ns,d.decode_ns,d.evaluate_ns,d.chunks,d.raw_samples].every(Number.isFinite))return [];
+  const ms=ns=>(ns/1e6).toFixed(3);
+  return [`GPU ${c.gpu} · ${d.raw_samples.toLocaleString()} raw samples · ${d.chunks} chunk${d.chunks===1?'':'s'} · image reset ${ms(d.reset_ns)} ms · CUPTI decode ${ms(d.decode_ns)} ms · metric evaluation ${ms(d.evaluate_ns)} ms`];
+});
+if(stages.length||nativeCosts.length){
   $('#worker').hidden=false;
-  $('#worker p').textContent=stages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ')+'. Host durations, not added GPU step time.';
+  const lines=stages.length?[stages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ')]:[];
+  if(nativeCosts.length)lines.push(stages.length?'Native processing by device (already included in worker time):':'Native processing by device:',...nativeCosts);
+  $('#worker p').innerText=[...lines,'Host durations, not added GPU step time.'].join('\n');
 }
 const warnings=new Map();
 for(const message of D.errors){const match=/^GPU (\d+): (.*)$/.exec(message);const key=match?match[2]:message;if(!warnings.has(key))warnings.set(key,[]);if(match)warnings.get(key).push(match[1]);}
