@@ -88,6 +88,40 @@ def collection_errors(run: str, hook: dict) -> list:
     return errors
 
 
+def stamp_counter_errors(run, report):
+    """A PM worker receipt alone does not place a device's samples on a stamped timeline."""
+    from . import mapjson
+
+    receipt = report.get("counters")
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("files"), list):
+        return ["missing or invalid PM file list"]
+    devices = set(report["counter_devices"])
+    errors, mapped = [], set()
+    for device in sorted(devices):
+        name = f"counters-device-{device}.json"
+        if name not in receipt["files"] or not os.path.isfile(os.path.join(run, name)):
+            errors.append(f"GPU {device}: missing requested PM capture")
+    if "maps" not in report:  # --no-build only promises the raw files.
+        return errors
+    for name in report["maps"]:
+        try:
+            doc = mapjson.load(os.path.join(run, name))
+            axis = doc.get("capture_axis") or {}
+            device = axis.get("device", (doc.get("meta") or {}).get("device"))
+            if device is not None and device not in devices:
+                continue
+            if device not in devices or not (axis.get("stamp_clock") or {}).get("consistent"):
+                errors.append(f"{name}: PM alignment requires enclosing clock probes and device ID")
+            elif not (doc.get("counters") or {}).get("samples"):
+                errors.append(f"{name}: no PM samples on stamp timeline")
+            else:
+                mapped.add(device)
+        except (ValueError, TypeError, OSError, AttributeError, EOFError, KeyError) as exc:
+            errors.append(f"{name}: invalid stamp map: {exc}")
+    errors.extend(f"GPU {d}: no stamped map with PM samples" for d in sorted(devices - mapped))
+    return errors
+
+
 def stop(proc, grace_s: float = 30.0) -> int:
     if proc.poll() is not None:
         return proc.returncode
@@ -280,6 +314,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             report["build_error"] = f"{type(exc).__name__}: {exc}"
             print(f"ctamap profile: {report['build_error']}", file=sys.stderr)
         report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
+    if collector == "stamps" and counter_devices:
+        report["collection_errors"].extend(stamp_counter_errors(run, report))
     if report.get("error") or report["collection_errors"] or (wait and report.get("exit")):
         rc = rc or 1
     if report.get("timed_out"):

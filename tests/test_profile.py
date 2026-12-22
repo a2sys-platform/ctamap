@@ -236,3 +236,25 @@ def test_stamps_only_collects_raw_without_activity_injection(tmp_path):
     report = json.loads((run / "profile.json").read_text())
     assert not report["hook"]["seen"] and report["maps"] == ["work.map.json.gz"]
     assert main(args + [str(tmp_path / "empty"), "--", sys.executable, "-c", "pass"]) == 1
+
+
+def test_stamp_pm_requires_device_coverage_and_alignment(tmp_path):
+    from common import small_map
+    from ctamap import mapjson
+
+    name = "counters-device-0.json"
+    report = {"counter_devices": [0], "counters": {"files": [name]}, "maps": ["a.map.json.gz"]}
+    path = str(tmp_path / report["maps"][0])
+    m = small_map()
+    m["meta"]["device"] = 0
+    m["counters"] = {"samples": [[0, 1, 12]], "labels": ["tensor_pct"]}
+    mapjson.save(m, path)
+    errors = P.stamp_counter_errors(tmp_path, report)
+    assert any("missing requested PM" in e for e in errors)
+    assert any("clock probes" in e for e in errors)
+    (tmp_path / name).touch()
+    m["capture_axis"] = {"device": 0, "stamp_clock": {"consistent": True}}
+    mapjson.save(m, path)
+    assert not P.stamp_counter_errors(tmp_path, report)
+    report["counter_devices"].append(1)
+    assert any("GPU 1: no stamped map" in e for e in P.stamp_counter_errors(tmp_path, report))
