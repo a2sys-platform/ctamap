@@ -193,12 +193,20 @@ def launch_lanes(m, whole=None):
 
 
 def role_label(node, job):
+    """Prefer an explicit CTA job; a warp layout by itself is not a job name."""
     if MI.is_cupti_only(node):
         return "Kernel only"
     role = job["job"]
-    if role in ("all", "unrecorded"):
-        return "All CTAs" if role == "all" else "Role not recorded"
-    return role.replace("+", " + ") + (" *" if job.get("note") else "")
+    kind = node.get("kind") or node["name"]
+    if role in ("all", "unrecorded") or any(r in {"compute", "loader"} for r in role.split("+")):
+        return kind
+    return role.replace("+", " + ")
+
+
+def cta_label(node, job):
+    if MI.is_cupti_only(node):
+        return "CUPTI only"
+    return f"CTAs {job['ctas']} · n={job['n']}" + (" *" if job.get("note") else "")
 
 
 def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: int = 3,
@@ -252,7 +260,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
                                  "croles": cw.get("roles", []), "ph": ph})
-                jobs.append({"job": j["job"], "role": role_label(n, j), "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
+                jobs.append({"job": j["job"], "role": role_label(n, j), "ctaLabel": cta_label(n, j),
+                             "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
                              "note": j.get("note", ""),
                              "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps,
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
@@ -513,7 +522,7 @@ const f1=v=>v==null||isNaN(+v)?"-":(+v).toFixed(1),f2=v=>v==null||isNaN(+v)?"-":
 const fu=v=>v==null||isNaN(+v)?"-":Math.abs(v)>=1000?(+v).toFixed(0):Math.abs(v)>=100?(+v).toFixed(1):(+v).toFixed(2);
 const pc=(a,b)=>b>0?(100*a/b).toFixed(1)+"%":"-";
 let t0=0,t1=Math.max(D.span,1e-3),hits=[],selSeg=-1,selNode=-1,chain=null,hl=null,rangeSel=null,dpr=window.devicePixelRatio||1;
-const cv=$("cv"),ctx=cv.getContext("2d"),LEFT=190,RPAD=12,AXH=24,MINH=46;
+const cv=$("cv"),ctx=cv.getContext("2d"),LEFT=252,RPAD=12,AXH=24,MINH=46;
 function pat(col){const c=document.createElement("canvas");c.width=c.height=6;const g=c.getContext("2d");
  g.fillStyle=T.hatchBg;g.fillRect(0,0,6,6);g.strokeStyle=col;g.lineWidth=2;g.beginPath();
  g.moveTo(-1,7);g.lineTo(7,-1);g.moveTo(-1,1);g.lineTo(1,-1);g.moveTo(5,7);g.lineTo(7,5);g.stroke();
@@ -655,7 +664,7 @@ function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,lab
   if(g){draw(g,x,y+2);g.fillStyle=T.fg;g.fillText(label,x+28,y+9);}x+=w;}
  return y+LH-2;}
 // ---------------------------------------------------------------- drawing helpers
-const NAMEH=13,THICK=13,THIN=4,JGAP=3,JOBH=THICK+THIN+JGAP,ROWGAP=5,STRIPH=22,STRIPGAP=5,WROW=9,WHEAD=12,FLATH=9,GH=20;
+const NAMEH=13,THICK=14,THIN=7,JGAP=6,JOBH=THICK+THIN+JGAP,ROWGAP=5,STRIPH=22,STRIPGAP=5,WROW=9,WHEAD=12,FLATH=9,GH=20;
 const COMPACT=5;  // launches narrower than this (px) are one kind-colored block
 const SLAB={dram_read_pct:"DRAM read",dram_write_pct:"DRAM write",sm_active_pct:"SM active",tensor_pct:"tensor pipe",
  sm_throughput_pct:"SM throughput",fma_pct:"FMA pipes",fmalite_pct:"FMA-lite pipe",alu_pct:"ALU pipe",fp64_pct:"FP64 pipe",
@@ -688,11 +697,14 @@ function launchRows(ids,cap){
  const groups=new Map(),items=[],rows=[];
  for(const i of ids){const n=D.nodes[i];
   for(const j of n.jobs){
-   const key=JSON.stringify([j.role,n.lane]);
-   if(!groups.has(key))groups.set(key,{role:j.role,lane:n.lane,ids:[]});
+   const key=JSON.stringify([j.role,j.job,j.ctaLabel,n.lane]);
+   if(!groups.has(key))groups.set(key,{role:j.role,cta:j.ctaLabel,lane:n.lane,ids:[],compute:false,loader:false});
+   const g=groups.get(key);
+   g.compute ||= j.reps.some(r=>r.cs!=null);
+   g.loader ||= j.reps.some(r=>r.ls!=null);
    groups.get(key).ids.push(items.length);items.push({i,j,s:j.s,e:j.e});
   }}
- for(const group of [...groups.values()].sort((a,b)=>a.role.localeCompare(b.role)||a.lane-b.lane)){
+ for(const group of groups.values()){
   const pk=pack(group.ids,cap,items);
   for(const id of group.ids)items[id].r=rows.length+pk.rowOf[id];
   for(let r=0;r<pk.n;r++)rows.push(group);
@@ -781,8 +793,8 @@ function draw(){
    ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
     hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}}}
  // ---- launches group
- groupHead(L.launches,W,"launches","Launches · CTA roles",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
-  " · thick: compute · thin: loader"+(PK.rows.some(g=>g.role.endsWith(" *"))?" · * inferred from recorded CTAs":""),!COLL.launches);
+ groupHead(L.launches,W,"launches","Launches · CTA jobs",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
+  " · thick: compute · thin: loader"+(PK.rows.some(g=>g.cta.endsWith(" *"))?" · * roles sampled":""),!COLL.launches);
  const rowpos={},rowof={},occ=rowY.map(()=>[]);
  if(!COLL.launches){
  // amber bands over the lanes and this GPU's strips
@@ -792,12 +804,16 @@ function draw(){
   tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}
  ctx.globalAlpha=1;
  for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const g=PK.rows[r],lane=D.lanes[g.lane];
-  ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(fitText(g.role,LEFT-20),12,rowY[r]+12);
-  ctx.fillStyle=T.muted;ctx.font=fnt(10);
-  const sub=lane.device==null&&lane.stream==null?"":lane.label;
+  const top=rowY[r],sub=lane.device==null&&lane.stream==null?"":lane.label;
   const label=[sub,lane.pid==null?"":"PID "+lane.pid].filter(Boolean).join(" · ");
-  if(label)ctx.fillText(label,12,rowY[r]+26,LEFT-20);
-  hits.push({x:0,y:rowY[r],w:LEFT,h:NAMEH+JOBH,z:1,tip:g.role+"\n"+(label||"GPU and stream not recorded")});}
+  ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(fitText(g.role,LEFT-80),12,top+12);
+  ctx.fillStyle=T.muted;ctx.font=fnt(10);ctx.fillText(fitText(g.cta,LEFT-80),12,top+25);
+  if(label)ctx.fillText(label,12,top+37,LEFT-80);
+  ctx.textAlign="right";ctx.font=fnt(9);
+  if(g.compute)ctx.fillText("compute",LEFT-10,top+NAMEH+10);
+  if(g.loader)ctx.fillText("loader",LEFT-10,top+NAMEH+THICK+7);
+  ctx.textAlign="left";
+  hits.push({x:0,y:top,w:LEFT,h:NAMEH+JOBH,z:1,tip:g.role+"\n"+g.cta+"\n"+(label||"GPU and stream not recorded")});}
  ctx.font=fnt(10);
  // narrow launches (no highlight active) go to 3-px buckets per row, each drawn in its dominant kind color
  const AGG=!chain&&!hl,BK=3,buckets=rowY.map(()=>new Map());
@@ -840,10 +856,10 @@ function draw(){
      if(ce>sp){ctx.globalAlpha=A*.6;ctx.fillRect(clipL(X(sp)),y,Math.max(clipR(X(ce))-clipL(X(sp)),.5),THICK);
       ctx.globalAlpha=A;}}
     if(lph&&lph.length){for(const [p,a,b] of lph){if(!vis(a,b)||p==="waited")continue;const xa=clipL(X(a)),xb=clipR(X(b));
-      if(xb<=xa)continue;ctx.fillStyle=phCol(p);ctx.fillRect(xa,y+THICK+.5,Math.max(xb-xa,.5),THIN);}
+      if(xb<=xa)continue;ctx.fillStyle=phCol(p);ctx.fillRect(xa,y+THICK+1.5,Math.max(xb-xa,.5),THIN);}
      hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+rp.lroles.join(", ")+
       ") of "+n.name+" CTA "+rp.cta+"\n"+lph.map(([p,a,b])=>p+" "+f2(b-a)+" µs").join(", ")});}
-    else if(rp.ls!=null){ctx.fillStyle=T.loader;ctx.fillRect(clipL(X(rp.ls)),y+THICK+.5,Math.max(clipR(X(rp.le))-clipL(X(rp.ls)),.5),THIN);
+    else if(rp.ls!=null){ctx.fillStyle=T.loader;ctx.fillRect(clipL(X(rp.ls)),y+THICK+1.5,Math.max(clipR(X(rp.le))-clipL(X(rp.ls)),.5),THIN);
      hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+
       rp.lroles.join(", ")+") of "+n.name+" CTA "+rp.cta+": "+f2(rp.ls)+" .. "+f2(rp.le)+" µs"});}
     if(n.flag){ctx.strokeStyle=T.perturb;ctx.lineWidth=1.5;ctx.strokeRect(X(rp.s),y-.5,Math.max(X(rp.e)-X(rp.s),1),THICK+1);}

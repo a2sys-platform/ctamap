@@ -123,7 +123,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     from matplotlib.patches import Patch, Rectangle
 
     from .overlay import phase_spans
-    from .view import _merge_unrecorded, _strip_order, launch_lanes, role_label
+    from .view import _merge_unrecorded, _strip_order, cta_label, launch_lanes, role_label
 
     span = float(m.get("span_us") or 0.0)
     t0, t1 = (float(window[0]), float(window[1])) if window else (-0.005 * span, 1.005 * span)
@@ -139,13 +139,13 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
             if vis(a, b):
                 key = (name, k)
                 jobs[key] = j
-                groups.setdefault((role_label(n, j), lane_of[name]), []).append((a, b, key))
+                groups.setdefault((role_label(n, j), cta_label(n, j), j["job"], lane_of[name]), []).append((a, b, key))
     row_of, row_labels = {}, []
-    for (role, lane_id), group in sorted(groups.items()):
+    for (role, ctas, _, lane_id), group in groups.items():
         packed, count = _pack(group, tracks)
         row_of.update({key: len(row_labels) + r for key, r in packed.items()})
         lane = lanes[lane_id]
-        label = role
+        label = role[:32] + "\n" + (ctas if len(ctas) <= 32 else ctas[:31] + "…")
         if lane["device"] is not None or lane["stream"] is not None:
             label += "\n" + lane["label"]
         if lane["pid"] is not None:
@@ -169,7 +169,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     top_in, bottom_in = 1.0, 0.45  # title + legend above the lanes; the x label of the lowest axes below
     fig_h = top_in + lane_in + (0.5 + strip_in if shown or flat else 0.0) + bottom_in
     fig = plt.figure(figsize=(fig_w, fig_h))
-    L, R = 0.085, 0.99
+    L, R = 0.16, 0.99
     legend_in = bottom_in
     ax = fig.add_axes([L, 1 - (top_in + lane_in) / fig_h, R - L, lane_in / fig_h])
     sx = None
