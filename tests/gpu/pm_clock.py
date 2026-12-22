@@ -97,9 +97,9 @@ def main():
                 phase["mean_pct"] = dict(zip(timeline.labels, timeline.mean_in(
                     phase["begin_ns"] - begin, phase["end_ns"] - begin, base_ns=begin)))
             tensor_index = timeline.labels.index("tensor_pct")
-            compute = phases[0]
+            compute_phase = phases[0]
             compute_kernels = [(k["start"], k["end"]) for k in kernels
-                               if compute["begin_ns"] <= k["start"] < compute["end_ns"]]
+                               if compute_phase["begin_ns"] <= k["start"] < compute_phase["end_ns"]]
             leakage = {}
             for pad in (0, timeline.interval_ns, 2*timeline.interval_ns):
                 total = outside = 0
