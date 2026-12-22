@@ -66,6 +66,11 @@ try:
         for edge in (0,1):
          errors.append(stamps.origin_ns+round(warp.t[4+2*phase+edge])-raw_bounds[cta.cta*8+warp.warp][2*phase+edge])
     row['warp_boundary_max_error_ns']=max(abs(e) for e in errors)
+    row['barrier_order_margin_ns']=[min(b[2*j] for b in raw_bounds)-max(b[2*j-1] for b in raw_bounds)
+                                     for j in range(1,4)]
+    warps=[w for c in stamps.ctas[0] for w in c.warps]
+    row['stamp_barrier_order_margin_ns']=[min(w.t[4+2*j] for w in warps)-max(w.t[3+2*j] for w in warps)
+                                           for j in range(1,4)]
     for phase in range(4):
       lo=max(b[2*phase] for b in raw_bounds)+fit['offset_ns']+2000
       hi=min(b[2*phase+1] for b in raw_bounds)+fit['offset_ns']-2000
@@ -88,6 +93,7 @@ finally:
 for row in report['runs']:
  assert all(v is not None and v<.01 for v in row['hot_time_outside_phase'].values()), row
  assert not row['overflow'] and row['samples']>10
+ assert min(row['barrier_order_margin_ns']+row['stamp_barrier_order_margin_ns']) >= -2000, row
  assert row['clock']['consistent'] and row['warp_boundary_max_error_ns']<2000, row
  for compute,memory in ((row['phases'][0],row['phases'][1]),(row['phases'][2],row['phases'][3])):
   assert min(compute['end_ns']-compute['start_ns'],memory['end_ns']-memory['start_ns'])>20000
