@@ -279,6 +279,7 @@ def test_ptxas_stack_is_not_local_allocation_or_spill_traffic():
     assert len(diagnostics) == 4 and "helper" not in str(diagnostics)
     assert info == dict(stack_frame=64, spill_stores=0, spill_loads=8, regs=128, static_smem=0)
     row = codegen.compare(dict(local_bytes=0), dict(info, local_bytes=96))
+    assert {"stack_frame", "spill_stores", "spill_loads"} <= set(row["unavailable"])
     assert row["local_bytes_delta"] == 96 and row["spill_stores"] == [None, 0]
     line = codegen.resource_line(row)
     assert "ptxas stack B — → 64" in line and "ptxas spill loads B — → 8" in line
