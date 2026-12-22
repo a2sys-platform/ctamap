@@ -14,6 +14,7 @@ import json
 import os
 import sys
 from statistics import median
+from time import perf_counter_ns
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if not os.environ.get("CTAMAP_TEST_INSTALLED"):
@@ -26,6 +27,32 @@ from ctamap.nvrtc import Kernel, f32, i32, ptr, u64  # noqa: E402
 
 EX = os.path.join(HERE, "..", "..", "examples", "01_producer_consumer", "kernels.cu")
 CTAS, TILES, TR, K = 264, 8, 16, 256
+
+
+def pm_window(timeline, previous, reopened):
+    meta = timeline.meta
+    begin, end = meta["acquisition_begin_ns"], meta["acquisition_end_ns"]
+    index = 1 if reopened or not previous else previous["acquisition_index"] + 1
+    if meta["acquisition_index"] != index or ("sampler_setup_ns" in meta) != (index == 1):
+        raise RuntimeError("PM session accounting mismatch")
+    if previous and begin < previous["end_ns"]:
+        raise RuntimeError("PM acquisition overlaps previous window")
+    cursor = begin
+    if len(timeline.t0) != len(timeline.t1):
+        raise RuntimeError("PM sample timestamp count mismatch")
+    for a, b in zip(timeline.t0, timeline.t1):
+        if not cursor <= a < b <= end:
+            raise RuntimeError("PM samples overlap or escape acquisition")
+        cursor = b
+    excluded = len(meta.get("excluded_samples", []))
+    dropped = meta.get("dropped_samples", 0)
+    if (timeline.overflow or not len(timeline)
+            or meta["native_decode"]["raw_samples"] != len(timeline) + excluded + dropped):
+        raise RuntimeError("PM overhead capture incomplete")
+    return {"acquisition_index": index, "begin_ns": begin, "end_ns": end,
+            "samples": len(timeline), "overflow": timeline.overflow,
+            "excluded_samples": excluded, "dropped_samples": dropped,
+            "native_decode": meta["native_decode"], "sampler_setup_ns": meta.get("sampler_setup_ns")}
 
 
 def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int:
@@ -219,7 +246,9 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                         if not enabled:
                             break
                         try:
+                            read_start = perf_counter_ns()
                             timeline = sampler.read_samples()
+                            read_ns = perf_counter_ns() - read_start
                             break
                         except RuntimeError as exc:
                             if attempt or "cuptiPmSamplingDecodeData" not in str(exc) or "CUPTI_ERROR_OUT_OF_MEMORY" not in str(exc):
@@ -230,16 +259,14 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                             sampler = open_pm()
                     samples[f"{pv}|pm={enabled}"].append(duration)
                     if enabled:
-                        captures.append({"variant": pv, "retries": attempt, "samples": len(timeline),
-                                         "overflow": timeline.overflow,
-                                         "excluded_samples": len(timeline.meta.get("excluded_samples", []))})
-                        if timeline.overflow or not len(timeline):
-                            raise RuntimeError("PM overhead capture incomplete")
+                        window = pm_window(timeline, captures[-1] if captures else None, attempt)
+                        captures.append({"variant": pv, "retries": attempt, "read_ns": read_ns, **window})
                     tr.collect()
         finally:
             sampler.close()
         base_event = median(samples["normal|pm=False"])
         pm_overhead = {"interval_ns": 2000, "events_us_per_step": samples, "captures": captures,
+                       "control": "sampler open, sampling stopped",
                        "activity_tracing": True, "instrumented_kernel": "pc_kernel",
                        "summary": {name: {"median_us": median(values),
                                           "delta_pct": 100*(median(values)/base_event-1)}
