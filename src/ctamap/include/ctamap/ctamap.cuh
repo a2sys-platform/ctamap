@@ -240,8 +240,12 @@ __device__ __forceinline__ void keep(long long* buf, St& s, unsigned L, long lon
 __device__ __forceinline__ void phase(long long*, St& s, unsigned L, long long v, bool first = false) {
   unsigned lo = (unsigned)s.r, hi = (unsigned)((unsigned long long)s.r >> 32);
   const unsigned mark = (unsigned)v | 0x80000000u;
-  if (L < CTAMAP_LANE_GT_START && s.ln == L && (!first || !lo)) lo = mark;
-  if (L >= CTAMAP_LANE_GT_START && s.ln + CTAMAP_MAX_NAMED == L && (!first || !hi)) hi = mark;
+  // Mask the fixed lane, not each dynamic phase index. The two banks then
+  // have disjoint owners (5..28 and 29..52); anchors match neither.
+  constexpr unsigned first_lane = CTAMAP_LANE_GT_START - CTAMAP_MAX_NAMED;
+  const unsigned owner = s.ln - first_lane < CTAMAP_MAX_NAMED ? s.ln : 64u;
+  if (owner == L && (!first || !lo)) lo = mark;
+  if (owner + CTAMAP_MAX_NAMED == L && (!first || !hi)) hi = mark;
   s.r = (long long)(((unsigned long long)hi << 32) | lo);
 }
 #else
