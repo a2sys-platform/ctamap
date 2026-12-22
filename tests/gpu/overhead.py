@@ -68,9 +68,9 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L3-coarse": Kernel.build(coarse, "pc_kernel", True, 5),
            "L3-if": Kernel.build(guarded, "pc_kernel", True, 5),
            "L3-direct": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_DIRECT=1"])}
-    trials = {"add": "#define CTAMAP_TEST_ADD 1\n", "late": "#define CTAMAP_EARLY 0\n",
-              "smem": "#define CTAMAP_TEST_SMEM 1\n",
-              "both": "#define CTAMAP_TEST_SMEM 1\n#define CTAMAP_TEST_ADD 1\n"}
+    trials = {"word": "#define CTAMAP_TEST_SMEM 4\n",
+              "byte": "#define CTAMAP_TEST_SMEM 1\n",
+              "byte_late": "#define CTAMAP_TEST_SMEM 1\n#define CTAMAP_EARLY 0\n"}
     for label, pre in trials.items():
         pcs[label] = Kernel.build(pre + shared, "pc_kernel", True, 5)
     rds = {"normal": Kernel.build(src, "reduce_kernel"),

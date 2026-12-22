@@ -16,11 +16,61 @@ from ctamap.counters import PmSampler, save
 from ctamap.profile_build import attach_sampled_counters, outputs
 from ctamap.build import strip_private
 
+def check_delayed_barrier(out):
+    """A delayed producer publishes a lower bound *before* it releases the consumers."""
+    import json
+    from ctamap.record import parse, Layout, Slot
+    kernel = Kernel.build(r"""
+#define CTAMAP_TEST_SMEM 1
+#include <ctamap/ctamap.cuh>
+CTAMAP_PHASES(published, released, elapsed);
+extern "C" __global__ void delayed(long long *bounds CTAMAP_PARAM) {
+  CTAMAP_START();
+  CTAMAP_WAITED();
+  const unsigned w = threadIdx.x >> 5;
+  long long t;
+  if (w == 0) {
+    __nanosleep(50000);
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t) :: "memory");
+    if (threadIdx.x == 0) bounds[blockIdx.x] = t;
+    CTAMAP_PHASE(published);
+  }
+  asm volatile("bar.sync 1, 256;" ::: "memory");
+  CTAMAP_ACC_BEGIN_FIRST(elapsed, released);
+  __nanosleep(10000);
+  CTAMAP_ACC_END(elapsed);
+  CTAMAP_END();
+}
+""", "delayed", True, 8)
+    blocks = 264
+    layout = Layout((Slot("delayed", grid=(blocks,), warps=8, phases=("published", "released", "elapsed")),))
+    words = torch.zeros(layout.words, device="cuda", dtype=torch.int64)
+    bounds = torch.zeros(blocks, device="cuda", dtype=torch.int64)
+    margins = []
+    for _ in range(3):
+        words.zero_()
+        bounds.zero_()
+        kernel.launch((blocks,), (256,), [ptr(bounds), ptr(words)], torch.cuda.current_stream().cuda_stream)
+        stamps = parse(words.cpu().tolist(), layout)
+        refs = bounds.cpu().tolist()
+        assert not stamps.missing and len(stamps.ctas[0]) == blocks and min(refs) > 0
+        for cta in stamps.ctas[0]:
+            assert len(cta.warps) == 8
+            for w in cta.warps:
+                assert len(w.acc) == 1 and w.acc[0][2] == 1 and w.acc[0][1] > 0
+                margins.append(stamps.origin_ns + round(w.t[5]) - refs[cta.cta])
+    result = {"warps": len(margins), "minimum_release_margin_ns": min(margins)}
+    print("DELAYED_BARRIER", result, flush=True)
+    (out/"barrier.json").write_text(json.dumps(result))
+    assert min(margins) >= 0, result
+
+
 out=Path(sys.argv[1]); out.mkdir(parents=True,exist_ok=True)
 torch.cuda.set_device(0)
+check_delayed_barrier(out)
 blocks=torch.cuda.get_device_properties(0).multi_processor_count
 threads=256
-source=Path(__file__).with_suffix('.cu').read_text()
+source='#define CTAMAP_TEST_SMEM 1\n'+Path(__file__).with_suffix('.cu').read_text()
 legacy_first=os.environ.get('CTAMAP_TEST_FIRST_BASELINE') == '1'
 legacy_reference=os.environ.get('CTAMAP_TEST_LEGACY_REFERENCE') == '1'
 if legacy_reference:

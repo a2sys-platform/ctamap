@@ -118,8 +118,13 @@
 
 namespace ctamap {
 #if defined(CTAMAP_TEST_SMEM)
-__device__ __forceinline__ volatile unsigned* ctamap_scratch() {
-  __shared__ unsigned words[1024];
+#if CTAMAP_TEST_SMEM == 1
+using TimerWord = unsigned char;
+#else
+using TimerWord = unsigned;
+#endif
+__device__ __forceinline__ volatile TimerWord* ctamap_scratch() {
+  __shared__ TimerWord words[1024];
   return words + threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
 }
 #endif
@@ -130,7 +135,13 @@ __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 
   long long t;
 #if defined(CTAMAP_TEST_SMEM)
   unsigned address = (unsigned)__cvta_generic_to_shared((const void*)ctamap_scratch());
-  asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.shared.u32 v, [%1]; xor.b32 v, v, %2; "
+  asm volatile("{ .reg .u32 v; .reg .pred p; "
+#if CTAMAP_TEST_SMEM == 1
+               "ld.volatile.shared.u8 v, [%1]; "
+#else
+               "ld.volatile.shared.u32 v, [%1]; "
+#endif
+               "xor.b32 v, v, %2; "
                "setp.ne.b32 p, v, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
                : "=l"(t) : "r"(address), "r"(dep) : "memory");
 #else
