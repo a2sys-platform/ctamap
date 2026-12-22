@@ -231,7 +231,9 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
-        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage, "interval_ns": cnt.get("interval_ns"),
+        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage,
+                      "full_bin_pct": {lab: stats.get(lab, {}).get("full_bin_pct", 0) for lab in cmean},
+                      "interval_ns": cnt.get("interval_ns"),
                       **evidence(cnt)} if cnt else None),
         "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
@@ -374,6 +376,9 @@ def render_text(s: Mapping) -> str:
         partial = [f"{k} {v:g}%" for k, v in cn.get("coverage_pct", {}).items() if v < 100]
         if partial:
             L.append("partial counter coverage: " + ", ".join(partial))
+        if cn.get("full_bin_pct"):
+            L.append("time in full bins after stamp margin: " +
+                     ", ".join(f"{k} {v:g}%" for k, v in cn["full_bin_pct"].items()))
         L.extend("counter evidence: " + message for message in cn.get("warnings", []))
     if s.get("overlay"):
         L += overlay.render_text(s["overlay"])

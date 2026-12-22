@@ -33,7 +33,8 @@ from . import overlay as OV
 LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|blk|block)?(\d+)$")  # main model layers: l10, layers.10, 10
 MTP_TOKEN = re.compile(r"^mtp(\d+)$")  # draft (MTP) stages: mtp0, mtp.0 -> "mtp0", never a main layer index
 SEG_KINDS = ("work", "handoff", "slot", "launch", "skew")  # skew: comm wait for a late GPU (comm.split_path)
-COUNTER_TEXT = ("dram_read_pct", "dram_write_pct", "sm_active_pct", "tensor_pct", "fma_pct")
+COUNTER_TEXT = ("dram_read_pct", "dram_write_pct", "sm_active_pct", "sm_throughput_pct", "tensor_pct",
+                "fma_pct", "fmalite_pct", "alu_pct", "fp64_pct")
 SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
 
 
@@ -219,7 +220,23 @@ def _overlaps(a0, a1, w) -> bool:
 
 def _counter_cells(row: Mapping, labels: Sequence[str]) -> str:
     c = row.get("counters") or {}
-    return "".join(f"{('-' if lab not in c else format(c[lab]['mean'], '.0f')):>8}" for lab in labels) + " " + OV.sample_flags(row, labels)
+    cells = []
+    for lab in labels:
+        v = c.get(lab)
+        if not v:
+            cells.append("-")
+            continue
+        full = v.get("full_bin_pct")
+        pct = "-" if full is None else "<1" if 0 < full < 1 else str(int(full))
+        cells.append(f"{v['mean']:.0f}/{pct}")
+    return "".join(f"{cell:>8}" for cell in cells) + " " + OV.sample_flags(row, labels)
+
+
+def _counter_notes(meta):
+    interval = meta.get("interval_ns")
+    rate = f" every {interval / 1000:g} µs" if interval else ""
+    return [f"  counters: device mean % of peak / % of time in full bins (after stamp margin, rounded down); device samples{rate}.",
+            *OV.sample_notes(meta)]
 
 
 def _w(names: Iterable[str], lo: int, hi: int) -> int:
@@ -391,7 +408,7 @@ def render_launches(d: Mapping) -> str:
          "end; us = end - start; rel = end - first release; cta = median CTA work (end - waited); tail = end - "
          "median CTA end; after_prev = first release - last end of the previous launch in issue order (negative: "
          "released before it ended); path = µs of the step's critical path on this launch (work + handoff + slot + "
-         "launch); wait = handoff + slot + launch of it"]
+         "launch + skew); wait = handoff + slot + launch + skew"]
     if d.get("during"):
         du = d["during"]
         L.append(f"during: {du['name']} [{du['start']}, {du['end']}]: launches with CTAs in that interval; ovl = "
@@ -403,11 +420,8 @@ def render_launches(d: Mapping) -> str:
     labs = (d.get("counters") or {}).get("labels")
     clabs = [x for x in COUNTER_TEXT if labs and x in labs]
     if clabs:
-        L.extend(OV.SAMPLE_LEGEND)
+        L.extend(_counter_notes(d["counters"]))
     ch = "".join(f"{OV.short(x):>8}" for x in clabs)
-    if clabs:
-        L.append("counters: mean % of peak over [start, end] (device-wide, one sample per "
-                 f"{(d['counters'].get('interval_ns') or 0) / 1000:.1f} µs)")
     if d.get("groups") is not None:
         gs = d["groups"]
         W = _w([str(g["key"]) for g in gs], 8, 44)
@@ -923,7 +937,7 @@ def render_phases(d: Mapping) -> str:
     labs = (d.get("counters") or {}).get("labels") or []
     clabs = [x for x in COUNTER_TEXT if x in labs]
     if clabs:
-        L.extend(OV.SAMPLE_LEGEND)
+        L.extend(_counter_notes(d["counters"]))
     ch = "".join(f"{OV.short(x):>8}" for x in clabs)
     rows = d["rows"]
     G = _w([str(r["group"]) for r in rows], 6, 36)

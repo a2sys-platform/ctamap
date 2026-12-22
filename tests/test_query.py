@@ -303,3 +303,19 @@ def test_phase_comparison_retains_counts_when_instrumentation_changes():
     text = Q.render_phases(comparison)
     assert "device iterations: not recorded" in text and "vs device iterations → warps" in text
     assert "modulo 32768" in text and "3.0 vs 0.0" in text
+
+
+def test_counter_text_keeps_clock_and_compute_evidence():
+    m = small_map()
+    m["counters"] = {"labels": ["sm_active_pct", "fmalite_pct"], "interval_ns": 2000,
+                     "samples": [[0, 2, 99, 42], [2, 4, 98, None]],
+                     "meta": {"pass": "same", "alignment": {"stamp_clock":
+                              {"consistent": True, "error_bound_ns": 400}}}}
+    for text in (Q.render_phases(Q.phase_table(m, Q.Filter(), counters=True)),
+                 Q.render_launches(Q.launches(m, Q.Filter(), counters=True))):
+        assert "fmalite" in text and "sm_act" in text and "not compute throughput" in text
+        assert "±400 ns" in text and "PM sampling latency" in text
+        assert "42/0" in text
+    result = summary.summarize(m)
+    assert result["counters"]["full_bin_pct"]["fmalite_pct"] == 0
+    assert "time in full bins" in summary.render_text(result)

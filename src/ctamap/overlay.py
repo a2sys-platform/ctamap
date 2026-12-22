@@ -35,7 +35,7 @@ import numpy as np
 from . import info as MI
 
 HBM_LOW_PCT = 10.0  # DRAM read below this % of peak counts as "HBM idle"
-SHORT = {"dram_read_pct": "dram_rd", "dram_write_pct": "dram_wr", "sm_active_pct": "sm", "tensor_pct": "tensor",
+SHORT = {"dram_read_pct": "dram_rd", "dram_write_pct": "dram_wr", "sm_active_pct": "sm_act", "sm_throughput_pct": "sm_tput", "tensor_pct": "tensor",
          "warps_active_pct": "warps", "l2_pct": "l2", "nvlink_rx_pct": "nvl_rx", "nvlink_tx_pct": "nvl_tx"}
 # counters whose spread across GPUs the text shows (all of them are in the JSON)
 RANK_TEXT = ("dram_read_pct", "sm_active_pct")
@@ -536,6 +536,14 @@ SAMPLE_LEGEND = (
 )
 
 
+def sample_notes(meta):
+    notes = list(SAMPLE_LEGEND)
+    if "sm_active_pct" in meta["labels"]:
+        notes.append("  sm_act = active SM cycles, not compute throughput.")
+    notes.extend("  counter evidence: " + warning for warning in meta.get("warnings", []))
+    return notes
+
+
 def render_text(ov: Mapping) -> list:
     gp = ov.get("gpus", 0)
     iv = ov.get("interval_ns")
@@ -684,7 +692,7 @@ def render_launch(d: Mapping) -> str:
     if not ov.get("labels"):
         L.append("counters: none in this map")
     else:
-        L.extend(SAMPLE_LEGEND)
+        L.extend(sample_notes(ov))
     W = _width([s["segment"] for s in d["segments"]] + ["whole launch (first start..last end)"], 30, 64)
     L.append("segments of this launch on the path (+ counters during them):")
     L.append(table_header(ov, "segment", W, f"{'µs':>9}"))
