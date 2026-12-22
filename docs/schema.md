@@ -22,7 +22,8 @@ only added within a major version, never renamed or removed. Times are µs unles
 | `by_kind_us` | object | kernel kind -> the same split |
 | `note` | str | the perturbation rule |
 | `perturbation` | object | optional, below |
-| `counters` | object | optional: `labels`, `metrics`, `interval_ns`, `offset_ns`, `samples: [[t0, t1, v...], ...]` (% of peak); from `align.strips_on_map` also `pass: "separate"`; the caller may add `alignment` (example 1 stores the two alignment errors there) |
+| `counters` | object | optional: `labels`, `metrics`, `interval_ns`, `offset_ns`, `samples: [[t0, t1, v...], ...]` (% of peak), `overflow`, `meta`. Metadata preserves device-wide scope, same/separate execution provenance, unavailable metric reasons and alignment uncertainty. Missing provenance is unknown, never assumed simultaneous. |
+| `capture_axis` | object | optional: integer `origin_ns` on the capture CUPTI axis, `device`, `pid`, and verified matching `correlations` when known. Stamped maps include `stamp_clock` offset bounds; these exclude CUPTI systematic error and PM latency. Relative map µs are added to this origin. |
 | `clock` | object | multi-GPU: `latency_ns`, `offset_ns: {rank: ns added to that rank's raw times}`, `residual_mad_ns`, `pairs`, `directed`, `recv_before_send`, `pairwise` (check), `max_diff_vs_pairwise_ns` |
 | `axis` | object | multi-GPU: `ref`, `shift_us` (add to this map's times to get the shared axis) |
 | `ranks` | object | multi-GPU: rank -> `span_us`, `no_compute_us`, `no_compute_pct`, `opaque_hints`, `counters`, `unstamped` |
@@ -207,3 +208,12 @@ block states that the split is unknown. `aggregation` distinguishes the selected
 from all-event medians, and identifies rank lateness and latency as inferences from the stamped run.
 `ctamap.comm/1.aggregation` exposes those same qualifications. Existing `floor_*` numeric keys are retained for
 readers, but their meaning is an estimate or observed minimum, not a proven physical floor.
+
+## Command capture output
+
+`profile.json` reports command/collector status and errors. `capture.json` (`ctamap.capture/1`) is the
+shared overview data used by `index.html`: integer `origin_ns`, GPU/process/stream `lanes`, `symbols`,
+relative microsecond `span`, per-device `counters`, and evidence warnings. `counters-device-N.json`
+retains original integer-nanosecond samples, acquisition bounds and excluded samples with reasons.
+Selected step maps retain their own origin; a viewer must not link a different replay as the selected
+invocation's phase detail. `ctamap.comm` uses null phase totals when sent/received marks are absent.
