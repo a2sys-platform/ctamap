@@ -100,6 +100,7 @@ def test_viewer_escapes_every_field_and_draws_all_path_ctas():
     vm = view.view_model(m)
     pcs = [c for j in vm["nodes"][4]["jobs"] for c in j["path_ctas"]]
     assert sorted(pcs) == list(range(8))
+    assert sorted(r["cta"] for j in vm["nodes"][4]["jobs"] for r in j["reps"]) == list(range(8))
 
 
 def test_viewer_rows_strips_and_phases():
