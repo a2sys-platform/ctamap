@@ -1,7 +1,6 @@
 """Interactive, self-contained HTML viewer of a map (no network access: data, script and styles are inline).
 
-What it shows (docs/reading-a-map.md, µSmith Figures 5 and 13): time left to right; a critical-path ribbon (wait type
-and kernel); rows by CTA role set, with GPU and stream as secondary labels; per lane one row per
+What it shows (docs/reading-a-map.md, µSmith Figures 5 and 13): time left to right; rows by CTA role set, with GPU and stream as secondary labels; per lane one row per
 *job* (CTAs whose warps have the same roles: Figure 13's rows); the job's light band spans its CTAs, the thick lane is
 the compute warps and the thin lane the loader warps of the CTA on the critical path, colored by phase where warp records
 exist; the critical path in red with µs per segment; waits hatched (gray: producer still working, orange: handoff,
@@ -730,7 +729,7 @@ function launchRows(ids,cap){
 }
 function laneText(n){const l=D.lanes[n.lane];return l.label+(l.pid==null?"":" · PID "+l.pid);}
 let showGpus=false,showWarps=D.warps.length<=24,ready=false;
-const COLL={rank:false,worker:false,path:false,launches:false,counters:false};
+const COLL={rank:false,worker:false,launches:false,counters:false};
 const SUCC={};D.nodes.forEach((n,i)=>(n.preds||[]).forEach(p=>(SUCC[p]=SUCC[p]||[]).push(i)));
 // counter strips that stay below 1 % over the whole step are drawn as thin rows (no empty 0-100 % boxes)
 const FLAT=new Set();if(D.counters)D.counters.labels.forEach((l,i)=>{let mx=0;for(const s of D.counters.samples)
@@ -758,12 +757,12 @@ function drawLaunch(n,W,ys,header,top,bottom){
  const idle=gaps.reduce((v,[a,b])=>v+b-a,0);
  const text=(s,x,y,w,c=T.fg,size=11,bold=false)=>{
   ctx.font=fnt(size,bold);ctx.fillStyle=c;ctx.fillText(fitText(s,w),x,y);};
- const bar=(a,b,y,h,color,label,tip,fg=T.fg,seg=null)=>{
+ const bar=(a,b,y,h,color,label,tip,fg=T.fg)=>{
   const x=lo(a),w=hi(b)-x;if(w<=0)return;
   if(typeof color!=="string"){ctx.fillStyle=T.bg;ctx.fillRect(x,y,w,h);}
   ctx.fillStyle=color;ctx.fillRect(x,y,w,h);
-  if(label&&w>12)text(label,x+3,y+h/2+3.5,w-5,fg,h>13?11:9,seg!=null);
-  if(tip)hits.push({x,y,w,h,z:seg==null?2:4,node:focusId,seg,tip:tip+" · "+f2(b-a)+" µs\n"+
+  if(label&&w>12)text(label,x+3,y+h/2+3.5,w-5,fg,h>13?11:9);
+  if(tip)hits.push({x,y,w,h,z:2,node:focusId,tip:tip+" · "+f2(b-a)+" µs\n"+
     f2(a-n.s)+" .. "+f2(b-n.s)+" µs from first CTA"});
  };
  ctx.fillStyle=T.grp;ctx.fillRect(0,header,W,29);
@@ -787,28 +786,27 @@ function drawLaunch(n,W,ys,header,top,bottom){
  for(const [a,b] of gaps){
   ctx.globalAlpha=T.amberA;bar(a,b,top,bottom-top,T.amber,null,null);ctx.globalAlpha=1;
  }
- const row=new Map();
+ const row=new Map(),height=19;
  n.jobs.forEach((j,k)=>{
-  const y=ys[k],cy=y+22,ly=y+44;
+  const y=ys[k],cy=y+5,ly=y+27;
   ctx.fillStyle=T.rule;ctx.fillRect(0,y,W,1);
   ctx.font=fnt(11,true);
-  text(j.role,32,y+25,LEFT-95,T.fg,ctx.measureText(j.role).width>LEFT-95?10:11,true);
-  text(j.ctaLabel,32,y+43,LEFT-95,T.muted,10);
-  hits.push({x:0,y,w:LEFT,h:59,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
+  text(j.role,32,y+18,LEFT-95,T.fg,ctx.measureText(j.role).width>LEFT-95?10:11,true);
+  text(j.ctaLabel,32,y+34,LEFT-95,T.muted,10);
+  hits.push({x:0,y,w:LEFT,h:42,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
     (j.note?"\n"+j.note:"")+"\n"+laneText(n)});
-  if(j.path_ctas.length)text("path",LEFT-55,y+15,53,RED,10,true);
-  for(const c of j.path_ctas)row.set(c,y+4);
+  for(const c of j.path_ctas)row.set(c,cy);
   const rep=j.reps.find(r=>r.cs!=null||r.ls!=null)||j.reps[0];
   if(!rep)return;
   const desc=n.name+" · CTA "+rep.cta;
   if(rep.cs==null&&rep.ls==null){
    const msg=n.source==="cupti"?"CUPTI interval only":"No warp marks";
-   bar(j.s,j.e,cy,19,T.res,msg,msg);return;
+   bar(j.s,j.e,cy,height,T.res,msg,msg);return;
   }
   for(const type of ["compute","loader"]){
    const compute=type==="compute",a=compute?rep.cs:rep.ls,b=compute?rep.ce:rep.le;
    if(a==null||b==null)continue;
-   const yy=compute?cy:ly,h=compute?19:11;
+   const yy=compute?cy:ly,h=compute?height:11;
    text(type,LEFT-55,yy+h/2+3,53,T.muted,10);
    const spans=rep.ph[type]||[];
    if(!spans.length)bar(a,b,yy,h,n.color,type,desc+" · "+type);
@@ -823,19 +821,32 @@ function drawLaunch(n,W,ys,header,top,bottom){
   const y=row.get(s.c);
   if(s.n!==focusId||y==null){prev=null;return;}
   const x=X(s.s),end=X(s.e);
+  const mid=y+height/2;
   if(prev&&x>=LEFT&&x<=right){
    ctx.strokeStyle=RED;ctx.lineWidth=1.6;ctx.beginPath();ctx.moveTo(prev.x,prev.y);
-   ctx.lineTo(x,prev.y);ctx.lineTo(x,y+7);ctx.stroke();
+   ctx.lineTo(x,prev.y);ctx.lineTo(x,mid);ctx.stroke();
   }
-  prev={x:end,y:y+7};
-  if(s.wp>0)bar(s.s-s.wp,s.s,y,15,P.producer,"waiting","Producer still working");
-  const work=s.k==="work",color=work?RED:P[s.k]||T.res;
-  const detail=work?"work":WNAME[s.k]||s.k;
-  const label=f2(s.e-s.s)+(hi(s.e)-lo(s.s)>135?" · "+(work?"work":s.k):"");
-  bar(s.s,s.e,y,15,color,label,"CTA "+s.c+" · "+detail,work?"#fff":T.fg,k);
-  if(!work&&hi(s.e)>lo(s.s)){
-   ctx.strokeStyle=RED;ctx.lineWidth=1.4;ctx.strokeRect(lo(s.s),y,hi(s.e)-lo(s.s),15);
+  prev={x:end,y:mid};
+  if(s.wp>0)bar(s.s-s.wp,s.s,y,height,P.producer,"waiting","Producer still working");
+  const a=lo(s.s),w=hi(s.e)-a;
+  if(w<=0)return;
+  const work=s.k==="work",detail=work?"work":WNAME[s.k]||s.k;
+  if(!work)bar(s.s,s.e,y,height,P[s.k]||T.res,null,null);
+  ctx.strokeStyle=RED;ctx.lineWidth=k===selSeg?2.5:1.6;
+  if(n.opaque)ctx.setLineDash([3,2]);
+  ctx.strokeRect(a,y,w,height);ctx.setLineDash([]);
+  // Keep phase colors and labels visible beneath long critical segments.
+  const label=f2(s.e-s.s);
+  ctx.font=fnt(11,true);
+  const bw=ctx.measureText(label).width+8;
+  if(w>=bw){
+   const width=w<bw+34?w:bw,left=a+w-width;
+   ctx.fillStyle=RED;ctx.fillRect(left,y,width,height);
+   text(label,left+(width-bw)/2+4,mid+4,width,"#fff",11,true);
   }
+  hits.push({x:a,y,w,h:height,z:4,node:focusId,seg:k,tip:"CTA "+s.c+" · "+detail+" · "+label+" µs\n"+
+    f2(s.s-n.s)+" .. "+f2(s.e-n.s)+" µs from first CTA"});
+
  });
 }
 function draw(){
@@ -846,10 +857,8 @@ function draw(){
  const PK=one?null:launchRows(visN,TRACKS);
  // ---- layout: groups top to bottom
  let y=2;const L={};
- const hasPath=!one&&D.path.length>0;
- if(hasPath){L.path=y;y+=GH;if(!COLL.path){L.rib=y;y+=10+3+14+3+7+8;}}
  L.launches=y;y+=one?(COLL.rank?29:56):GH;const rowY=[],lanesTop=y;
- if(one){if(!COLL.rank&&!COLL.worker)for(const j of focus.jobs){rowY.push(y);y+=60;}}
+ if(one){if(!COLL.rank&&!COLL.worker)for(const j of focus.jobs){rowY.push(y);y+=43;}}
  else if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){rowY.push(y);y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
  const lanesBottom=y;
  const cn=D.counters,rc=D.rank_counters;
@@ -880,26 +889,6 @@ function draw(){
  for(const t of ticks(W)){const x=Math.round(X(t))+.5;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
  // gutter
  ctx.fillStyle=T.rule;ctx.fillRect(LEFT-1,0,1,H);
- // ---- critical path group: wait-type ribbon, kernel ribbon, no-compute row
- if(hasPath){groupHead(L.path,W,"path","Critical path",f1(D.whole_span)+" µs walked · "+D.path.length+" segments",!COLL.path);
-  if(!COLL.path){const ry=L.rib+3,ky=ry+13,ny=ky+17,C=SEGC();
-   ctx.font=fnt(10);ctx.fillStyle=T.muted;ctx.textBaseline="middle";ctx.fillText("wait type",14,ry+5);
-   ctx.fillText("kernel",14,ky+7);ctx.fillText("no compute",14,ny+3.5);ctx.textBaseline="alphabetic";
-   ctx.fillStyle=T.strip;ctx.fillRect(LEFT,ry,W-LEFT-RPAD,10);ctx.fillRect(LEFT,ky,W-LEFT-RPAD,14);ctx.fillRect(LEFT,ny,W-LEFT-RPAD,7);
-   const runs=[];
-   D.path.forEach((s,k)=>{if(!vis(s.s,s.e)||s.e<=s.s)return;const a=clipL(X(s.s)),b=clipR(X(s.e)),w=Math.max(b-a,.5);
-    const n=D.nodes[s.n]||{name:"?",kind:"?",color:"#999"},dim=chain&&!chain.segs.has(k);
-    ctx.globalAlpha=dim?.25:1;ctx.fillStyle=C[s.k]||"#999";ctx.fillRect(a,ry,w,10);
-    ctx.fillStyle=s.k==="work"?n.color:(P[s.k]||"#999");ctx.fillRect(a,ky,w,14);ctx.globalAlpha=1;
-    if(s.k==="work"){const L0=runs[runs.length-1];if(L0&&L0.kind===n.kind&&a-L0.b<2)L0.b=b;else runs.push({kind:n.kind,a,b,col:n.color});}
-    const tip="path segment "+k+": "+s.k+" "+n.name+" "+f2(s.e-s.s)+" µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+
-     (s.k==="work"?"\nkind "+n.kind:"")+(s.p>=0&&D.nodes[s.p]?"\nproducer "+D.nodes[s.p].name:"")+"\nclick: producer chain + launch details";
-    hits.push({x:a,y:ry,w:Math.max(w,1),h:27,z:4,seg:k,tip});});
-   ctx.font=fnt(9,1);ctx.textBaseline="middle";
-   for(const r of runs){const t=fitText(r.kind,r.b-r.a-4);if(!t)continue;ctx.fillStyle=dark(r.col)?"#fff":"#111";ctx.fillText(t,r.a+2,ky+7.5);}
-   ctx.textBaseline="alphabetic";
-   ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
-    hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
  // ---- launches group
  if(one)drawLaunch(focus,W,rowY,L.launches,lanesTop,lanesBottom);
  else{
@@ -1229,8 +1218,15 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
 function closePanel(){document.body.classList.remove("pnl");selNode=-1;selSeg=-1;req();}
 function placePanel(){const b=$("sticky").getBoundingClientRect().bottom;$("panel").style.top=Math.max(0,b)+"px";}
 // ---------------------------------------------------------------- selection, highlight, search
-function hitAt(x,y){let best=null;for(const h of hits)if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h)
- if(!best||h.z>=best.z)best=h;return best;}
+function hitAt(x,y){
+ let best=null,phase=null;
+ for(const h of hits)if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h){
+  if(focusId>=0&&h.node===focusId&&h.z===2)phase=h;
+  if(!best||h.z>=best.z)best=h;
+ }
+ if(phase&&best.seg!=null)return {...best,tip:best.tip+"\nDisplayed lane: "+phase.tip};
+ return best;
+}
 function clr(){return " <a id='clr'>clear</a>";}
 function bindClr(){const c=$("clr");if(c)c.onclick=e=>{e.preventDefault();chain=null;selSeg=-1;setHL(null);$("sel").textContent="";req();};}
 function setChainFromSeg(k){const segs=new Set(),nodes=new Set();const tot={};for(let i=0;i<=k;i++){segs.add(i);
