@@ -237,6 +237,10 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
     }
+    flows = {n["name"]: n["phase_flow"] for n in nodes if n.get("phase_flow")
+             and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))}
+    if flows:
+        out["phase_flow"] = flows
     from .commq import comm_query
     communication = comm_query(m, top=0)
     if communication["rows"]:

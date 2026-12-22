@@ -279,7 +279,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                       "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
                       "comm": MI.is_comm(n), "opaque": MI.is_opaque(n), "hint": MI.kernel_of(n) in hinted,
                       "flag": n["name"] in flagged,
-                      "jobs": jobs, "preds": preds.get(i, []),
+                      "flow": n.get("phase_flow"), "jobs": jobs, "preds": preds.get(i, []),
                       "s": ns, "e": ne, "cta": cta_stats(cs),
                       "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage) if cs else None,
                       "counter_coverage_pct": coverage})
@@ -1193,6 +1193,18 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm)+
    " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
+ if(n.flow){
+  const f=n.flow, lines=[];
+  for(const r of f.counts)lines.push(esc(r.phase)+" · "+esc(r.source)+"<br>"+
+   Object.entries(r.warps_by_count).map(([count,num])=>esc(count)+"× ("+esc(num)+" warps)").join(", "));
+  for(const r of f.declared_dependencies)lines.push(esc(r.producer)+" → "+esc(r.consumer)+" · "+esc(r.observed)+" observed, "+esc(r.reversed)+" reversed");
+  for(const r of f.parallel)lines.push(esc(r.intervals.map(x=>x.join(":")).join(" ∩ "))+" · "+
+    (r.observed_ctas?fu(r.median_overlap_us)+" µs median overlap · CTA "+esc(r.max_overlap_cta)+" max: "+(r.overlap_us.map(iv=>iv.map(fu).join("–")+" µs").join(", ")||"none"):"not recorded"));
+  for(const r of f.windows)lines.push(esc(r.issue)+" → "+esc(r.wait_end)+" · "+(r.observed?
+    fu(r.median_us.work_before_wait)+" µs work before wait · "+fu(r.median_us.wait)+" µs wait · "+
+    (r.median_us.candidate_cap==null?"mobility unknown":fu(r.median_us.candidate_cap)+" µs candidate cap")+(r.blocked_by_dependency?" (dependent)":""):"not recorded"));
+  h+=sec("Phase flow",esc(f.population)+" · "+esc(f.warps),lines.map(l=>"<p>"+l+"</p>").join("")+"<p class='muted'>"+esc(f.scope)+"</p>");
+ }
  if(n.jobs.length)h+=sec("Jobs","","<table style='width:100%'><tr><th>job</th><th>CTAs</th><th>n</th><th>first start</th><th>released</th><th>last end</th></tr>"+
   n.jobs.map(j=>"<tr><td>"+esc(j.job)+"</td><td style='max-width:90px;overflow:hidden;text-overflow:ellipsis'>"+(String(j.ctas)==="-1"?"CUPTI":esc(j.ctas))+"</td><td>"+j.n+"</td><td>"+f2(j.s+axisShift())+"</td><td>"+
   f2(j.w+axisShift())+"</td><td>"+f2(j.e+axisShift())+"</td></tr>").join("")+"</table>");

@@ -54,6 +54,16 @@ avoids. The base marks follow the same rule: `waited` = start .. released, `main
 `end` = the last mark .. the end. Accumulated phases (`CTAMAP_ACC_*`) are the exception: they are the summed time
 between their BEGIN and END marks, under their own name.
 
+Use `Slot(flow=...)` or `ctamap build --raw run.json --flow flows.json -o map.json` (launch name → flow).
+For example, `{"series":{"tile":["done0","done1"]},"overflow":{"tile":"more"},"requires":[["ready","done0"]]}`
+declares distinct per-iteration marks and a same-warp data dependency. Mark every occurrence or mark overflow;
+a FIRST/LAST stamp alone is not a trip count. ACC counts are modulo 32768 and count only instrumented passes.
+`parallel` pairs two [role, begin, end] intervals; overlaps use their unions within one CTA.
+Each `windows` entry names `issue`, `wait_begin`, `wait_end`, `work_begin`, `work_end` marks on the same warp.
+Set `movable: true` only for work known to be independent and ready by wait entry. The cap is the smaller of
+the wait and subsequent work, zero for a declared dependency, unknown without mobility evidence. It ignores
+resource contention. See `phase_flow` in summary JSON and the launch panel.
+
 ## The macros (CUDA C++)
 
 ```cpp

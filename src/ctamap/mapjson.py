@@ -100,6 +100,10 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
             nd["warp_summary"] = warp_summary(st, j)
+            from .flow import measure
+            flow = measure(sl, cs)
+            if flow:
+                nd["phase_flow"] = flow
             keep = on_path.get(j, set()) | {c for _, c in last.values()}
             sel = [x for x in cs if x.warps and (warp_ctas == "all" or x.cta in keep)]
             nd["warps"] = {str(x.cta): [[w.warp, role_name(sl.roles, w.role, w.warp), *[_us(t) for t in w.t]]
