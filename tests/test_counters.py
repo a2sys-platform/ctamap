@@ -257,3 +257,21 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+def test_tensor_variants_and_fmalite_do_not_imply_total_throughput():
+    from common import small_map
+    from ctamap import query, summary, view
+
+    m = small_map()
+    for metric, expected in zip(dict(counters.STRIPS)["tensor_pct"],
+                                ["HMMA active cycles", "Tensor pipe active cycles", "HMMA instruction rate"]):
+        m["counters"] = {"labels": ["tensor_pct", "fmalite_pct"], "samples": [[0, 10, 25, 80]],
+                         "metrics": [metric, dict(counters.STRIPS)["fmalite_pct"][0]]}
+        d = summary.summarize(m)
+        meanings = d["counters"]["compute_metrics"]
+        assert meanings["tensor_pct"] == expected
+        assert "not the full FMA" in meanings["fmalite_pct"]
+        assert view.view_model(m)["counters"]["evidence"]["compute_metrics"] == meanings
+        assert expected in query.render_phases(query.phase_table(m, query.Filter(), counters=True))
+        assert expected in summary.render_text(d)

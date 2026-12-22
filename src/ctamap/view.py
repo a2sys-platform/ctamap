@@ -626,6 +626,8 @@ function notesHTML(){
  if(D.counters){h+="<h4>Counter evidence</h4><p>Device-wide samples; SM active is not compute throughput. "+
   "Tensor-pipe activity does not cover every compute unit.</p>";
   const ev=D.counters.evidence||{};
+  for(const [k,v] of Object.entries(ev.compute_metrics||{}))
+   h+="<p><b>"+esc(k)+"</b>: "+esc(v)+"</p>";
   for(const message of ev.warnings||[])h+="<p class='warn'>"+esc(message)+"</p>";
   if(ev.alignment)h+="<p>Alignment: "+esc(JSON.stringify(ev.alignment))+"</p>";}
  h+="<p>"+Object.entries(D.meta).map(([k,v])=>esc(k)+": "+esc(v)).join(", ")+"</p>";
@@ -717,7 +719,7 @@ function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,lab
 // ---------------------------------------------------------------- drawing helpers
 const NAMEH=13,THICK=14,THIN=7,JGAP=6,JOBH=THICK+THIN+JGAP,ROWGAP=5,STRIPH=22,STRIPGAP=5,WROW=9,WHEAD=12,FLATH=9,GH=20;
 const COMPACT=5;  // launches narrower than this (px) are one kind-colored block
-const SLAB={dram_read_pct:"DRAM read",dram_write_pct:"DRAM write",sm_active_pct:"SM active",tensor_pct:"tensor pipe",
+const SLAB={dram_read_pct:"DRAM read",dram_write_pct:"DRAM write",sm_active_pct:"SM active",tensor_pct:"Tensor",
  sm_throughput_pct:"SM throughput",fma_pct:"FMA pipes",fmalite_pct:"FMA-lite pipe",alu_pct:"ALU pipe",fp64_pct:"FP64 pipe",
  warps_active_pct:"warps active",l2_pct:"L2",nvlink_rx_pct:"NVLink rx",nvlink_tx_pct:"NVLink tx"};
 const SCOL={dram_read_pct:"#2f6db5",dram_write_pct:"#7aa6dc",sm_active_pct:"#59a14f",tensor_pct:"#b07aa1",

@@ -93,7 +93,29 @@ def evidence(c: Mapping) -> dict:
         warnings.append("Unavailable counters: " + ", ".join(missing))
     return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
+            "compute_metrics": _compute_metrics(c, metrics),
             "missing_metrics": missing, "warnings": warnings}
+
+
+def _compute_metrics(c, metrics):
+    labels = set(c.get("labels") or ())
+    compute = {}
+    if "sm_active_pct" in labels:
+        compute["sm_active_pct"] = "active SM cycles, not compute throughput"
+    if "tensor_pct" in labels:
+        source = metrics.get("tensor_pct") or ""
+        if "hmma" in source:
+            tensor = "HMMA instruction rate" if "inst_executed" in source else "HMMA active cycles"
+        elif "pipe_tensor_cycles_active" in source:
+            tensor = "Tensor pipe active cycles"
+        else:
+            tensor = "Tensor metric; instruction coverage unknown"
+        compute["tensor_pct"] = tensor
+    if "fma_pct" in labels:
+        compute["fma_pct"] = "FMA pipe active cycles"
+    if "fmalite_pct" in labels:
+        compute["fmalite_pct"] = "FMA-lite active cycles, not the full FMA pipe"
+    return compute
 
 
 def sample_values(row):

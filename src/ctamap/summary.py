@@ -383,6 +383,7 @@ def render_text(s: Mapping) -> str:
     if cn:
         L.append("counters_mean_pct: " + ", ".join(f"{k} {v}" for k, v in cn["step_mean_pct"].items())
                  + f" (pass: {cn['pass']})")
+        L.extend(f"  {k}: {meaning}" for k, meaning in cn.get("compute_metrics", {}).items())
         partial = [f"{k} {v:g}%" for k, v in cn.get("coverage_pct", {}).items() if v < 100]
         if partial:
             L.append("partial counter coverage: " + ", ".join(partial))

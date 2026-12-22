@@ -595,8 +595,7 @@ SAMPLE_LEGEND = (
 
 def sample_notes(meta):
     notes = list(SAMPLE_LEGEND)
-    if "sm_active_pct" in meta["labels"]:
-        notes.append("  sm_act = active SM cycles, not compute throughput.")
+    notes.extend(f"  {short(label)} = {meaning}." for label, meaning in meta.get("compute_metrics", {}).items())
     notes.extend("  counter evidence: " + warning for warning in meta.get("warnings", []))
     return notes
 
