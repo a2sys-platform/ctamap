@@ -28,6 +28,18 @@ def _capture_lane(key, rows):
     return lane
 
 
+def _worker_costs(stages):
+    """Partition one receipt only; sampler details are nested within these stages."""
+    groups = {"before_sampling": ("setup", "start"),
+              "after_sampling": ("stop", "decode", "save", "postprocess", "cleanup"),
+              "trigger_wait": ("wait_for_trigger",), "sampling": ("sampling_window",)}
+    if not isinstance(stages, dict) or set(stages) != {k for keys in groups.values() for k in keys}:
+        return None
+    if any(type(ns) is not int or ns < 0 for ns in stages.values()):
+        return None
+    return {name: sum(stages[k] for k in keys) for name, keys in groups.items()}
+
+
 def _timeline(run):
     run = Path(run)
     per_device = records(run)
@@ -149,6 +161,7 @@ def _timeline(run):
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
+            "pm_worker_cost_ns": _worker_costs(receipt.get("worker_wall_ns")),
             "pm_worker_marker": marker, "pm_worker_wall_ns": receipt.get("worker_wall_ns", {}),
             "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
             "errors": errors}
@@ -256,6 +269,8 @@ const nativeCosts=allCounters.flatMap(c=>{
   const rows=[],ms=ns=>(ns/1e6).toFixed(3);
   const valid=(...values)=>values.every(v=>Number.isFinite(v)&&v>=0);
   const s=c.meta?.sampler_setup_ns,d=c.meta?.native_decode;
+  if(Number.isInteger(c.meta?.acquisition_index)&&c.meta.acquisition_index>1)
+    rows.push(`GPU ${c.gpu} · reused session · window ${c.meta.acquisition_index} · initial setup recorded in window 1`);
   if(s&&valid(s.library,s.selection,s.open))
     rows.push(`GPU ${c.gpu} · sampler setup · library ${ms(s.library)} ms · metric selection ${ms(s.selection)} ms · session open ${ms(s.open)} ms`);
   if(d&&valid(d.reset_ns,d.decode_ns,d.evaluate_ns,d.chunks,d.raw_samples))
@@ -265,6 +280,8 @@ const nativeCosts=allCounters.flatMap(c=>{
 if(stages.length||nativeCosts.length){
   $('#worker').hidden=false;
   const lines=stages.length?[stages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ')]:[];
+  const cost=D.pm_worker_cost_ns;
+  if(cost)lines.unshift(`Worker before sampling ${(cost.before_sampling/1e6).toFixed(3)} ms · after ${(cost.after_sampling/1e6).toFixed(3)} ms (excludes trigger wait and sampling)`);
   if(D.pm_worker_marker==="pm-saved")lines.unshift("Intermediate window · session cleanup is recorded in the final window.");
   if(nativeCosts.length)lines.push(stages.length?'Sampler costs by device (already included in worker time):':'Sampler costs by device:',...nativeCosts);
   $('#worker p').innerText=[...lines,'Host durations, not added GPU step time.'].join('\n');

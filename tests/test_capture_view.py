@@ -235,3 +235,15 @@ def test_other_gpu_activity_cannot_substitute_for_local_pm_coverage(tmp_path):
     assert active['kernel_unmeasured_us'] == {'M': 0}
     assert absent['recorded_launches'] == 0 and 'kernel_unmeasured_us' not in absent
     assert any("No kernel records" in w for w in absent['warnings'])
+
+
+def test_pm_worker_costs_exclude_trigger_wait_and_sampling(tmp_path):
+    stages = dict(setup=10, start=2, wait_for_trigger=500, sampling_window=900,
+                  stop=3, decode=4, save=5, postprocess=6, cleanup=0)
+    marker = tmp_path/'pm-saved'
+    marker.write_text(json.dumps(dict(worker_wall_ns=stages)))
+    costs = capture_model(tmp_path)['pm_worker_cost_ns']
+    assert costs == dict(before_sampling=12, after_sampling=18, trigger_wait=500, sampling=900)
+    del stages['decode']
+    marker.write_text(json.dumps(dict(worker_wall_ns=stages)))
+    assert capture_model(tmp_path)['pm_worker_cost_ns'] is None
