@@ -281,12 +281,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         json.dump(report, f, indent=1)
     if build:
         try:
-            from .capture_view import render_capture, capture_model
-            model = capture_model(run)
-            with open(os.path.join(run, "capture.json"), "w") as f:
-                json.dump(model, f)
-            with open(os.path.join(run, "index.html"), "w") as f:
-                f.write(render_capture(run, model=model))
+            from .capture_view import write_capture
+            write_capture(run)
         except Exception as exc:
             report["viewer_error"] = f"{type(exc).__name__}: {exc}"
             report["status"] = "failed"

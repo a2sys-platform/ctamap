@@ -18,7 +18,17 @@ def test_capture_preserves_parallel_streams_and_absolute_offsets(tmp_path):
     assert "kernel</script>" not in page and "kernel\\u003c/script\\u003e" in page
     assert "No step map was built" in page and "<iframe" in page
     assert main(["view", str(tmp_path)]) == 0
-    assert (tmp_path / "index.html").is_file()
+    snapshot = tmp_path / "capture.json"
+    assert json.loads(snapshot.read_text()) == model
+    (tmp_path / "profile.json").write_text('{"status":"complete"}')
+    assert main(["view", str(tmp_path), "--out", str(tmp_path / "export.html")]) == 0
+    assert json.loads(snapshot.read_text()) == model
+    assert main(["view", str(tmp_path)]) == 0
+    page = (tmp_path / "index.html").read_text()
+    embedded, _ = json.JSONDecoder().raw_decode(page.split("const D=", 1)[1])
+    embedded.pop("maps")
+    assert embedded == json.loads(snapshot.read_text())
+    assert embedded["status"] == "complete"
 
 
 def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):

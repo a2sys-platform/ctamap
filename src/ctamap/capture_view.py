@@ -7,6 +7,7 @@ from collections import defaultdict
 import html
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import mapjson
 from .profile_build import records, short
@@ -95,6 +96,23 @@ def map_window(m, origin_ns):
     return {**identity, "gpu": axis["device"], "pid": axis["pid"], "start": start,
             "end": start + m["span_us"], "correlations": axis.get("correlations", []),
             "error_us": (axis.get("stamp_clock", {}).get("error_bound_ns") or 0) / 1000}
+
+
+def write_capture(run, title="ctamap capture", out=None):
+    """Rebuild both default artifacts from one snapshot. Explicit exports leave the source alone."""
+    run = Path(run)
+    model = capture_model(run)
+    page = render_capture(run, title=title, model=model)
+    target = Path(out) if out else run / "index.html"
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        staging = Path(tmp)
+        (staging / "index.html").write_text(page, encoding="utf-8")
+        if target.absolute() == (run / "index.html").absolute():
+            with (staging / "capture.json").open("w") as f:
+                json.dump(model, f)
+            (staging / "capture.json").replace(run / "capture.json")
+        (staging / "index.html").replace(target)
+    return target
 
 
 def render_capture(run, title="ctamap capture", model=None):
