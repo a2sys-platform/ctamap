@@ -119,7 +119,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     pm_overhead = None
     if os.environ.get("CTAMAP_PM_OVERHEAD") == "1":
         from ctamap.counters import PmSampler
-        sampler = PmSampler(0, interval_ns=2000)
+        sampler = PmSampler(0, interval_ns=2000, focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
         samples = {f"{pv}|pm={enabled}": [] for pv in ("normal", "L3") for enabled in (False, True)}
         captures = []
         try:

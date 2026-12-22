@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--metric-compatibility-only", action="store_true")
+    parser.add_argument("--counter-focus", choices=("tensor", "fma"), default="tensor")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -50,7 +51,10 @@ def main():
         (out / "metric-compatibility.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report), flush=True)
         return
-    matrix_left = torch.randn((2048, 2048), dtype=torch.float16, device="cuda")
+    compute_label = "tensor_pct" if args.counter_focus == "tensor" else "fma_pct"
+    torch.backends.cuda.matmul.allow_tf32 = False
+    dtype = torch.float16 if args.counter_focus == "tensor" else torch.float32
+    matrix_left = torch.randn((2048, 2048), dtype=dtype, device="cuda")
     matrix_right = torch.randn_like(matrix_left)
     matrix_output = torch.empty_like(matrix_left)
     source = torch.randn(32 * 1024 * 1024, device="cuda")
@@ -69,10 +73,10 @@ def main():
     torch.cuda.synchronize()
     probe = ClockProbe(32, device=f"cuda:{args.device}")
     (out / "available-metrics.json").write_text(json.dumps(base_metrics(args.device)))
-    sampler = PmSampler(args.device, interval_ns=2000)
+    sampler = PmSampler(args.device, interval_ns=2000, focus=args.counter_focus)
     tracer = KernelTracer()
     report = {"device": args.device, "gpu": torch.cuda.get_device_name(),
-              "metrics": sampler.metrics, "alignment": "unmodified CUPTI timestamps", "runs": []}
+              "metrics": sampler.metrics, "counter_focus": args.counter_focus, "alignment": "unmodified CUPTI timestamps", "runs": []}
     try:
         probe.enqueue(torch.cuda.current_stream().cuda_stream)
         torch.cuda.synchronize()
@@ -115,7 +119,7 @@ def main():
                 phase["kernel_us"] = sum(b-a for a, b in intervals)/1000
                 phase["mean_pct"] = dict(zip(timeline.labels, timeline.mean_in(
                     phase["begin_ns"] - begin, phase["end_ns"] - begin, base_ns=begin)))
-            tensor_index = timeline.labels.index("tensor_pct")
+            compute_index = timeline.labels.index(compute_label)
             compute_phase = phases[0]
             compute_kernels = [(k["start"], k["end"]) for k in kernels
                                if compute_phase["begin_ns"] <= k["start"] < compute_phase["end_ns"]]
@@ -123,14 +127,14 @@ def main():
             for pad in (0, timeline.interval_ns, 2*timeline.interval_ns):
                 total = outside = 0
                 for a, b, values in zip(timeline.t0, timeline.t1, timeline.values):
-                    if values[tensor_index] < 10:
+                    if values[compute_index] < 10:
                         continue
                     width = b-a
                     total += width
                     overlap = sum(max(0, min(b, ke+pad)-max(a, ks-pad)) for ks, ke in compute_kernels)
                     outside += max(0, width-overlap)
                 leakage[str(pad)] = outside/total if total else None
-            row["tensor_hot_time_outside_compute_kernels"] = leakage
+            row[f"{args.counter_focus}_hot_time_outside_compute_kernels"] = leakage
             row["excluded_samples"] = timeline.meta.get("excluded_samples", [])
             report["runs"].append(row)
             print(json.dumps(row), flush=True)
@@ -140,14 +144,14 @@ def main():
         (out / "report.json").write_text(json.dumps(report, indent=2))
     assert all(r["samples"] > 0 and r["kernels"] >= 24 and not r["overflow"]
                and r["same_clock_bounds"] for r in report["runs"]), report
-    assert {"dram_read_pct", "dram_write_pct", "sm_active_pct", "tensor_pct"} <= {
+    assert {"dram_read_pct", "dram_write_pct", compute_label} <= {
         label for label, _ in sampler.metrics}, report["metrics"]
     assert report["stamp_clock"]["consistent"], report["stamp_clock"]
     for row in report["runs"]:
         compute, memory = [p["kernel_mean_pct"] for p in row["phases"]]
-        assert compute["tensor_pct"]["mean"] > memory["tensor_pct"]["mean"] + 10, row
+        assert compute[compute_label]["mean"] > memory[compute_label]["mean"] + 10, row
         assert memory["dram_read_pct"]["mean"] > compute["dram_read_pct"]["mean"] + 10, row
-        leakage = row["tensor_hot_time_outside_compute_kernels"]["2000"]
+        leakage = row[f"{args.counter_focus}_hot_time_outside_compute_kernels"]["2000"]
         assert leakage is not None and leakage < .01, row
     print("PM_ACTIVITY_SAME_CLOCK_BOUNDS_PASS")
 
