@@ -286,3 +286,27 @@ def test_resource_comparison_survives_summary_and_drilldown():
     line = nodes["l0.gemm"]["resources"]
     assert "max CTAs/SM 3 → 2" in line and "dynamic shared B/CTA 4096 → 8192" in line
     assert line in summary.render_text(s) and "resources" not in nodes["l1.gemm"]
+
+
+def test_step_comparison_preserves_outlier_and_matches_by_id():
+    from ctamap import perturb, query, summary
+
+    control = {"a": [10, 10, 10], "b": [20, 20, 20]}
+    measured = {"b": [20, 20, 20], "a": [10, 10, 100]}
+    row = perturb.paired_steps(control, measured, measured_first={"a": True, "b": False})
+    assert row["by_order"]["measured"] == {"n": 1, "median_pair_pct": 0, "median_pair_ns": 0, "pooled_pct": 300}
+    assert row["by_order"]["control"]["pooled_pct"] == 0
+    assert row["median_pair_pct"] == 0 and row["pooled_pct"] == 100
+    assert row["omit_one_pair_pooled_pct"] == [0, 300]
+    m = small_map()
+    m["perturbation"] = {"step_comparisons": {"PM": row}}
+    report = summary.summarize(m)
+    assert report["perturbation"]["step_comparisons"]["PM"] == row
+    line, = view.view_model(m)["comparison_lines"]
+    text = summary.render_text(report)
+    assert "measured first +0.000% (+0.000 µs) (n=1) total +300.000%" in line
+    assert "+100.000%" in line and line in text and "not measured for both" not in text
+    assert "no complete" not in query.caveat(m) and "step_comparisons" in query.caveat(m)
+    for bad in [dict(a=[1]), dict(measured, b=[20]), dict(measured, b=[20, 0, 20])]:
+        with pytest.raises(ValueError):
+            perturb.paired_steps(control, bad)

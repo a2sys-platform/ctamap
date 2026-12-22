@@ -29,7 +29,7 @@ from typing import Mapping, Optional
 
 from . import info as MI
 from .overlay import phase_spans
-from .perturb import flagged_kinds
+from .perturb import comparison_lines, flagged_kinds, paired_lines
 from .codegen import resource_line
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
@@ -324,11 +324,14 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                                                                         "wait_producer")}})
     gaps = MI.compute_gaps(m)
     pert = whole.get("perturbation") or None
+    comparisons = (pert or {}).get("kernel_comparisons") or {}
     records = (pert or {}).get("kernels") or {}
     for node in nodes:
         record = next((records[node[k]] for k in ("name", "kernel", "kind") if node.get(k) in records), {})
         if line := resource_line(record.get("codegen") or {}):
             node["resources"] = line
+        if comparisons.get(node["name"]):
+            node["timings"] = list(paired_lines(comparisons[node["name"]]))
     identity = MI.gpu_identity(whole)
     me = str(identity["rank"]) if identity["rank"] is not None else None
     rk = whole.get("ranks") or ranks
@@ -349,7 +352,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
         "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
         "rank": me, "device": identity["device"],
-        "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert,
+        "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert, "comparison_lines": list(comparison_lines(pert)),
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
         "window": whole is not m, "note": whole.get("note") or "",
@@ -578,6 +581,7 @@ function summary(){
   f2(s.unstamped_us)+" µs</b> · stamped "+f2(s.stamped_us)+" ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+esc(s.delta_pct)+"%")+")</span>";
   if(p.flagged&&p.flagged.length)chips+="<span class='chip warn' title='Kernels perturbed over "+esc(p.threshold_pct)+
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
+ else if(!p?.step&&D.comparison_lines.length)chips+="<span class='chip'>Matched step comparisons: "+D.comparison_lines.length+" · Legend &amp; notes</span>";
  else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
@@ -608,7 +612,8 @@ function notesHTML(){
   " µs</b>, stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
   esc(s.delta_pct)+"%")+"). "+(p.flagged&&p.flagged.length?"<span class='warn'>Kernels perturbed over "+esc(p.threshold_pct)+
   "%: "+esc(p.flagged.join(", "))+"</span> (outlined purple).":"No kernel perturbed over "+esc(p.threshold_pct)+"%.")+"</p>";}
- else h+="<p class='warn'>No paired step measurements.</p>";
+ else if(!D.comparison_lines.length)h+="<p class='warn'>No paired step measurements.</p>";
+ for(const line of D.comparison_lines)h+="<p>"+esc(line)+"</p>";
  if(D.note)h+="<p class='muted'>"+esc(D.note)+"</p>";
  let ax=D.axis_ref?"Time axis: 0 = "+esc(D.axis_ref)+"'s first stamp; this view starts at "+f2(D.shift)+" µs":
   "Time axis: 0 = this GPU's first stamp";
@@ -1156,6 +1161,7 @@ function kernelTiming(n){
  const ks=D.pert?.kernels||{};
  const key=[n.name,n.kernel,n.kind].find(k=>k!=null&&Object.hasOwn(ks,k));
  const v=key==null?null:ks[key],a=v?.unstamped_us,b=v?.stamped_us;
+ if(n.timings&&a==null&&b==null)return "";
  if(!Number.isFinite(a)||!Number.isFinite(b))
   return "<p class='muted'>Kernel overhead · "+(a==null&&b==null?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
  const delta=v.delta_us??(b-a),pct=a>0?(v.delta_pct??100*delta/a):null;
@@ -1179,6 +1185,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   (n.opaque?"<span class='chip' title='no named phases: the map cannot see inside'>opaque</span>":"")+(n.comm?"<span class='chip'>communication</span>":"")+
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
  if(n.resources)h+="<p><b>Original → stamped</b> · "+esc(n.resources)+"</p>";
+ for(const line of n.timings||[])h+="<p><b>Kernel</b> · "+esc(line)+"</p>";
  h+=kernelTiming(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
   esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+

@@ -15,7 +15,7 @@ from typing import Mapping, Optional
 from . import info, overlay
 from .diff import segments
 from .mapjson import inverted_segments
-from .perturb import flagged_kinds
+from .perturb import comparison_lines, flagged_kinds, paired_lines
 from .codegen import resource_line
 
 SCHEMA = "ctamap.summary/1"
@@ -229,7 +229,8 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                    or None}
                   if clk else None),
         "warp_clock": info.phase_clock_evidence(m),
-        "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
+        "perturbation": ({"step": pert.get("step"), "step_comparisons": pert.get("step_comparisons", {}),
+                          "kernel_comparisons": pert.get("kernel_comparisons", {}), "threshold_pct": pert.get("threshold_pct"),
                           "codegen": {k: v["codegen"] for k, v in (pert.get("kernels") or {}).items()
                                       if v.get("codegen")},
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
@@ -307,8 +308,11 @@ def render_text(s: Mapping) -> str:
         L.append(f"perturbation: step unstamped {st.get('unstamped_us')} µs, stamped {st.get('stamped_us')} µs, "
                  f"delta {st.get('delta_pct')}%; kernels over {pt['threshold_pct']}%: "
                  f"{', '.join(pt['flagged_kernels']) or 'none'}")
-    else:
+    elif not (pt or {}).get("step_comparisons"):
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+    L.extend(comparison_lines(pt))
+    for name, comparisons in ((pt or {}).get("kernel_comparisons") or {}).items():
+        L.extend(f"kernel {name} · {line}" for line in paired_lines(comparisons))
     for name, cg in ((pt or {}).get("codegen") or {}).items():
         if line := resource_line(cg):
             L.append(f"build {name}: {line}")

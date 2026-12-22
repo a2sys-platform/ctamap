@@ -181,7 +181,10 @@ def _cta(v) -> str:
 
 
 def caveat(m: Mapping) -> str:
-    st = (m.get("perturbation") or {}).get("step") or {}
+    pert = m.get("perturbation") or {}
+    if pert.get("step_comparisons") and not pert.get("step"):
+        return "stamped build: see summary perturbation.step_comparisons for matched repeats and sensitivity"
+    st = pert.get("step") or {}
     u = st.get("unstamped_us")
     return ("stamped build: the map explains, the unstamped step time decides"
             + (f" (step unstamped {u} µs, stamped {st.get('stamped_us')} µs)" if u is not None
