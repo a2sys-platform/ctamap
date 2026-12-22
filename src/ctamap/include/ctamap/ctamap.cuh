@@ -15,12 +15,12 @@
 // so the host Slot of each kernel gives the whole list in the same order. A CTA's main is the lowest recorded warp's.
 //
 // Cost model (stamped build only). Each warp's 32-word record is held as one 64-bit register per lane.
-// Each mark uses an ordered load from the reserved zero header word followed by a dependent %globaltimer read,
+// Each mark uses an ordered load from each CTA's reserved zero header word followed by a dependent %globaltimer read,
 // then a compare/select into the owning lane. The load prevents a timer from issuing ahead of a deferred barrier;
 // it adds latency and can change scheduling. No new CTA barrier or atomic is added. END stores 256 bytes per warp
 // with one coalesced write. CTAMAP_EARLY=1 computes the address and identity at START. Compiler register allocation
 // and occupancy must be measured with `ctamap check-kernel --build`; compare stamped and unstamped execution.
-// Keep buf[0] zero (Session.zero() does this). Historical overhead tables do not describe this ordered timer.
+// Keep the CTA headers zero (Session.zero() does this). Historical overhead tables do not describe this ordered timer.
 // CTA mode (-DCTAMAP_WARPS=1 -DCTAMAP_GUARD=1): warp 0 alone records and the other warps skip every mark; the CTA's
 // start / waited / end are warp 0's (its end is not the CTA's if another warp finishes later), no warp lanes.
 //
@@ -129,10 +129,13 @@ __device__ __forceinline__ volatile unsigned char* timer_byte() {
   return words + threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
 }
 #endif
+__device__ __forceinline__ unsigned cta() { return blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z); }
 // A deferred CTA barrier may allow CS2R/globaltimer to issue before it releases. Tie the timer to a
-// volatile load from the reserved zero header word so its issue waits for preceding memory barriers.
-// The predicate also ties AFTER marks to their arithmetic result. Session.zero() keeps buf[0] zero.
+// volatile load from each CTA's reserved zero header word so its issue waits for preceding memory barriers.
+// The predicate also ties AFTER marks to their arithmetic result. Session.zero() clears every CTA header.
 __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 0) {
+  // Spread simultaneous ordered reads across L2 partitions instead of hammering one line.
+  buf += cta() * (CTAMAP_HDR_WORDS + CTAMAP_WARPS * CTAMAP_WARP_WORDS);
   long long t;
   asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.global.u32 v, [%1]; xor.b32 v, v, %2; "
                "setp.ne.b32 p, v, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
@@ -175,7 +178,6 @@ __device__ __forceinline__ unsigned smid() {  // constant for the warp's lifetim
 __device__ __forceinline__ unsigned warp() {
   return (threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z)) >> 5;
 }
-__device__ __forceinline__ unsigned cta() { return blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z); }
 // word 0 of the warp record without the role: magic | cta id mod 2^16 | %smid
 __device__ __forceinline__ long long ident(unsigned id) {
   return (long long)(((unsigned long long)CTAMAP_WARP_MAGIC << 48) | ((unsigned long long)(id & 0xFFFFu) << 32) |

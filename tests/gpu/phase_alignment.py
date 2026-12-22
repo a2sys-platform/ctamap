@@ -106,8 +106,9 @@ assert occupancy >= 1
 # Separate the pulse calibration from the saturation stress test. A simultaneous
 # full-grid drain can stall the ordered stamp's own load beyond one PM bin.
 if focus == 'tensor':
-    occupancy = min(occupancy, int(os.environ.get('CTAMAP_PM_BLOCKS_PER_SM', '3')))
-    assert occupancy > 0
+    requested = int(os.environ.get('CTAMAP_PM_BLOCKS_PER_SM', '3'))
+    assert 0 < requested <= occupancy, (requested, occupancy)
+    occupancy = requested
 blocks *= occupancy
 session=Session([Slot('phase_alignment',grid=(blocks,),warps=8,
     phases=('sync0','compute0','sync1','memory0','sync2','compute1','sync3','memory1'),roles=('worker',))])
