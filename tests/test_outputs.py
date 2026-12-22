@@ -364,3 +364,23 @@ def test_execution_order_uses_pair_ids_and_does_not_invent_a_reverse_group():
     assert "only one order observed" in view.view_model(m)["comparison_lines"][0]
     note = query.caveat(m)
     assert "None µs" not in note and "missing pass" in note and "step_comparisons" in note
+
+
+def test_condition_names_and_repeat_ids_survive_browser_and_summary():
+    from ctamap import perturb, summary
+
+    durations = {str(2**53 + 1): [10], "retry": [20]}
+    row = perturb.paired_steps(durations, durations, control_name="marks", measured_name="marks + PM",
+                               measured_first={"retry": False, str(2**53 + 1): True})
+    m = small_map()
+    m["perturbation"] = {"step_comparisons": {"cost": row}}
+    vm, _ = json.JSONDecoder().raw_decode(view.render_html(m).split("const D=", 1)[1])
+    assert vm["pert"]["step_comparisons"] == summary.summarize(m)["perturbation"]["step_comparisons"]
+    assert vm["pert"]["step_comparisons"]["cost"]["pairs"][0]["id"] == str(2**53 + 1)
+    line, = vm["comparison_lines"]
+    assert "marks → marks + PM" in line and "marks + PM first" in line
+    for key in (2**53 + 1, True, "", (1, 2)):
+        with pytest.raises(ValueError):
+            perturb.paired_steps({key: [1]}, {key: [2]})
+    with pytest.raises(ValueError):
+        perturb.paired_steps(durations, durations, control_name="PM", measured_name="PM")
