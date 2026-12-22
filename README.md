@@ -149,7 +149,9 @@ docs/                  documentation
 only numpy; GPU features need torch, cuda-python and cupti-python of the same CUDA major version (the `gpu-cu12` /
 `gpu-cu13` extras); PM sampling needs CUPTI's headers (12.6 or later) and a C++ compiler.
 Current ordered timers were checked on H100 against independent timestamps at every recorded warp's phase
-starts and ends. The maximum error across three final repetitions was 1.664 µs. Relative to the same workload
+starts and ends. The maximum error across three final repetitions was 1.664 µs. Three eight-GPU captures also
+passed combined warp, invocation and FMA/HBM checks at a 20 µs sampling interval. Per-capture clock bounds and
+unverified PM systematic error remain explicit. Relative to the same workload
 with Level 0 activity tracing, selective coarse Level 3 phases plus FMA/HBM sampling added 4.36–6.68%; full loop
 accumulation added 9.70–14.11%. PM alone added at most 0.43% (small negative measurements were noise).
 These are two synthetic workloads, not DSV end-to-end measurements. Start with Level 0 plus captured graph edges,

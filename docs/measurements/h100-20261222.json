@@ -8887,6 +8887,719 @@
       "console_errors": [],
       "observation": "FMA strip overlaps selected invocation; matching GPU/process/correlation selects ordered warp detail. Uncertainty and missing metrics remain visible."
     },
-    "interpretation": "One pass after per-device context selection; repeatability pending. Probe bounds exclude PM systematic conversion error and latency. Prior GPU5 discrepancy is retained, not repaired."
+    "interpretation": "Passed again in both j-dd713dd1c097 repetitions. Three captures validate the tested per-device context configuration at20us PM resolution. Probe bounds exclude PM systematic conversion error and latency; prior failed runs remain unmodified."
+  },
+  "combined_eight_gpu_context_repetitions": {
+    "job": "j-dd713dd1c097",
+    "package_commit": "f2016c0c9a0b5744a0f0c2ef757bd6068ca2aca5",
+    "diagnostic_commit": "15d1160d316c76864a9a270812d144776a157944",
+    "status": "succeeded",
+    "scope": "Two sequential repetitions of the unchanged eight-GPU selective warp + PM acceptance test, 20us PM interval.",
+    "runs": [
+      {
+        "repeat": 1,
+        "profile": {
+          "schema": "ctamap.profile/1",
+          "command": [
+            "/oasis/work/dsv41-astra-env/vllm-0.35.0/bin/python",
+            "/scratch/oasis-jobs/j-dd713dd1c097/out/repeat-1/installed-ctamap/ctamap-f2016c0c9a0b5744a0f0c2ef757bd6068ca2aca5/tests/gpu/stamped_profile.py",
+            "--gpus",
+            "8"
+          ],
+          "run": "/scratch/oasis-jobs/j-dd713dd1c097/out/repeat-1/installed-ctamap/multi-gpu",
+          "delay_s": 10.0,
+          "window_ms": 80.0,
+          "manual": false,
+          "start_ns": 1797915312197518969,
+          "collector": "native",
+          "counter_devices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "counter_focus": "fma",
+          "arm_ns": 1797915422294753167,
+          "disarm_ns": 1797915422374900971,
+          "counters": {
+            "files": [
+              "counters-device-0.json",
+              "counters-device-1.json",
+              "counters-device-2.json",
+              "counters-device-3.json",
+              "counters-device-4.json",
+              "counters-device-5.json",
+              "counters-device-6.json",
+              "counters-device-7.json"
+            ],
+            "errors": []
+          },
+          "hook": {
+            "seen": [
+              "3449",
+              "3518",
+              "3519",
+              "3520",
+              "3521",
+              "3522",
+              "3523",
+              "3524",
+              "3525"
+            ],
+            "done": [
+              "3449",
+              "3518",
+              "3519",
+              "3520",
+              "3521",
+              "3522",
+              "3523",
+              "3524",
+              "3525"
+            ],
+            "errors": []
+          },
+          "exit": 0,
+          "collection_errors": [],
+          "maps": [
+            "focused.gpu0.map.json.gz",
+            "focused.gpu1.map.json.gz",
+            "focused.gpu2.map.json.gz",
+            "focused.gpu3.map.json.gz",
+            "focused.gpu4.map.json.gz",
+            "focused.gpu5.map.json.gz",
+            "focused.gpu6.map.json.gz",
+            "focused.gpu7.map.json.gz",
+            "step.gpu0.map.json.gz",
+            "step.gpu1.map.json.gz",
+            "step.gpu2.map.json.gz",
+            "step.gpu3.map.json.gz",
+            "step.gpu4.map.json.gz",
+            "step.gpu5.map.json.gz",
+            "step.gpu6.map.json.gz",
+            "step.gpu7.map.json.gz"
+          ],
+          "status": "complete",
+          "end_ns": 1797915578751035006
+        },
+        "devices": [
+          {
+            "device": 0,
+            "axis": {
+              "origin_ns": 1797915422297622634,
+              "device": 0,
+              "pid": 3449,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 6420716123,
+                "upper_ns": 6420716985,
+                "offset_ns": 6420716554,
+                "error_bound_ns": 431,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 34.848,
+            "fma_peak_in_kernel_pct": 36.32,
+            "counter_samples": 5020,
+            "overflow": false
+          },
+          {
+            "device": 1,
+            "axis": {
+              "origin_ns": 1797915422299638026,
+              "device": 1,
+              "pid": 3519,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 14863287682,
+                "upper_ns": 14863288531,
+                "offset_ns": 14863288106,
+                "error_bound_ns": 425,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.296,
+            "fma_peak_in_kernel_pct": 36.38,
+            "counter_samples": 5074,
+            "overflow": false
+          },
+          {
+            "device": 2,
+            "axis": {
+              "origin_ns": 1797915422297526923,
+              "device": 2,
+              "pid": 3520,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": -4210475971,
+                "upper_ns": -4210475110,
+                "offset_ns": -4210475541,
+                "error_bound_ns": 431,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.232,
+            "fma_peak_in_kernel_pct": 36.13,
+            "counter_samples": 5128,
+            "overflow": false
+          },
+          {
+            "device": 3,
+            "axis": {
+              "origin_ns": 1797915422301553197,
+              "device": 3,
+              "pid": 3521,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 3950734269,
+                "upper_ns": 3950735133,
+                "offset_ns": 3950734701,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 36.064,
+            "fma_peak_in_kernel_pct": 32.23,
+            "counter_samples": 5182,
+            "overflow": false
+          },
+          {
+            "device": 4,
+            "axis": {
+              "origin_ns": 1797915422301732680,
+              "device": 4,
+              "pid": 3522,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 7714718968,
+                "upper_ns": 7714719832,
+                "offset_ns": 7714719400,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 34.912,
+            "fma_peak_in_kernel_pct": 34.47,
+            "counter_samples": 5237,
+            "overflow": false
+          },
+          {
+            "device": 5,
+            "axis": {
+              "origin_ns": 1797915422297530881,
+              "device": 5,
+              "pid": 3523,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": -5948976013,
+                "upper_ns": -5948975153,
+                "offset_ns": -5948975583,
+                "error_bound_ns": 430,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 36.0,
+            "fma_peak_in_kernel_pct": 36.64,
+            "counter_samples": 5292,
+            "overflow": false
+          },
+          {
+            "device": 6,
+            "axis": {
+              "origin_ns": 1797915422303794384,
+              "device": 6,
+              "pid": 3524,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": -1380593311,
+                "upper_ns": -1380592448,
+                "offset_ns": -1380592880,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.712,
+            "fma_peak_in_kernel_pct": 36.82,
+            "counter_samples": 5348,
+            "overflow": false
+          },
+          {
+            "device": 7,
+            "axis": {
+              "origin_ns": 1797915422301666463,
+              "device": 7,
+              "pid": 3525,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 7296891056,
+                "upper_ns": 7296891919,
+                "offset_ns": 7296891487,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 36.0,
+            "fma_peak_in_kernel_pct": 36.06,
+            "counter_samples": 5434,
+            "overflow": false
+          }
+        ],
+        "artifact_sha256": {
+          "focused.gpu0.map.json.gz": "f10ee62f5471fcf43a8185e6fa119aa3b5ba59bd01f37630e78c24375c749e3f",
+          "focused.gpu0.raw.json": "489883e71624ff8b51ecff4edc54195159f6c3354840ce7c7cf0a2732cc01976",
+          "counters-device-0.json": "0581405cf6fea3bffa47326a34052bd8b67cd4f02fdf344e05dc5f5df2ca37b8",
+          "focused.gpu1.map.json.gz": "010b40f59402e77eb506fe23ffc613e41e9eeff6a07d5d1af7c7541f376125f6",
+          "focused.gpu1.raw.json": "1157b0405006236edbff17de5fabcd3866758d7ab37073713c5503b575dcd68c",
+          "counters-device-1.json": "069b1606171a5242f44f0a671fc7e279a5fff2e86969c23a16f069b5b0cd1731",
+          "focused.gpu2.map.json.gz": "26d8e5e14ca6ffadacab56697766f19a98ef0832afe16195af0c0fef9b829056",
+          "focused.gpu2.raw.json": "ebc0f8fc9600105ec55b886c317eebf2af125b030ec1941e6f28ec4848a351c9",
+          "counters-device-2.json": "57a1960afcedc4031ef00c9e00ed9337c5e27df1240323f9bb0fd7f839508284",
+          "focused.gpu3.map.json.gz": "407cca3b058e29bb096f0e07ce681cac48b5943cb4b435e554cb770503e26924",
+          "focused.gpu3.raw.json": "018e5aefeeea6861fa317ea4c219ae9c87c0e80fccf5bc2bddecf95dcc496c4c",
+          "counters-device-3.json": "5624931b6bbe351883524fd49f07b846a5426312b0a1d8df1938d874a034b4b2",
+          "focused.gpu4.map.json.gz": "a0a9ea24dc791bf99ac87689902892ff9235a4017c7c82a9af618bbf33344de9",
+          "focused.gpu4.raw.json": "ffa6890a0d10413b39384e404551e254e8e47a0c95608ad8a99f09919f537b33",
+          "counters-device-4.json": "aec569c8962831f7c2ecea39a3b602ac2458f928125661a8fa1dac7382727b1d",
+          "focused.gpu5.map.json.gz": "b21cc2c32a6821438a6f0065d723f78fb88ca4ead07c9299541f8f65e0e7b6a4",
+          "focused.gpu5.raw.json": "5886852c76720a62eb60a825e3caffaa11f97c8a2813307d936f6d28fff99be6",
+          "counters-device-5.json": "78c27d327dceddd243c3320b371dea39eb941c94b6c30ccae92d906de9a28211",
+          "focused.gpu6.map.json.gz": "9c0781d59adb1c731567fccf65e5fb53036ca03a09e306ba6c0efbe27670ce86",
+          "focused.gpu6.raw.json": "24109d0c8d7ac55449a254ef43fafc6a942d7d98f3d25d0f25c2f1043c0c204d",
+          "counters-device-6.json": "40318185d1f4aea6c3acdb058020f27ca46f438935703c94f30c7c68072a4f14",
+          "focused.gpu7.map.json.gz": "d9784042786ce4fa7a70d8d331b213f852af0de54b64a748b7900afc4997103d",
+          "focused.gpu7.raw.json": "e52258d2b55cdd16b8807038a6824ec7a19b66900f1610993fd968e2f3f55e6c",
+          "counters-device-7.json": "faeb1157319c6b840cad8c4dc5ca82d21af88e56602d3afdabb9aa89f63cbc99"
+        },
+        "guard_receipts": 44,
+        "guard_violation_files": []
+      },
+      {
+        "repeat": 2,
+        "profile": {
+          "schema": "ctamap.profile/1",
+          "command": [
+            "/oasis/work/dsv41-astra-env/vllm-0.35.0/bin/python",
+            "/scratch/oasis-jobs/j-dd713dd1c097/out/repeat-2/installed-ctamap/ctamap-f2016c0c9a0b5744a0f0c2ef757bd6068ca2aca5/tests/gpu/stamped_profile.py",
+            "--gpus",
+            "8"
+          ],
+          "run": "/scratch/oasis-jobs/j-dd713dd1c097/out/repeat-2/installed-ctamap/multi-gpu",
+          "delay_s": 10.0,
+          "window_ms": 80.0,
+          "manual": false,
+          "start_ns": 1797915594892153529,
+          "collector": "native",
+          "counter_devices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "counter_focus": "fma",
+          "arm_ns": 1797915705114621682,
+          "disarm_ns": 1797915705194716066,
+          "counters": {
+            "files": [
+              "counters-device-0.json",
+              "counters-device-1.json",
+              "counters-device-2.json",
+              "counters-device-3.json",
+              "counters-device-4.json",
+              "counters-device-5.json",
+              "counters-device-6.json",
+              "counters-device-7.json"
+            ],
+            "errors": []
+          },
+          "hook": {
+            "seen": [
+              "6466",
+              "6535",
+              "6536",
+              "6537",
+              "6538",
+              "6539",
+              "6540",
+              "6541",
+              "6542"
+            ],
+            "done": [
+              "6466",
+              "6535",
+              "6536",
+              "6537",
+              "6538",
+              "6539",
+              "6540",
+              "6541",
+              "6542"
+            ],
+            "errors": []
+          },
+          "exit": 0,
+          "collection_errors": [],
+          "maps": [
+            "focused.gpu0.map.json.gz",
+            "focused.gpu1.map.json.gz",
+            "focused.gpu2.map.json.gz",
+            "focused.gpu3.map.json.gz",
+            "focused.gpu4.map.json.gz",
+            "focused.gpu5.map.json.gz",
+            "focused.gpu6.map.json.gz",
+            "focused.gpu7.map.json.gz",
+            "step.gpu0.map.json.gz",
+            "step.gpu1.map.json.gz",
+            "step.gpu2.map.json.gz",
+            "step.gpu3.map.json.gz",
+            "step.gpu4.map.json.gz",
+            "step.gpu5.map.json.gz",
+            "step.gpu6.map.json.gz",
+            "step.gpu7.map.json.gz"
+          ],
+          "status": "complete",
+          "end_ns": 1797915858771356789
+        },
+        "devices": [
+          {
+            "device": 0,
+            "axis": {
+              "origin_ns": 1797915705118024317,
+              "device": 0,
+              "pid": 6466,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 6421275245,
+                "upper_ns": 6421276109,
+                "offset_ns": 6421275677,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.328,
+            "fma_peak_in_kernel_pct": 36.53,
+            "counter_samples": 4999,
+            "overflow": false
+          },
+          {
+            "device": 1,
+            "axis": {
+              "origin_ns": 1797915705121868620,
+              "device": 1,
+              "pid": 6536,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 14863887901,
+                "upper_ns": 14863888764,
+                "offset_ns": 14863888332,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.392,
+            "fma_peak_in_kernel_pct": 36.15,
+            "counter_samples": 5056,
+            "overflow": false
+          },
+          {
+            "device": 2,
+            "axis": {
+              "origin_ns": 1797915705124081728,
+              "device": 2,
+              "pid": 6537,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": -4210905328,
+                "upper_ns": -4210904464,
+                "offset_ns": -4210904896,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.968,
+            "fma_peak_in_kernel_pct": 36.34,
+            "counter_samples": 5111,
+            "overflow": false
+          },
+          {
+            "device": 3,
+            "axis": {
+              "origin_ns": 1797915705124109493,
+              "device": 3,
+              "pid": 6538,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 3950784613,
+                "upper_ns": 3950785477,
+                "offset_ns": 3950785045,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.456,
+            "fma_peak_in_kernel_pct": 28.93,
+            "counter_samples": 5168,
+            "overflow": false
+          },
+          {
+            "device": 4,
+            "axis": {
+              "origin_ns": 1797915705122196091,
+              "device": 4,
+              "pid": 6539,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 7714946924,
+                "upper_ns": 7714947787,
+                "offset_ns": 7714947355,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.648,
+            "fma_peak_in_kernel_pct": 29.28,
+            "counter_samples": 5225,
+            "overflow": false
+          },
+          {
+            "device": 5,
+            "axis": {
+              "origin_ns": 1797915705117906910,
+              "device": 5,
+              "pid": 6540,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": -5949595521,
+                "upper_ns": -5949594626,
+                "offset_ns": -5949595074,
+                "error_bound_ns": 448,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.552,
+            "fma_peak_in_kernel_pct": 36.61,
+            "counter_samples": 5280,
+            "overflow": false
+          },
+          {
+            "device": 6,
+            "axis": {
+              "origin_ns": 1797915705126295378,
+              "device": 6,
+              "pid": 6541,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": -1381010237,
+                "upper_ns": -1381009374,
+                "offset_ns": -1381009806,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.072,
+            "fma_peak_in_kernel_pct": 34.57,
+            "counter_samples": 5338,
+            "overflow": false
+          },
+          {
+            "device": 7,
+            "axis": {
+              "origin_ns": 1797915705121888651,
+              "device": 7,
+              "pid": 6542,
+              "stamp_clock": {
+                "method": "stamp enclosed by same-execution kernel activity",
+                "samples": 32,
+                "lower_ns": 7297853371,
+                "upper_ns": 7297854235,
+                "offset_ns": 7297853803,
+                "error_bound_ns": 432,
+                "consistent": true,
+                "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+              },
+              "correlations": [
+                34
+              ],
+              "target": "pc_kernel"
+            },
+            "phase_clock": "globaltimer_ordered",
+            "span_us": 35.744,
+            "fma_peak_in_kernel_pct": 36.64,
+            "counter_samples": 5394,
+            "overflow": false
+          }
+        ],
+        "artifact_sha256": {
+          "focused.gpu0.map.json.gz": "6bf43170d2984b4fb3f62725b689ea7ab7ff7b4fa9a01fce1c547c2449da2456",
+          "focused.gpu0.raw.json": "517bb1f8ae22de666bccf60ba450a808aaff6a8554c862e901013bd8a9d98091",
+          "counters-device-0.json": "682a48720b7f94cfe0f32d4a7af0fa0822974df65f473413e5862cb02d292d07",
+          "focused.gpu1.map.json.gz": "6a944b13224ec273634e6beb226f04ecbd072663cd485d33c5d4aaaa5bc866bf",
+          "focused.gpu1.raw.json": "05ff12c38b06dda647a65590e311c1cfe2013bfa29937f4bf03eb91ecc9392b2",
+          "counters-device-1.json": "e186c28aeab2ae706a60dd5c43f27136b1e3b7ccf72de9d5a1c030879d9253be",
+          "focused.gpu2.map.json.gz": "921c879f53f6582d3520229300442124c3cb965ae7444e13b1b314566e856a69",
+          "focused.gpu2.raw.json": "5a1565a75ec2134573749dddff97d45eb03e0a07cf27e774065c9024f8ee0e27",
+          "counters-device-2.json": "2904ba600101bedcfb2e921b94f0bbf71414f13e12f6900ed2d3d318ed02e41f",
+          "focused.gpu3.map.json.gz": "6af6c7f5daac281d2f51d9144283962e502217dcf092627484d4b45b2da87247",
+          "focused.gpu3.raw.json": "c0ae88b13f027f7646acd80d3803e24b38ce9ca28f442e0d810a3c97da95f7f1",
+          "counters-device-3.json": "879d9aa44b54d765c50fd7b54c6312aa3ca3c53026579f490b75b42cfb72022b",
+          "focused.gpu4.map.json.gz": "6eaed330ba349349d6506a362b206175346acec3c7388f6d524ea0558fef60f1",
+          "focused.gpu4.raw.json": "e6f69b23b027944fc6b93186ee5c36628603c86e3e89c3d6f64e2c5167101d61",
+          "counters-device-4.json": "e62c358c2dbc54bfe545197e0185aaedbcc3d6fc1cc28bd89f3e7bb23d20c7ca",
+          "focused.gpu5.map.json.gz": "1ea54b6f0618830ca1eb85738238de1194464e5003f4878d822fd2a8b8c4e095",
+          "focused.gpu5.raw.json": "ca55d9604988a3e955b76fd291d46dcf19604a38aa88cb70f381024e5af69a03",
+          "counters-device-5.json": "49567df0584d41a624c996a88e8f3243c6df047d449cb97429ab1e088ebaa37b",
+          "focused.gpu6.map.json.gz": "d99175c3e1ebd8e7e3c9a35d5f4261279f70dd3f1839b6139b006f6d6d5da93e",
+          "focused.gpu6.raw.json": "65b485fd2e0eccefeb3d289ef07edb5c1dab6483b0d906674686907e36844adc",
+          "counters-device-6.json": "560c60cd7a6bf33312ff47fd0a7d46bfdac000ba0123d54f1ee1303a880088b0",
+          "focused.gpu7.map.json.gz": "0c9e9ec9fe9df28439cfeeba5a0cff11d756e9d5b714b9c87854094024350fd2",
+          "focused.gpu7.raw.json": "92ff68cb47b42b90608089b4601867721d4f80a7ec775399bbfaf76700c71bec",
+          "counters-device-7.json": "599f76221522871f17be62a96ec99d01e31825763661ab7b1adc283f9bb4952d"
+        },
+        "guard_receipts": 44,
+        "guard_violation_files": []
+      }
+    ]
+  },
+  "current_validation": {
+    "package_commit": "f2016c0c9a0b5744a0f0c2ef757bd6068ca2aca5",
+    "cpu_tests": {
+      "passed": 156,
+      "seconds": 8.44
+    },
+    "standalone_cli": "Pinned GitHub pip package, native and Python child process injection, installed header; j-d594f44a3e31 and combined eight-GPU jobs.",
+    "warp_boundary_accuracy": "j-640506ba5714:792CTAs x8warps, starts/ends and barrier order; maximum1.664us across3repetitions; CuTe2048warps passed.",
+    "compute_hbm_alignment": "Single-GPU independent phase validation at2us sampling; combined eight-GPU warp+FMA/HBM at20us in j-697ac61bc949 and2repeats in j-dd713dd1c097; probe bounds425\u2013448ns exclude PM systematic/latency error.",
+    "overhead": "Same Level0 baseline, synthetic workloads: coarse selectedL3+PM4.36\u20136.68%; full-loopL3+PM9.70\u201314.11%; PMonlymax0.43%. Not DSV end-to-end.",
+    "machine_and_ui": "Shared capture/map JSON, GPU/process/stream timeline, invocation-matched warp drill-down, critical path; actual GPU5 UI checked, console empty.",
+    "audit_decision": "Current CLI exposes251.855us boundary cost vs53.024us skew in real old-map regression: investigate boundary fusion, do not promise speedup; unmarked prefill and unstamped rank imbalance remain unknown.",
+    "limits": [
+      "Full FMA and Tensor require different H100 PM configurations; missing metrics retained.",
+      "Independent blind-agent evaluation not performed; deterministic regression and agent evidence review only.",
+      "No full DSV/GSM8K or8hour loop run; no merge.",
+      "Three passing8GPU captures support current configuration, not a universal PM timestamp error guarantee."
+    ],
+    "reused_modules": [
+      "Session",
+      "graph",
+      "clocks",
+      "record",
+      "counters.PmSampler",
+      "summary",
+      "overlay",
+      "view",
+      "capture_view"
+    ]
   }
 }
