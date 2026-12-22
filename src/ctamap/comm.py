@@ -295,6 +295,10 @@ def split_path(doc: dict, node: str, ctas: Mapping[int, Mapping]) -> int:
             out.append(s)
             continue
         e, ws = float(s["end"]), float(s["start"])
+        if c["end_minus_received"] < 0 or e < ws:
+            # Keep the measured interval, not an impossible receive after its end.
+            out.append(s)
+            continue
         recv = max(ws, e - c["end_minus_received"] / 1000.0)
         w0 = max(ws, recv - c["received_minus_wait"] / 1000.0)
         sk = min(c["skew"] / 1000.0, recv - w0)

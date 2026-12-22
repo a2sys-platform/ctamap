@@ -120,6 +120,19 @@ def test_always_last_needs_a_prior():
         assert f["offset_ns"][str(r)] == pytest.approx(-tr["k"][r], abs=80)
 
 
+def test_invalid_receive_keeps_unsplit_work_unknown():
+    from ctamap import commq
+    work = dict(kind="work", node="ar", cta=0, start=1., end=2.)
+    doc = {"nodes": [{"name": "ar"}], "path": [work.copy()],
+           "skew": [{"node": "ar", "skew_us": 0., "handoff_us": 1.}]}
+    assert CC.split_path(doc, "ar", {0: dict(end_minus_received=-10.)}) == 0
+    assert doc["path"] == [work]
+    result = commq.comm_query(doc)
+    assert result["totals"]["send"] is None
+    assert result["path_coverage"]["excluded"] == {"ar": "unsplit"}
+    assert "unknown" in commq.render(result)
+
+
 def test_cta_split_and_path_split():
     cols, origins, _ = synth(n=200, late_rank=2, late_ns=1500.0, every=1)
     ev = CC.events("ar0", cols, origins)
@@ -167,9 +180,10 @@ def test_build_maps_comm_marks_split_the_path():
     lay = Layout((Slot("mm0", "mm", (4,), 2), Slot("ar0", "ar", (4,), 2, ("sent", "received")),
                   Slot("mm1", "mm", (4,), 2), Slot("ar1", "ar", (4,), 2, ("sent", "received"))))
     k = {0: 0, 1: 3_000_000, 2: 7_000_000}
-    late = {"ar0": {2: 2000.0}, "ar1": {1: 1000.0}}
-    L = 1200.0
-    t0 = {r: 1000.0 + 37 * r for r in k}
+    # Integer ns: adding a float to the synthetic epoch quantizes stamps to 256 ns.
+    late = {"ar0": {2: 2000}, "ar1": {1: 1000}}
+    L = 1200
+    t0 = {r: 1000 + 37 * r for r in k}
     ctas = {r: {} for r in k}
     ends = {r: t0[r] for r in k}
     for j, sl in enumerate(lay.slots):
@@ -181,11 +195,11 @@ def test_build_maps_comm_marks_split_the_path():
                                                         for w in range(2)})
                 ends[r] = max(ends[r] + 3000 + 50 * 3 + 20 * r, 0)
             continue
-        sent = {r: {(c, w): ends[r] + 300 + 10 * c + 3 * w + late[sl.name].get(r, 0.0) for c in range(4)
+        sent = {r: {(c, w): ends[r] + 300 + 10 * c + 3 * w + late[sl.name].get(r, 0) for c in range(4)
                     for w in range(2)} for r in k}
         new_end = {}
         for r in k:
-            e_max = 0.0
+            e_max = 0
             for c in range(4):
                 ws = {}
                 for w in range(2):
@@ -235,6 +249,10 @@ def test_build_maps_comm_marks_split_the_path():
     assert "transit + poll after the last peer sent" in st
     report = summary.summarize(m0)["communication"]
     totals = report["path_us"]
+    for group in report["boundaries_us"]:
+        assert 0 <= group["no_compute"] <= group["boundary"] + .001
+        assert group["producer_cta_tail_median"] == pytest.approx(.075, abs=.002)
+        assert group["consumer_resident_before_completion"] == 0
     assert report["boundary_cost_us"] == pytest.approx(totals["send"] + totals["after"] + totals["handoff_in"] + report["handoff_out_us"], abs=.002)
     assert "not a guaranteed speedup" in report["interpretation"]
     assert "different population" in report["aggregation"]["row_med_us"]
@@ -356,7 +374,7 @@ def test_unmeasured_comm_json_and_text_never_report_zero_cost():
     assert 'unknown' in text and 'totals:' not in text
 
 
-def test_original_audit_path_reopens_boundary_fusion_without_promising_speedup():
+def test_audit_path_counts_only_complete_observed_splits():
     import gzip
     import json
     from pathlib import Path
@@ -367,13 +385,18 @@ def test_original_audit_path_reopens_boundary_fusion_without_promising_speedup()
         m = json.load(f)
     result = summarize(m)
     c = result['communication']
-    assert c['path_us']['launches_on_path'] == 83
-    assert c['path_us']['send'] == pytest.approx(130.878, abs=.001)
-    assert c['path_us']['skew'] == pytest.approx(53.024, abs=.001)
-    assert c['path_us']['transit'] == pytest.approx(380.529, abs=.001)
-    assert c['boundary_cost_us'] == pytest.approx(251.855, abs=.001)
+    from collections import Counter
+    coverage = c['path_coverage']
+    assert coverage['candidates'] == 83
+    assert Counter(coverage['excluded'].values()) == {'inverted': 16, 'unsplit': 5}
+    assert c['path_us']['launches_on_path'] == 62
+    assert all('no_compute' not in g for g in c['boundaries_us'])
+    assert c['path_us']['send'] == pytest.approx(75.182, abs=.001)
+    assert c['path_us']['skew'] == pytest.approx(36.785, abs=.001)
+    assert c['path_us']['transit'] == pytest.approx(303.266, abs=.001)
+    assert c['boundary_cost_us'] == pytest.approx(170.957, abs=.001)
     assert c['boundary_cost_us'] > 4*c['path_us']['skew']
-    assert sum(g['launches'] for g in c['boundaries_us']) == 83
+    assert sum(g['launches'] for g in c['boundaries_us']) == 62
     assert sum(g['boundary'] for g in c['boundaries_us']) == pytest.approx(c['boundary_cost_us'], abs=.001)
     assert 'fusion' not in c['interpretation']
     assert 'not a guaranteed speedup' in c['interpretation']
