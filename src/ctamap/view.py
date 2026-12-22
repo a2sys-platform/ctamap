@@ -140,19 +140,6 @@ def _r(v, d=3):
     return None if v is None else round(float(v), d)
 
 
-def _merge_unrecorded(node: Mapping, jobs: list) -> list:
-    """Without a builder ``jobs`` field the CTAs without warp records form an "unrecorded" job. When the recorded CTAs
-    all carry one role set, the rest are taken to do the same job: one row, as Figure 13 draws it."""
-    if node.get("jobs") or len(jobs) != 2 or "unrecorded" not in {j["job"] for j in jobs}:
-        return jobs
-    rec = next(j for j in jobs if j["job"] != "unrecorded")
-    ids = sorted(jobs[0]["ids"] + jobs[1]["ids"])
-    return [{"job": rec["job"], "ctas": MI._ranges(ids), "n": len(ids),
-             "first_start": min(j["first_start"] for j in jobs), "first_waited": min(j["first_waited"] for j in jobs),
-             "last_end": max(j["last_end"] for j in jobs), "ids": ids,
-             "note": f"roles from the {rec['n']} CTAs with warp records"}]
-
-
 def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     """Counter strips with DRAM read first (Figure 5: the HBM strip right under the kernels)."""
     if not c or not c.get("labels"):
@@ -200,7 +187,9 @@ def role_label(node, job):
     if node.get("job_source") == "declared":
         return role
     kind = node.get("kind") or node["name"]
-    if role in ("all", "unrecorded") or any(r in {"compute", "loader"} for r in role.split("+")):
+    if role == "unrecorded":
+        return f"{kind} · role unknown"
+    if role == "all" or set(role.split("+")) <= {"compute", "loader"}:
         return kind
     return role.replace("+", " + ")
 
@@ -208,7 +197,9 @@ def role_label(node, job):
 def cta_label(node, job):
     if MI.is_cupti_only(node):
         return "CUPTI only"
-    return f"CTAs {job['ctas']} · n={job['n']}" + (" *" if job.get("note") else "")
+    if len(job["ctas"]) > 20:
+        return f"n={job['n']} · CTAs {job['ctas']}"
+    return f"CTAs {job['ctas']} · n={job['n']}"
 
 
 def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: int = 3,
@@ -246,7 +237,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         jobs = []
         if cs:
             pcs = on_path.get(n["name"], [])
-            jobs_all = _merge_unrecorded(n, MI.cta_jobs(n))
+            jobs_all = MI.cta_jobs(n)
             jobs_all.sort(key=lambda j: min(j["ids"]))
             for jn, j in enumerate(jobs_all):
                 ids = set(j["ids"])
@@ -270,7 +261,6 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                                  "croles": cw.get("roles", []), "ph": ph})
                 jobs.append({"job": j["job"], "role": role_label(n, j), "ctaLabel": cta_label(n, j),
                              "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
-                             "note": j.get("note", ""),
                              "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps,
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
         ns = _r(min((r[2] for r in cs), default=None))
@@ -791,7 +781,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
  ctx.fillStyle=T.strip;ctx.fillRect(0,header+29,W,25);
  fold("worker",worker,20,header+29,25,worker+" · "+detail);
  const context=lane.device==null&&lane.stream==null?"":" · "+laneText(n);
- bar(n.s,n.e,header+34,14,n.color,worker+" · "+n.nt+context+(n.jobs.some(j=>j.note)?" · * sampled roles":""),detail,fg);
+ bar(n.s,n.e,header+34,14,n.color,worker+" · "+n.nt+context,detail,fg);
  if(COLL.worker)return;
  for(const [a,b] of gaps){
   ctx.globalAlpha=T.amberA;bar(a,b,top,bottom-top,T.amber,null,null);ctx.globalAlpha=1;
@@ -804,7 +794,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
   text(j.role,32,y+25,LEFT-95,T.fg,ctx.measureText(j.role).width>LEFT-95?10:11,true);
   text(j.ctaLabel,32,y+43,LEFT-95,T.muted,10);
   hits.push({x:0,y,w:LEFT,h:59,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
-    (j.note?"\n"+j.note:"")+"\n"+laneText(n)});
+    "\n"+laneText(n)});
   if(j.path_ctas.length)text("path",LEFT-55,y+15,53,RED,10,true);
   for(const c of j.path_ctas)row.set(c,y+4);
   const rep=j.reps.find(r=>r.cs!=null||r.ls!=null)||j.reps[0];
@@ -955,7 +945,7 @@ function draw(){
     ctx.fillStyle=n.color;ctx.globalAlpha=A*.3;const xa=clipL(X(j.w));
     ctx.fillRect(xa,y,Math.max(clipR(X(j.e))-xa,.5),THICK+THIN+1);ctx.globalAlpha=A;
     hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:THICK+THIN,z:1,node:i,tip:laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+
-     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+(j.note?" - "+j.note:"")+"\nfirst start "+f2(j.s)+", first released "+
+     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+"\nfirst start "+f2(j.s)+", first released "+
      f2(j.w)+", last end "+f2(j.e)+" µs\ngrid "+JSON.stringify(n.grid)+", "+n.nt+
      (n.source==="cupti"?"\nOPAQUE: CUPTI interval only (no stamps: waits inside it count as work)":
       n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED: stamped duration moved over the threshold":"")+"\nclick: details"});}

@@ -123,7 +123,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     from matplotlib.patches import Patch, Rectangle
 
     from .overlay import phase_spans
-    from .view import _merge_unrecorded, _strip_order, cta_label, launch_lanes, role_label
+    from .view import _strip_order, cta_label, launch_lanes, role_label
 
     span = float(m.get("span_us") or 0.0)
     t0, t1 = (float(window[0]), float(window[1])) if window else (-0.005 * span, 1.005 * span)
@@ -134,7 +134,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     lanes, lane_of = launch_lanes(m)
     groups, jobs = {}, {}
     for name, n in nodes.items():
-        for k, j in enumerate(_merge_unrecorded(n, MI.cta_jobs(n))):
+        for k, j in enumerate(MI.cta_jobs(n)):
             a, b = j["first_start"], j["last_end"]
             if vis(a, b):
                 key = (name, k)

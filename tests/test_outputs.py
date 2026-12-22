@@ -126,12 +126,17 @@ def test_viewer_rows_strips_and_phases():
     m = mapjson.load(os.path.join(os.path.dirname(__file__), "data", "dsv_slice_w13.json.gz"))
     vm = view.view_model(m)
     w13 = next(n for n in vm["nodes"] if n["name"] == "layers.12.ffn.moe.w13")
-    # 3 CTAs with warp records (one role set) + 1401 without: one row, as Figure 13 draws it
-    assert len(w13["jobs"]) == 1 and w13["jobs"][0]["n"] == 1404 and "warp records" in w13["jobs"][0]["note"]
-    assert w13["jobs"][0]["role"] == w13["kind"]
-    assert w13["jobs"][0]["ctaLabel"] == "CTAs 0-1403 · n=1404 *"
-    assert sorted(w13["jobs"][0]["path_ctas"]) == [449, 616, 1093]
-    rep = w13["jobs"][0]["reps"][0]
+    # Sparse legacy map: never extrapolate three recorded role sets to 1,401 unknown CTAs.
+    from ctamap.overlay import launch_detail
+    unknown, recorded = w13["jobs"]
+    assert unknown["job"] == "unrecorded" and unknown["n"] == 1401 and not unknown["path_ctas"]
+    assert "role unknown" in unknown["role"] and not unknown["reps"][0]["ph"]
+    assert recorded["role"] == "compute + epilogue"
+    assert recorded["ctaLabel"] == "CTAs 449,616,1093 · n=3"
+    assert sorted(recorded["path_ctas"]) == [449, 616, 1093]
+    detail = launch_detail(m, w13["name"])
+    assert [(j["job"], j["ctas"]) for j in detail["jobs"]] == [(j["job"], j["ctas"]) for j in w13["jobs"]]
+    rep = recorded["reps"][0]
     assert [p[0] for p in rep["ph"]["compute"]][:3] == ["waited", "plan", "mma"]
     assert vm["counters"]["labels"][0] == "dram_read_pct" and len(vm["rank_counters"]) == 8
     c0, c1 = m["counters"], vm["counters"]
@@ -147,7 +152,7 @@ def test_viewer_rows_strips_and_phases():
          "warps": {"0": [[0, "a", 0.0, 1.0, None, 2.0]], "1": [[0, "b", 0.0, 1.0, None, 2.0]]}}
     from ctamap import info
 
-    assert len(view._merge_unrecorded(n, info.cta_jobs(n))) == 3
+    assert len(info.cta_jobs(n)) == 3
 
 
 def test_perfetto_real_slice_layout_and_window(tmp_path):
