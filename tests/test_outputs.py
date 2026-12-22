@@ -270,3 +270,19 @@ def test_viewer_page_controls():
               "function spot("):
         assert s in h, s
     assert "@import" not in h and "url(" not in h and "src=" not in h.split("const D=")[0]
+
+
+def test_occupancy_and_own_time_flags_without_paired_step():
+    from ctamap import perturb, summary
+
+    m = small_map()
+    m["perturbation"] = perturb.compare(
+        {"attn": [1000], "ff": [1200]}, {"attn": [1000], "ff": [1200]},
+        codegen={"attn": {"occupancy_changed": True}, "ff": {"occupancy_changed": True}},
+        own_unstamped={"ff": [500]}, own_stamped={"ff": [600]})
+    report = summary.summarize(m)
+    reasons = report["perturbation"]["flag_reasons"]
+    assert reasons == {"attn": ["occupancy_changed"], "ff": ["own_delta_pct", "occupancy_changed"]}
+    assert view.view_model(m)["pert"]["kernels"]["attn"]["flag_reasons"] == reasons["attn"]
+    text = summary.render_text(report)
+    assert "not measured" in text and "attn (occupancy_changed)" in text and "None µs" not in text

@@ -582,11 +582,11 @@ function summary(){
   "<small>"+(D.opaque_cupti_us?"CUPTI only "+pc(D.opaque_cupti_us,D.whole_span):"")+"</small></span></div>";
  h+="<div class='kpi'><span class='k'>launches</span><span class='v'>"+D.nodes.length+"<small>"+D.path.length+" path segments</small></span></div>";
  const p=D.pert;let chips="";
- if(p&&p.step){const s=p.step;chips+="<span class='chip' title='Step durations before and after instrumentation'>unstamped step <b>"+
+ if(hasStep(p)){const s=p.step;chips+="<span class='chip' title='Step durations before and after instrumentation'>unstamped step <b>"+
   f2(s.unstamped_us)+" µs</b> · stamped "+f2(s.stamped_us)+" ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+esc(s.delta_pct)+"%")+")</span>";
-  if(p.flagged&&p.flagged.length)chips+="<span class='chip warn' title='Kernels perturbed over "+esc(p.threshold_pct)+
-   "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
+ }
  else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
+ if(p?.flagged?.length)chips+="<span class='chip warn' title='Timing threshold or occupancy change'>&#9888; "+flagLabels(p)+"</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
   chips+="<span class='chip warn'>"+esc(message)+"</span>";
@@ -612,11 +612,11 @@ function notesHTML(){
   "(overlapped, not added)":"")+". No compute "+f1(D.nc_us)+" µs ("+f1(D.nc_pct)+"%). Timer step "+esc(D.res)+" ns; "+
   esc(D.missing)+" records missing.</p>";
  const p=D.pert;
- if(p&&p.step){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
+ if(hasStep(p)){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
   " µs</b>, stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
-  esc(s.delta_pct)+"%")+"). "+(p.flagged&&p.flagged.length?"<span class='warn'>Kernels perturbed over "+esc(p.threshold_pct)+
-  "%: "+esc(p.flagged.join(", "))+"</span> (outlined purple).":"No kernel perturbed over "+esc(p.threshold_pct)+"%.")+"</p>";}
+  esc(s.delta_pct)+"%")+").</p>";}
  else h+="<p class='warn'>No paired step measurements.</p>";
+ if(p?.flagged?.length)h+="<p class='warn'>Flagged (timing threshold "+esc(p.threshold_pct)+"% or occupancy change): "+flagLabels(p)+"</p>";
  if(D.note)h+="<p class='muted'>"+esc(D.note)+"</p>";
  let ax=D.axis_ref?"Time axis: 0 = "+esc(D.axis_ref)+"'s first stamp; this view starts at "+f2(D.shift)+" µs":
   "Time axis: 0 = this GPU's first stamp";
@@ -1163,6 +1163,14 @@ function hist(h,col,lab){if(!h)return "";const c=h.c,mx=Math.max(1,...c),W=380,H
   "<text x='"+W/2+"' y='"+(H+11)+"' font-size='10' text-anchor='middle' fill='currentColor' opacity='.6'>"+lab+"</text></svg>";return s;}
 const nlink=i=>"<a class='lnk' data-node='"+i+"'>"+esc(D.nodes[i].name)+"</a>";
 const signed=(v,d)=>Number.isFinite(v)?(v>0?"+":"")+v.toFixed(d):"—";
+function hasStep(p){return Number.isFinite(p?.step?.unstamped_us)&&Number.isFinite(p.step.stamped_us);}
+function flagLabels(p){
+ const labels={own_delta_pct:"own time",delta_pct:"duration",occupancy_changed:"occupancy"};
+ return p.flagged.map(k=>{
+  const why=p.kernels?.[k]?.flag_reasons;
+  return esc(k)+(why?.length?" ("+why.map(r=>esc(labels[r]??r)).join(", ")+")":" (flagged)");
+ }).join("; ");
+}
 function kernelTiming(n){
  const ks=D.pert?.kernels||{};
  const key=[n.name,n.kernel,n.kind].find(k=>k!=null&&Object.hasOwn(ks,k));

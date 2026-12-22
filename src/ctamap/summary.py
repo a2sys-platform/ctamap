@@ -229,6 +229,8 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                   if clk else None),
         "warp_clock": info.phase_clock_evidence(m),
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
+                          "flag_reasons": {k: v["flag_reasons"] for k, v in (pert.get("kernels") or {}).items()
+                                           if v.get("flag_reasons")},
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
         "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage,
@@ -301,13 +303,17 @@ def render_text(s: Mapping) -> str:
              f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
              f"{p['producer_working_us']:.1f}")
     pt = s.get("perturbation")
-    if pt and pt.get("step"):
-        st = pt["step"]
-        L.append(f"perturbation: step unstamped {st.get('unstamped_us')} µs, stamped {st.get('stamped_us')} µs, "
-                 f"delta {st.get('delta_pct')}%; kernels over {pt['threshold_pct']}%: "
-                 f"{', '.join(pt['flagged_kernels']) or 'none'}")
+    st = (pt or {}).get("step") or {}
+    if st.get("unstamped_us") is not None and st.get("stamped_us") is not None:
+        delta = st.get("delta_pct")
+        L.append(f"perturbation: step unstamped {st['unstamped_us']} µs, stamped {st['stamped_us']} µs"
+                 + (f", delta {delta}%" if delta is not None else ""))
     else:
-        L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+        L.append("perturbation: not measured for both step passes")
+    if pt and pt.get("flagged_kernels"):
+        reasons = pt.get("flag_reasons", {})
+        L.append("  flagged kernels: " + ", ".join(
+            k + (" (" + ", ".join(reasons[k]) + ")" if k in reasons else "") for k in pt["flagged_kernels"]))
     L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
     coverage = mp.get("phase_coverage")
     if coverage:

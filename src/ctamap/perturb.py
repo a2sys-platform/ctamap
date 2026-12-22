@@ -53,12 +53,14 @@ def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequ
             if k in sk:
                 row["flag"] = abs(row.get("own_delta_pct", row["delta_pct"])) > threshold_pct
                 if row["flag"]:
+                    row["flag_reasons"] = ["own_delta_pct" if "own_delta_pct" in row else "delta_pct"]
                     flagged.append(k)
             else:
                 noise.append(abs(row["delta_pct"]))
         if codegen and k in codegen:
             row["codegen"] = dict(codegen[k])
             if codegen[k].get("occupancy_changed"):
+                row.setdefault("flag_reasons", []).append("occupancy_changed")
                 row["flag"] = True
                 if k not in flagged:
                     flagged.append(k)
