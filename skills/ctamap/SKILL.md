@@ -19,11 +19,17 @@ How to use this skill:
 ## What the split means
 
 Read **work** as elapsed time that may include stalls. Separate a still-working producer (overlapped time)
-from **handoff** after it finished. **Slot** is inferred admission delay. **Launch** can include initial CTA
+from **handoff** after it finished. **Slot** spans prior CTA end to release. Check `slot_detail`: a same-launch predecessor is not a different kernel, and resident time is after admission. **Launch** can include initial CTA
 waits and does not measure host latency. Compare the relevant compute pipes with both DRAM directions.
 `rd<10%` measures reads only. `hbm_idle_on_waits` looks at waits and compute gaps. Check its `basis` and
 coverage before proposing prefetch. A read-only proxy cannot establish idle HBM. A phase shorter than one
 device-wide sample cannot be isolated. Check synchronization and workload before inferring skew.
+
+Before choosing an experiment, compare internal phases and repeated transitions across launches
+(`communication.boundaries_us` where available). For each, separate measured path cost, reduction required
+for the target, and evidence for achievable savings. Phase `us` is per CTA; `path_work_overlap_us` is summed
+overlap, not recoverable time. Check earlier trials at the same shape, including regressions in the full
+sequence. If evidence is missing, identify the discriminating measurement instead of assuming a speedup.
 
 ## What a map cannot tell
 

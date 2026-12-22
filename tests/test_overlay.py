@@ -136,7 +136,14 @@ def test_real_slice_summary_and_launch(capsys):
     ph = {k["kind"]: k for k in ov["phases"]}
     rows = {(r["lane"], r["phase"]): r for r in ph["cu_moe_w13"]["rows"]}
     assert ph["cu_moe_w13"]["ctas"] == 3  # the slot chain: three CTAs of the launch on the path
+    w2 = next(r for r in s["by_kind"] if r["kind"] == "cu_moe_w2")
+    detail = w2["slot_detail"]
+    assert detail["segments"] == detail["same_launch"] == 3
+    assert detail["before_start_us"] == 1.696 and detail["resident_us"] == 3.52
+    assert detail["before_start_us"] + detail["resident_us"] == pytest.approx(w2["slot"])
     mma = rows[("compute", "mma")]
+    assert mma["path_work_overlap_us"] == pytest.approx(24.802)
+    assert rows[("compute", "waited")]["path_work_overlap_us"] < rows[("compute", "waited")]["us"]
     assert mma["us"] > 5.0 and mma["counters"]["dram_read_pct"]["mean"] > rows[("compute", "waited")]["counters"][
         "dram_read_pct"]["mean"]
     assert ov["hbm_idle"]["us"] >= 0.0

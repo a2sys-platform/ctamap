@@ -23,7 +23,7 @@ FIX = {
                "this interval is not a demonstrated removable cost",
     "producer-working": "consumer {node} resident while producer {prod} was still working; "
                         "overlapped time, not additional path cost",
-    "slot": "inferred SM-slot admission delay at {node}; its cause is not established by timing alone",
+    "slot": "prior CTA end to release at {node}; includes time already resident, not pure admission delay",
     "launch": "interval from map start to first tracked release of {node}, including any initial CTA wait. Host latency is unknown",
     "skew": "inferred wait at {node} for a GPU that had not sent yet in this stamped run; "
             "verify without stamps before pursuing rank balancing (ctamap comm {node})",
@@ -100,6 +100,32 @@ def _boundaries(m, rows):
     return sorted(groups.values(), key=lambda g: -g["boundary"])
 
 
+def _slot_details(path, nodes):
+    """The walk charges previous CTA end -> release, not just time before admission."""
+    starts, groups = {}, {}
+    for seg in path:
+        if seg["kind"] != "slot":
+            continue
+        name = seg["node"]
+        node = nodes.get(name, {})
+        if name not in starts:
+            starts[name] = {c[0]: c[2] for c in node.get("ctas", [])}
+        start = starts[name].get(seg["cta"])
+        a, b = seg["start"], seg["end"]
+        g = groups.setdefault(node.get("kind", name), dict(segments=0, same_launch=0, unknown_holder=0,
+                              before_start_us=0., resident_us=0., unresolved_us=0.))
+        holder = (seg.get("producer") or [None])[0]
+        g["segments"] += 1
+        g["same_launch"] += holder == name
+        g["unknown_holder"] += holder is None
+        if start is None or not a <= start <= b:
+            g["unresolved_us"] += b - a
+        else:
+            g["before_start_us"] += start - a
+            g["resident_us"] += b - start
+    return {k: {f: round(v, 3) for f, v in g.items()} for k, g in groups.items()}
+
+
 def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, kernel: Optional[str] = None) -> dict:
     span = float(m.get("span_us") or 0.0)
     tot = dict(m.get("totals_us", {}))
@@ -133,6 +159,10 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         t = sum(v for kk, v in d.items() if kk != "wait_producer")
         by_kind.append({"kind": k, "on_path_us": round(t, 3), **{kk: round(v, 3) for kk, v in d.items()}})
     by_kind.sort(key=lambda r: -r["on_path_us"])
+    slot_details = _slot_details(m.get("path", []), byname)
+    for row in by_kind:
+        if row["kind"] in slot_details:
+            row["slot_detail"] = slot_details[row["kind"]]
     gaps = info.compute_gaps(m)
     longest = max((b - a for a, b in gaps["gaps"]), default=0.0)
     clk = m.get("clock") or {}
@@ -244,7 +274,7 @@ def render_text(s: Mapping) -> str:
         L.append(f"filter: --kernel {f['kernel']}: tables below keep only matching rows ({f['segments']} segments, "
                  f"{f['kinds']} kinds; matching kinds on the path {f['on_path_us']:.1f} µs, work {f['work_us']:.1f} "
                  f"µs); path_us, no_compute, clock, dram_low, hbm_idle_on_waits are the whole map's")
-    L.append("top_segments (on the path; fix it calls for):")
+    L.append("top_segments (on the path; timing interpretation):")
     for r in s["top_segments"]:
         L.append(f"  {r['us']:9.2f} µs {r['pct_of_path'] or 0:5.1f}%  {segment_label(r)}  -> {r['fix']}")
     if s["overlapped_waits"]:
@@ -256,6 +286,9 @@ def render_text(s: Mapping) -> str:
     for r in s["by_kind"]:
         L.append(f"  {r['kind']:<28} {r['on_path_us']:9.1f}  ({r.get('work', 0):.1f} / {r.get('handoff', 0):.1f} / "
                  f"{r.get('wait_producer', 0):.1f}" + (f" / {r.get('skew', 0):.1f}" if sk else "") + ")")
+        if d := r.get("slot_detail"):
+            L.append(f"    slot: before start {d['before_start_us']} µs, already resident {d['resident_us']} µs, "
+                     f"unresolved {d['unresolved_us']} µs; prior CTA same launch {d['same_launch']}/{d['segments']}")
     nc = s["no_compute"]
     L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
              f"{nc['longest_us']:.1f} µs")

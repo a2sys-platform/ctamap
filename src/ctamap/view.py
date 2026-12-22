@@ -1003,7 +1003,7 @@ function draw(){
    else if(xb-xa>=2){ctx.fillStyle=P[s.k]||"#ccc";ctx.fillRect(xa,y-1,xb-xa,rh+1.5);if(xb-xa>=3){ctx.strokeStyle=RED;
     ctx.lineWidth=k===selSeg?2:.7;ctx.strokeRect(xa,y-1,xb-xa,rh+1.5);}}
    if(xb-xa>=14)plabels.push({r:rowof[s.n+":"+s.c],xa,xb,d,k});
-   const what={work:"work",handoff:"handoff (producer finished, consumer not yet released)",slot:"SM slot wait",
+   const what={work:"work",handoff:"handoff (producer finished, consumer not yet released)",slot:"previous CTA end to release (includes resident time)",
     launch:"launch"}[s.k]||WNAME[s.k]||s.k;
    const ctaT=c=>c==null||c<0?" (CUPTI interval)":" CTA "+c;
    hits.push({x:xa,y:y-1,w:Math.max(xb-xa,3),h:rh+2,z:4,seg:k,tip:"path segment "+k+": "+what+"\n"+n.name+ctaT(s.c)+

@@ -30,7 +30,7 @@ much). Decide whether a change is kept on the unstamped step time.
 | gray hatch | **producer still working**: the CTA was resident and waiting while its producer worked (overlapped: not part of the span); drawn on the lane where at least 3 px wide and the launch is not a narrow block |
 | orange hatch | **handoff**: the producer finished, the consumer was not released yet (launch / release latency, data in flight); inside a comm launch (`transit`): after the last peer sent, its data in flight + the poll that sees it |
 | red hatch | **skew**: inside a comm launch, waiting while another GPU had not sent yet (real lateness of that GPU; the segment names it) |
-| purple hatch | **SM slot**: the CTA waited for a CTA of another launch to leave its SM |
+| purple hatch | **SM slot**: prior CTA end on this SM to release; includes time after CTA start, often within one launch |
 | dark hatch | **launch**: from map start to the first tracked release, including initial CTA waits (wait hatches narrower than 2 px are left to the ribbons) |
 | amber band | no compute warp on the GPU works (communication kernels do not count); over the lanes and strips where at least 3 px wide, every one in the "no compute" ribbon |
 | purple outline | a perturbed kernel: its stamped duration moved more than the threshold |
@@ -108,7 +108,7 @@ The split says what kind of change can shorten a segment:
 - **handoff** (orange): the producer was done and the consumer still waited: launch latency, the grid-completion
   release of a dependency, data in flight, a flag not yet visible. Change the *synchronization*: programmatic
   dependent launch with an early trigger, a per-tile flag instead of grid completion, fusing the two kernels.
-- **slot** (purple): the grid is larger than one wave, or occupancy is low; fewer / larger CTAs or more CTAs per SM.
+- **slot** (purple): check `by_kind[].slot_detail` for same-launch predecessors and pre-start vs resident time. Neither proves an occupancy limit.
 - **no compute** (amber): nothing computes - communication, launch gaps, a serial tail. On several GPUs compare the
   per-GPU table and the arrival skew: a late GPU holds every GPU's all-reduce.
 
