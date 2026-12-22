@@ -241,6 +241,14 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
              and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))}
     if flows:
         out["phase_flow"] = flows
+    measured = [n for n in nodes if len(n.get("phases", [])) > 4
+                and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))]
+    if measured:
+        counted = sum(bool(flows.get(n["name"], {}).get("counts")) for n in measured)
+        out["map"]["phase_coverage"] = {
+            "nodes_with_phases": len(measured), "nodes_with_any_counts": counted,
+            "scope": "Only listed counts are measured. A phase stamp does not establish repetition count, "
+                     "data dependence or whether work can move before a wait."}
     from .commq import comm_query
     communication = comm_query(m, top=0)
     if communication["rows"]:
@@ -299,6 +307,17 @@ def render_text(s: Mapping) -> str:
     else:
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
     L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
+    coverage = mp.get("phase_coverage")
+    if coverage:
+        L.append(f"phase count coverage: {coverage['nodes_with_any_counts']}/{coverage['nodes_with_phases']} "
+                 f"nodes with phases. {coverage['scope']}")
+    for name, flow in s.get("phase_flow", {}).items():
+        if not flow.get("counts"):
+            continue
+        L.append(f"phase counts: {name} ({flow['population']}; count × warps)")
+        for row in flow["counts"]:
+            hist = ", ".join(f"{n} × {warps}" for n, warps in row["warps_by_count"].items())
+            L.append(f"  {row['phase']} [{row['source']}]: {hist}")
     L.append(f"decision: {s['decision_rule']}")
     comm = s.get("communication", {})
     if "boundary_cost_us" in comm:

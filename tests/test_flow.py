@@ -35,6 +35,8 @@ def test_archived_warp_specialized_map():
     n = next(n for n in m["nodes"] if n.get("acc"))
     flow.annotate(n, {"parallel": [[["loader", "waited", "end"], ["consumer", "first_full", "mainloop"]]]})
     f = summary.summarize(m)["phase_flow"][n["name"]]
+    text = summary.render_text(summary.summarize(m))
+    assert "retained map warps only" in text and "[acc_mod_32768]: 8 × 4" in text
     assert f["counts"][0]["warps_by_count"] == {"8": 4}
     assert f["counts"][1]["warps_by_count"] == {"8": 1}
     assert f["parallel"][0]["overlap_us"] == [[34.786, 59.956]]
