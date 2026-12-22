@@ -37,9 +37,10 @@ extern "C" __global__ void sum_rows(int *data, int n CTAMAP_PARAM) {
 
 
 def run():
-    torch.cuda.init()
     loop = Loop(src)
     layout = Layout((loop.slot("sum_rows", warps=1),))
+    # The driver needs a current context; lazy torch.cuda.init() alone can leave it null.
+    buf = torch.empty(layout.words, dtype=torch.int64, device="cuda")
     result = dict(device=target_arch(), compiled=[], capacity=loop.capacity, counts=[])
     for arch in ("sm_90", "sm_100", "sm_120"):
         assert off_identity(src, ["sum_rows"], arch)["identical"]
@@ -50,7 +51,7 @@ def run():
         assert plain.attrs(32)[key] == marked.attrs(32)[key]
     for n in (0, 3, loop.capacity, loop.capacity + 7):
         data = torch.ones(max(n, 1) * 32, dtype=torch.int32, device="cuda")
-        buf = torch.zeros(layout.words, dtype=torch.int64, device="cuda")
+        buf.zero_()
         marked.launch((1,), (32,), [ptr(data), i32(n), ptr(buf)], stream=torch.cuda.current_stream().cuda_stream)
         assert data[:32].tolist() == [n] * 32
         w = parse(buf.tolist(), layout).ctas[0][0].warps[0]
