@@ -521,6 +521,7 @@ class PmSampler:
         open_ns = 0
         self.selection = {}
         self._acquisition = 0
+        self._image_samples = max_samples
         if focus not in ("tensor", "fma"):
             raise ValueError(f"unknown counter focus: {focus}")
         strips = list(STRIPS)
@@ -569,6 +570,7 @@ class PmSampler:
         if self.lib.L.pms_start(self.h) < 0:
             raise RuntimeError(self.lib.err())
         self._acquisition += 1
+        self._periodic = drain_ms > 0
         self._stop_evt = threading.Event()
         self._drain_err = None
         self._thread = None
@@ -626,7 +628,12 @@ class PmSampler:
         stats = (ctypes.c_uint64 * len(fields))()
         if L.pms_decode_stats(self.h, stats) < 0:
             raise RuntimeError(self.lib.err())
-        tl.meta["native_decode"] = dict(zip(fields, stats), raw_samples=k)
+        tl.meta["native_decode"] = dict(zip(fields, stats), raw_samples=k, image_samples=self._image_samples)
+        # H100 CUPTI can return DATA_FULL then an empty chunk with overflow unset.
+        # Another decode call is not evidence that the tail was recovered.
+        if not self._periodic and (stats[0] > 1 or k >= self._image_samples):
+            tl.overflow = True
+            tl.meta["image_capacity_reached"] = True
         tl.trim_to_acquisition(self._begin_ns, self._end_ns)
         return tl
 
