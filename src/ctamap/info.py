@@ -399,7 +399,11 @@ def phase_clock_evidence(m: dict) -> dict:
 def gpu_identity(m: Mapping) -> dict:
     """CUDA ordinals are process-local. Only a declared distributed rank identifies a rank."""
     meta = m.get("meta") or {}
-    device = (m.get("capture_axis") or {}).get("device", meta.get("device"))
+    device = (m.get("capture_axis") or {}).get("device")
+    if device is None:
+        device = meta.get("device")
+    elif meta.get("device") is not None and str(device) != str(meta["device"]):
+        raise ValueError(f"map device mismatch: capture axis {device}, metadata {meta['device']}")
     return {"device": device, "rank": meta.get("rank")}
 
 
@@ -407,12 +411,20 @@ def local_counters(m: Mapping) -> Mapping:
     """Only an explicit rank can select a strip from a distributed capture."""
     identity = gpu_identity(m)
     c = m.get("counters") or {}
+    seen = set()
     for rank, strip in (m.get("rank_counters") or {}).items():
+        if str(rank) in seen:
+            raise ValueError(f"duplicate counter rank {rank}")
+        seen.add(str(rank))
         declared = (strip.get("meta") or {}).get("rank")
         if declared is not None and str(declared) != str(rank):
             raise ValueError(f"counter rank mismatch: index {rank}, samples {declared}")
-        if not c.get("samples") and identity["rank"] is not None and str(rank) == str(identity["rank"]):
-            c = strip or c
+        if identity["rank"] is not None and str(rank) == str(identity["rank"]):
+            device = (strip.get("meta") or {}).get("device")
+            if device is not None and identity["device"] is not None and str(device) != str(identity["device"]):
+                raise ValueError(f"counter device mismatch for local rank {rank}")
+            if not c.get("samples"):
+                c = strip or c
     meta = c.get("meta") or {}
     for key, expected in identity.items():
         actual = meta.get(key)

@@ -379,3 +379,21 @@ def test_rank_range_requires_same_underlying_metric_and_scope():
     assert not overlay.Overlay(m).over([(0, 10)])["ranks"]
     other.update(metrics=list(LABELS), meta={"scope": "sm"})
     assert not overlay.Overlay(m).over([(0, 10)])["ranks"]
+
+
+def test_local_strip_and_rank_range_cannot_disagree_on_device():
+    m = synth()
+    m["meta"] = {"rank": 0, "device": 2}
+    m["capture_axis"] = {"device": None}
+    m["rank_counters"]["0"]["meta"] = {"device": 3}
+    with pytest.raises(ValueError, match="counter device mismatch"):
+        overlay.Overlay(m)
+    m["rank_counters"]["0"]["meta"]["device"] = "2"
+    assert overlay.Overlay(m).device == 2
+    m["capture_axis"]["device"] = 0
+    with pytest.raises(ValueError, match="map device mismatch"):
+        overlay.Overlay(m)
+    m["capture_axis"]["device"] = 2
+    m["rank_counters"][0] = counters(99)
+    with pytest.raises(ValueError, match="duplicate counter rank"):
+        overlay.Overlay(m)
