@@ -57,6 +57,22 @@ def test_role_rows_keep_each_critical_cta_on_its_own_job():
     assert {j["role"]: j["path_ctas"] for j in jobs if j["path_ctas"]} == {"task0": [0], "task7": [7]}
 
 
+def test_launch_and_view_keep_path_jobs_beyond_display_limit():
+    from ctamap.overlay import launch_detail
+    m = small_map()
+    node = m["nodes"][0]
+    node["jobs"] = {f"task{i}": str(i) for i in range(10)}
+    node["ctas"] = [[i, 5, 0., 10., 50., 310.] for i in range(10)]
+    for seg in m["path"]:
+        if seg["node"] == node["name"]:
+            seg["cta"] = 9
+    assert len(launch_detail(m, node["name"])["jobs"]) == 10
+    detail = launch_detail(m, node["name"], max_jobs=2)
+    assert detail["omitted_jobs"] == 7
+    for jobs in (detail["jobs"], view.view_model(m, max_jobs=2)["nodes"][0]["jobs"]):
+        assert [(j["job"], j["path_ctas"]) for j in jobs] == [("task0", []), ("task1", []), ("task9", [9])]
+
+
 def test_perfetto_trace():
     t = perfetto.to_trace(small_map())
     ev = t["traceEvents"]

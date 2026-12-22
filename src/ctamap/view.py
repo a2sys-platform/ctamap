@@ -250,8 +250,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
             jobs_all.sort(key=lambda j: min(j["ids"]))
             for jn, j in enumerate(jobs_all):
                 ids = set(j["ids"])
-                if max_jobs and jn >= max_jobs:  # jobs past the drawn ones: their path CTAs go to the last drawn row
-                    jobs[-1]["path_ctas"] += [c for c in dict.fromkeys(pcs) if c in ids]
+                if max_jobs and jn >= max_jobs and ids.isdisjoint(pcs):
                     continue
                 rep = [c for c in dict.fromkeys(pcs) if c in ids][:max_rep]
                 if not rep:

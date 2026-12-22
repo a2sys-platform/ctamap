@@ -555,7 +555,7 @@ def render_text(ov: Mapping) -> list:
 # ------------------------------------------------------------------------------------------- one launch
 
 
-def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: int = 8) -> dict:
+def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: Optional[int] = None) -> dict:
     """One launch of ``kernel`` (kind without ``cu_``, or a node name) on the path (the longest, or the ``nth`` in
     path order): its path segments, counters over it, and per CTA row group (job) the CTA-level spans and, for CTAs
     with warp records, the phases per lane, each with counters (schema ``ctamap.launch/1``)."""
@@ -581,8 +581,11 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
     next_s = next((path[k] for k in range(max(idx) + 1, len(path)) if path[k]["node"] != name), None) if idx else None
     on_path = {s["cta"] for s in path if s["node"] == name}
     jobs = []
-    for j in MI.cta_jobs(node)[:max_jobs]:
+    groups = sorted(MI.cta_jobs(node), key=lambda j: min(j["ids"]))
+    for index, j in enumerate(groups):
         ids = set(j["ids"])
+        if max_jobs and index >= max_jobs and ids.isdisjoint(on_path):
+            continue
         cs = [c for c in node.get("ctas", []) if c[0] in ids]
         spans = {"wait": [(c[2], c[3]) for c in cs if c[3] is not None and c[3] > c[2]],
                  "work": [(c[3] if c[3] is not None else c[2], c[4] if c[4] is not None else c[5]) for c in cs],
@@ -597,7 +600,9 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
                              "us_max": round(ds[-1], 3), **over(ivs)})
         warp_ctas = [c for c in sorted(ids, key=lambda c: (c not in on_path, c)) if str(c) in (node.get("warps") or {})]
         lanes = []
-        for c in warp_ctas[:3]:
+        for index, c in enumerate(warp_ctas):
+            if index >= 3 and c not in on_path:
+                break
             for lane, d in phase_spans(node, c).items():
                 lanes.append({"cta": c, "on_path": c in on_path, "lane": lane, "warps": d["warps"],
                               "roles": d["roles"],
@@ -617,7 +622,7 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             "phases": node.get("phases", []), "roles": node.get("roles", []),
             "before": sname(prev_s), "after": sname(next_s), "segments": segs,
             "overlay": {**(ov.meta() if ov else {"labels": [], "gpus": 0}), "launch": over([(t0, t1)])},
-            "jobs": jobs}
+            "jobs": jobs, "omitted_jobs": len(groups) - len(jobs)}
 
 
 def render_launch(d: Mapping) -> str:
@@ -637,7 +642,9 @@ def render_launch(d: Mapping) -> str:
     for s in d["segments"]:
         L.append(table_row(ov, s["segment"], W, s, f"{s['us']:9.2f}"))
     L.append(table_row(ov, "whole launch (first start..last end)", W, ov.get("launch", {}), f"{d['us']:9.2f}"))
-    L.append("row groups (jobs: CTAs whose warps have the same roles); CTA spans: wait = start..waited, work = "
+    if d.get("omitted_jobs"):
+        L.append(f"omitted {d['omitted_jobs']} non-path jobs by request")
+    L.append("row groups (declared CTA jobs or recorded warp roles); CTA spans: wait = start..waited, work = "
              "waited..main (or end), tail = main..end; µs median [max] over the CTAs; counters over all of them:")
     for j in d["jobs"]:
         if d.get("source") == "cupti":
