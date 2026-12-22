@@ -512,6 +512,7 @@ tr.warn td{color:var(--warn)}
 const D=__DATA__;
 let focusId=-1,priorWindow=null;
 const axisShift=()=>focusId<0?D.shift:-D.nodes[focusId].s;
+const axisTime=t=>t==null?"-":(Math.round((t+axisShift())*1000)/1000).toFixed(3);
 let TRACKS=__TRACKS__;
 const FONT='-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
 const fnt=(px,b)=>(b?"600 ":"")+px+"px "+FONT;
@@ -1036,7 +1037,7 @@ function draw(){
   for(const [a,b] of c.evidence?.unmeasured_us?.[c.labels[li]]||[]){
    const x=clipL(X(a)),w=clipR(X(b))-x;if(w<=0)continue;
    ctx.fillStyle=P.unmeasured;ctx.fillRect(x,y,w,h);
-   hits.push({x,y,w,h,z:1,tip:name+" · unmeasured ["+f2(a+axisShift())+", "+f2(b+axisShift())+"] µs"});
+   hits.push({x,y,w,h,z:1,tip:name+" · unmeasured ["+axisTime(a)+", "+axisTime(b)+"] µs"});
   }
  }
  function strip(c,li,y,h,col,name,small){ctx.fillStyle=T.strip;ctx.fillRect(LEFT,y,W-LEFT-RPAD,h);
