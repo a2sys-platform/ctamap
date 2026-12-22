@@ -76,13 +76,13 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
         rds[rv].launch((132,), (256,), b, st, pdl=True)
 
     # tools: events without and with CUPTI (unstamped)
-    def ev_time(n=200):
+    def ev_time(n=200, pv="normal"):
         e0, e1 = torch.cuda.Event(True), torch.cuda.Event(True)
         for _ in range(20):
-            step("normal")
+            step(pv)
         e0.record()
         for _ in range(n):
-            step("normal")
+            step(pv)
         e1.record()
         torch.cuda.synchronize()
         return e0.elapsed_time(e1) * 1000.0 / n
@@ -116,6 +116,38 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
             d["own"] += own["pc"]
             d["reduce_own"] += own["reduce"]
             d["span"] += cupti.step_spans(steps)
+    pm_overhead = None
+    if os.environ.get("CTAMAP_PM_OVERHEAD") == "1":
+        from ctamap.counters import PmSampler
+        sampler = PmSampler(0, interval_ns=2000)
+        samples = {f"{pv}|pm={enabled}": [] for pv in ("normal", "L3") for enabled in (False, True)}
+        captures = []
+        try:
+            for round_id in range(5):
+                variants_pm = [(pv, enabled) for pv in ("normal", "L3") for enabled in (False, True)]
+                if round_id % 2:
+                    variants_pm.reverse()
+                for pv, enabled in variants_pm:
+                    if enabled:
+                        sampler.start()
+                    duration = ev_time(n=20, pv=pv)
+                    samples[f"{pv}|pm={enabled}"].append(duration)
+                    if enabled:
+                        timeline = sampler.stop()
+                        captures.append({"variant": pv, "samples": len(timeline),
+                                         "overflow": timeline.overflow,
+                                         "excluded_samples": len(timeline.meta.get("excluded_samples", []))})
+                        if timeline.overflow or not len(timeline):
+                            raise RuntimeError("PM overhead capture incomplete")
+                    tr.collect()
+        finally:
+            sampler.close()
+        base_event = median(samples["normal|pm=False"])
+        pm_overhead = {"interval_ns": 2000, "events_us_per_step": samples, "captures": captures,
+                       "activity_tracing": True, "instrumented_kernel": "pc_kernel",
+                       "summary": {name: {"median_us": median(values),
+                                          "delta_pct": 100*(median(values)/base_event-1)}
+                                   for name, values in samples.items()}}
     tr.close()
     base = res["normal|normal"]
     table = {}
@@ -126,7 +158,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                     "reduce_own_delta_pct": round(100 * (ro / median(base["reduce_own"]) - 1), 2),
                     "step_us": round(s / 1000, 3), "step_delta_pct": round(100 * (s / median(base["span"]) - 1), 2),
                     "n": len(d["own"])}
-    out = {"iters": iters, "table": table, "codegen": cg,
+    out = {"iters": iters, "table": table, "codegen": cg, "pm_overhead": pm_overhead,
            "scope": {"workload": "synthetic producer-consumer", "always_level0": ["scale_kernel"],
                      "instrumented": ["pc_kernel", "reduce_kernel"], "full_engine": False},
            "tools": {"step_us_events_no_cupti": round(median(no_tracer), 3),

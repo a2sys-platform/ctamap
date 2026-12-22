@@ -44,8 +44,8 @@ def main():
     memory()
     torch.cuda.synchronize()
     probe = ClockProbe(32, device=f"cuda:{args.device}")
-    sampler = PmSampler(args.device, interval_ns=2000)
     (out / "available-metrics.json").write_text(json.dumps(base_metrics(args.device)))
+    sampler = PmSampler(args.device, interval_ns=2000)
     tracer = KernelTracer()
     report = {"device": args.device, "gpu": torch.cuda.get_device_name(),
               "metrics": sampler.metrics, "alignment": "unmodified CUPTI timestamps", "runs": []}
