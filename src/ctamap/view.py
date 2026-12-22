@@ -28,7 +28,7 @@ from bisect import bisect_right
 from typing import Mapping, Optional
 
 from . import info as MI
-from .overlay import phase_spans
+from .overlay import SampleWindows, phase_spans
 from .perturb import flagged_kinds
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
@@ -233,6 +233,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         ctr = dict(ctr)
         ctr["samples"] = sorted(ctr["samples"], key=lambda r: r[0])
         starts = [r[0] for r in ctr["samples"]]
+    pm = SampleWindows(ctr) if starts else None
     lanes, lane_of = launch_lanes(m, whole)
     nodes = []
     for i, n in enumerate(m["nodes"]):
@@ -258,9 +259,14 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                     ln = MI.lanes(n, c)
                     cw = ln.get("compute") or {}
                     ld = ln.get("loader") or {}
+                    phases = phase_spans(n, c)
                     ph = {lane: [[p, _r(a), _r(b)] for p, a, b in d["spans"]]
-                          for lane, d in phase_spans(n, c).items()}
-                    reps.append({"cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
+                          for lane, d in phases.items()}
+                    missing = {lane: [p for p, a, b in d["spans"]
+                                      if p != "waited" and b > a and not pm.contains_bin(a, b)]
+                               for lane, d in phases.items()} if pm else {}
+                    reps.append({"no_full_sample": missing,
+                                 "cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
                                  "croles": cw.get("roles", []), "ph": ph})
@@ -512,6 +518,7 @@ tr.warn td{color:var(--warn)}
 const D=__DATA__;
 let focusId=-1,priorWindow=null;
 const axisShift=()=>focusId<0?D.shift:-D.nodes[focusId].s;
+const axisTime=t=>t==null?"-":(Math.round((t+axisShift())*1000)/1000).toFixed(3);
 let TRACKS=__TRACKS__;
 const FONT='-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
 const fnt=(px,b)=>(b?"600 ":"")+px+"px "+FONT;
@@ -894,14 +901,14 @@ function draw(){
     ctx.globalAlpha=dim?.25:1;ctx.fillStyle=C[s.k]||"#999";ctx.fillRect(a,ry,w,10);
     ctx.fillStyle=s.k==="work"?n.color:(P[s.k]||"#999");ctx.fillRect(a,ky,w,14);ctx.globalAlpha=1;
     if(s.k==="work"){const L0=runs[runs.length-1];if(L0&&L0.kind===n.kind&&a-L0.b<2)L0.b=b;else runs.push({kind:n.kind,a,b,col:n.color});}
-    const tip="path segment "+k+": "+s.k+" "+n.name+" "+f2(s.e-s.s)+" µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+
+    const tip="path segment "+k+": "+s.k+" "+n.name+" "+f2(s.e-s.s)+" µs ["+axisTime(s.s)+", "+axisTime(s.e)+"]"+
      (s.k==="work"?"\nkind "+n.kind:"")+(s.p>=0&&D.nodes[s.p]?"\nproducer "+D.nodes[s.p].name:"")+"\nclick: producer chain + launch details";
     hits.push({x:a,y:ry,w:Math.max(w,1),h:27,z:4,seg:k,tip});});
    ctx.font=fnt(9,1);ctx.textBaseline="middle";
    for(const r of runs){const t=fitText(r.kind,r.b-r.a-4);if(!t)continue;ctx.fillStyle=dark(r.col)?"#fff":"#111";ctx.fillText(t,r.a+2,ky+7.5);}
    ctx.textBaseline="alphabetic";
    ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
-    hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}}}
+    hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+axisTime(a)+", "+axisTime(b)+"]"});}}}
  // ---- launches group
  if(one)drawLaunch(focus,W,rowY,L.launches,lanesTop,lanesBottom);
  else{
@@ -913,7 +920,7 @@ function draw(){
  ctx.fillStyle=T.amber;ctx.globalAlpha=T.amberA*.6;
  for(const [a,b] of D.gaps)if(vis(a,b)&&(b-a)*pxu>=3){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);
   ctx.fillRect(x,lanesTop,w,lanesBottom-lanesTop);hits.push({x,y:lanesTop,w,h:lanesBottom-lanesTop,z:0,
-  tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}
+  tip:"no compute CTA working "+f2(b-a)+" µs ["+axisTime(a)+", "+axisTime(b)+"]"});}
  ctx.globalAlpha=1;
  for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const g=PK.rows[r],lane=D.lanes[g.lane];
   const top=rowY[r],sub=lane.device==null&&lane.stream==null?"":lane.label;
@@ -947,8 +954,8 @@ function draw(){
     ctx.fillStyle=n.color;ctx.globalAlpha=A*.3;const xa=clipL(X(j.w));
     ctx.fillRect(xa,y,Math.max(clipR(X(j.e))-xa,.5),THICK+THIN+1);ctx.globalAlpha=A;
     hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:THICK+THIN,z:1,node:i,tip:laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+
-     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+(j.note?" - "+j.note:"")+"\nfirst start "+f2(j.s)+", first released "+
-     f2(j.w)+", last end "+f2(j.e)+" µs\ngrid "+JSON.stringify(n.grid)+", "+n.nt+
+     "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+(j.note?" - "+j.note:"")+"\nfirst start "+axisTime(j.s)+", first released "+
+     axisTime(j.w)+", last end "+axisTime(j.e)+" µs\ngrid "+JSON.stringify(n.grid)+", "+n.nt+
      (n.source==="cupti"?"\nOPAQUE: CUPTI interval only (no stamps: waits inside it count as work)":
       n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED: stamped duration moved over the threshold":"")+"\nclick: details"});}
    if(!compact)for(const rp of j.reps){rowpos[i+":"+rp.cta]=y;rowof[i+":"+rp.cta]=r;if(!vis(rp.s,rp.e))continue;
@@ -960,8 +967,8 @@ function draw(){
       ctx.font=fnt(8);const tx=fitText(p,xb-xa-3);if(tx){ctx.fillStyle=dark(col)?"#fff":"#111";
        ctx.fillText(tx,xa+1.5,y+THICK-3);}ctx.font=fnt(10);
       hits.push({x:xa,y,w:Math.max(xb-xa,1),h:THICK,z:2.5,node:i,tip:n.name+" CTA "+rp.cta+" compute warps ("+
-       rp.croles.join(", ")+")\nphase "+p+": "+f2(b-a)+" µs ["+f2(a)+", "+f2(b)+"] (median over the lane's warps; "+
-       "from the previous mark to its own)"});}}
+       rp.croles.join(", ")+")\nphase "+p+": "+f2(b-a)+" µs ["+axisTime(a)+", "+axisTime(b)+"] (median over the lane's warps; "+
+       "from the previous mark to its own)"+partialPM(rp,"compute",p)});}}
     else{const cs=rp.cs!=null?rp.cs:(rp.w!=null?rp.w:rp.s),ce=rp.ce!=null?rp.ce:rp.e;
      const sp=(rp.m!=null&&rp.m>=cs&&rp.m<=ce)?rp.m:ce;ctx.fillStyle=n.color;
      if(sp>cs)ctx.fillRect(clipL(X(cs)),y,Math.max(clipR(X(sp))-clipL(X(cs)),.5),THICK);
@@ -970,15 +977,15 @@ function draw(){
     if(lph&&lph.length){for(const [p,a,b] of lph){if(!vis(a,b)||p==="waited")continue;const xa=clipL(X(a)),xb=clipR(X(b));
       if(xb<=xa)continue;ctx.fillStyle=phCol(p);ctx.fillRect(xa,y+THICK+1.5,Math.max(xb-xa,.5),THIN);}
      hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+rp.lroles.join(", ")+
-      ") of "+n.name+" CTA "+rp.cta+"\n"+lph.map(([p,a,b])=>p+" "+f2(b-a)+" µs").join(", ")});}
+      ") of "+n.name+" CTA "+rp.cta+"\n"+lph.map(([p,a,b])=>p+" "+f2(b-a)+" µs"+partialPM(rp,"loader",p)).join(", ")});}
     else if(rp.ls!=null){ctx.fillStyle=T.loader;ctx.fillRect(clipL(X(rp.ls)),y+THICK+1.5,Math.max(clipR(X(rp.le))-clipL(X(rp.ls)),.5),THIN);
      hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+
-      rp.lroles.join(", ")+") of "+n.name+" CTA "+rp.cta+": "+f2(rp.ls)+" .. "+f2(rp.le)+" µs"});}
+      rp.lroles.join(", ")+") of "+n.name+" CTA "+rp.cta+": "+axisTime(rp.ls)+" .. "+axisTime(rp.le)+" µs"});}
     if(n.flag){ctx.strokeStyle=T.perturb;ctx.lineWidth=1.5;ctx.strokeRect(X(rp.s),y-.5,Math.max(X(rp.e)-X(rp.s),1),THICK+1);}
     hits.push({x:X(rp.s),y,w:Math.max(X(rp.e)-X(rp.s),2),h:THICK,z:2,node:i,tip:laneText(n)+"\n"+j.role+" · "+(rp.cta<0?n.name+": CUPTI interval "+
-     f2(rp.s)+" .. "+f2(rp.e)+" µs ("+n.nt+"; no CTA records)\nclick: details":n.name+" CTA "+rp.cta+" (SM "+rp.sm+")\n"+
-     "start "+f2(rp.s)+", released "+f2(rp.w)+", main "+f2(rp.m)+", end "+f2(rp.e)+" µs\nwait "+f2((rp.w||rp.s)-rp.s)+
-     " µs, work "+f2(rp.e-(rp.w||rp.s))+" µs"+(rp.ce!=null?"\ncompute lane "+f2(rp.cs)+" .. "+f2(rp.ce)+" ("+
+     axisTime(rp.s)+" .. "+axisTime(rp.e)+" µs ("+n.nt+"; no CTA records)\nclick: details":n.name+" CTA "+rp.cta+" (SM "+rp.sm+")\n"+
+     "start "+axisTime(rp.s)+", released "+axisTime(rp.w)+", main "+axisTime(rp.m)+", end "+axisTime(rp.e)+" µs\nwait "+f2((rp.w||rp.s)-rp.s)+
+     " µs, work "+f2(rp.e-(rp.w||rp.s))+" µs"+(rp.ce!=null?"\ncompute lane "+axisTime(rp.cs)+" .. "+axisTime(rp.ce)+" ("+
      rp.croles.join(", ")+")":"")+(cph?"\nphases: "+cph.map(([p,a,b])=>p+" "+f2(b-a)).join(", ")+" µs":"")+"\nclick: details")});}
   const hy=y0-1,hh=JOBH-JGAP+2,hx=X(j.s)-1,hw=Math.max(X(j.e)-X(j.s),2)+2;ctx.globalAlpha=1;
   if(hl&&hl.set.has(i)){ctx.strokeStyle=T.sel;ctx.lineWidth=2;ctx.strokeRect(hx,hy,hw,hh);}
@@ -1009,7 +1016,7 @@ function draw(){
     launch:"launch"}[s.k]||WNAME[s.k]||s.k;
    const ctaT=c=>c==null||c<0?" (CUPTI interval)":" CTA "+c;
    hits.push({x:xa,y:y-1,w:Math.max(xb-xa,3),h:rh+2,z:4,seg:k,tip:"path segment "+k+": "+what+"\n"+n.name+ctaT(s.c)+
-    ": "+f2(d)+" µs ["+f2(s.s)+", "+f2(s.e)+"]"+(s.p>=0?"\nproducer "+D.nodes[s.p].name+ctaT(s.pc):"")+
+    ": "+f2(d)+" µs ["+axisTime(s.s)+", "+axisTime(s.e)+"]"+(s.p>=0?"\nproducer "+D.nodes[s.p].name+ctaT(s.pc):"")+
     (n.opaque?"\nopaque (dashed): "+(n.source==="cupti"?"CUPTI only, waits inside count as work":"no named phases"):"")+
     (s.wp?"\nalso waited "+f2(s.wp)+" µs while the producer worked":"")+(n.flag?"\nPERTURBED kernel: read with care":
     "")+"\nclick: highlight its producer chain"});}
@@ -1038,7 +1045,7 @@ function draw(){
   ctx.fillStyle=col;
   for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;const a=clipL(X(s[0])),b=clipR(X(s[1]));
    if(b<=a)continue;const hh=Math.max(0,Math.min(100,v))/100*h;ctx.fillRect(a,y+h-hh,Math.max(b-a,.5),hh);
-   hits.push({x:a,y,w:Math.max(b-a,1),h,z:1,tip:()=>name+" "+(+v).toFixed(1)+"% ["+f2(s[0]+axisShift())+", "+f2(s[1]+axisShift())+
+   hits.push({x:a,y,w:Math.max(b-a,1),h,z:1,tip:()=>name+" "+(+v).toFixed(1)+"% ["+axisTime(s[0])+", "+axisTime(s[1])+
     "] µs\n"+c.labels.map((l,q)=>slab(l)+" "+(s[2+q]==null?"-":(+s[2+q]).toFixed(1))+"%").join(", ")});}
   ctx.strokeStyle=T.stripBox;ctx.strokeRect(LEFT+.5,y+.5,W-LEFT-RPAD-1,h-1);
   ctx.fillStyle=T.fg;ctx.font=fnt(small?9:10);ctx.textBaseline="middle";
@@ -1062,7 +1069,7 @@ function draw(){
     if(li>=0)for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;
      const a=clipL(X(s[0])),b=clipR(X(s[1]));if(b<=a)continue;ctx.fillStyle=(theme==="dark"?"rgba(88,166,255,":"rgba(47,109,181,")+(.05+.95*Math.max(0,Math.min(100,v))/100)+")";
      ctx.fillRect(a,gy,Math.max(b-a,.5),10);hits.push({x:a,y:gy,w:Math.max(b-a,1),h:10,z:1,tip:"GPU "+r+" DRAM read "+(+v).toFixed(1)+
-      "% ["+f2(s[0]+axisShift())+", "+f2(s[1]+axisShift())+"] µs"});}
+      "% ["+axisTime(s[0])+", "+axisTime(s[1])+"] µs"});}
     ctx.fillStyle=me?T.fg:T.muted;ctx.font=fnt(9,me);ctx.textBaseline="middle";
     ctx.fillText("GPU "+r+(me?" (this map)":""),14,gy+5);ctx.textBaseline="alphabetic";ctx.font=fnt(10);gy+=11;}
    else{GL.forEach((l,k)=>{const li=c.labels.indexOf(l);if(li>=0)strip(c,li,gy,14,scol(l,k),"GPU "+r+(me?"*":"")+" "+slab(l),true);gy+=17;});gy+=8;}}}
@@ -1081,7 +1088,7 @@ function draw(){
      const nm=w.phases[k2]||String(k2),xa=clipL(X(t)),xb=clipR(X(t2));ctx.fillStyle=phCol(nm);
      ctx.fillRect(xa,y,Math.max(xb-xa,.4),WROW-1);
      hits.push({x:xa,y,w:xb-xa,h:WROW,z:3,node:w.node,tip:n.name+" CTA "+w.cta+" warp "+r[0]+" ("+r[1]+")\n"+
-       nm+" · "+Math.round((t2-t)*1000)+" ns · ["+f2(t+axisShift())+", "+f2(t2+axisShift())+"] µs"});
+       nm+" · "+Math.round((t2-t)*1000)+" ns · ["+axisTime(t)+", "+axisTime(t2)+"] µs"});
      ctx.font=fnt(7);const tx=fitText(nm,xb-xa-2);if(tx){ctx.fillStyle=dark(phCol(nm))?"#fff":"#111";
       ctx.fillText(tx,xa+1,y+WROW/2);}}
     if(pass.length&&vis(pass[0][1],pass[pass.length-1][1]))hits.push({x:X(pass[0][1]),y,w:Math.max(X(pass[pass.length-1][1])-
@@ -1092,10 +1099,13 @@ function draw(){
  // ---- range selection
  if(rangeSel){const a=X(rangeSel[0]),b=X(rangeSel[1]);ctx.fillStyle=T.selFill;ctx.fillRect(Math.max(a,LEFT),0,Math.max(0,Math.min(b,W-RPAD)-Math.max(a,LEFT)),H);
   ctx.strokeStyle=T.sel;ctx.lineWidth=1;for(const x of [a,b])if(x>=LEFT&&x<=W-RPAD){ctx.beginPath();ctx.moveTo(Math.round(x)+.5,0);ctx.lineTo(Math.round(x)+.5,H);ctx.stroke();}}
- $("win").textContent="view "+f2(t0+axisShift())+" .. "+f2(t1+axisShift())+" µs ("+f2(t1-t0)+" µs)";
+ $("win").textContent="view "+axisTime(t0)+" .. "+axisTime(t1)+" µs ("+f2(t1-t0)+" µs)";
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
-function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+axisShift())+", "+f2(n.e+axisShift())+"], "+n.nt+
+function partialPM(rp,lane,p){
+ return rp.no_full_sample?.[lane]?.includes(p)?" · no full PM sample":"";
+}
+function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+axisTime(n.s)+", "+axisTime(n.e)+"], "+n.nt+
  (n.source==="cupti"?"\nOPAQUE: CUPTI interval only":n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED":"")+"\nclick: details";}
 // ---------------------------------------------------------------- time axis (sticky) and overview strip
 let cursorX=null;
@@ -1174,9 +1184,9 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
  h+=kernelTiming(n);
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
-  esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
+  esc(s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+axisTime(s.s)+", "+axisTime(s.e)+"]"+(s.p>=0?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}
- h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+axisShift()),"µs")+met("end",f2(n.e+axisShift()),"µs")+
+ h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",axisTime(n.s),"µs")+met("end",axisTime(n.e),"µs")+
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
  h+=sec("Critical path time",segs.length?fu(onp)+" µs · "+pc(onp,D.whole_span)+" of path":"",segs.length?
   "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+pathKinds.map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
@@ -1188,12 +1198,14 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  // phases of the CTAs on the path (or the representative CTA)
  let ph="";for(const j of n.jobs)for(const rp of j.reps){const cph=(rp.ph&&rp.ph.compute)||[],lph=(rp.ph&&rp.ph.loader)||[];
   const rows=[];if(rp.cta>=0&&rp.w!=null)rows.push(["wait (start → released)",rp.w-rp.s,T.res]);
-  for(const [p,a,b] of cph)if(p!=="waited")rows.push(["compute · "+esc(p),b-a,phCol(p)]);
-  for(const [p,a,b] of lph)if(p!=="waited")rows.push(["loader · "+esc(p),b-a,phCol(p)]);
+  for(const [p,a,b] of cph)if(p!=="waited")rows.push(["compute · "+esc(p)+(partialPM(rp,"compute",p)?" *":""),b-a,phCol(p)]);
+  for(const [p,a,b] of lph)if(p!=="waited")rows.push(["loader · "+esc(p)+(partialPM(rp,"loader",p)?" *":""),b-a,phCol(p)]);
   if(!cph.length&&rp.cta>=0)rows.push(["work (released → end)",rp.e-(rp.w!=null?rp.w:rp.s),n.color]);
   if(rp.cta<0)rows.push(["kernel interval (CUPTI)",rp.e-rp.s,n.color]);
   ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm)+
    " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}
+ if(n.jobs.some(j=>j.reps.some(r=>Object.values(r.no_full_sample||{}).some(v=>v.length))))
+  ph+="<p class='muted'>* No full device sample inside the phase after any stamp-clock margin. Adjacent work may contribute.</p>";
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
  if(n.flow){
   const f=n.flow, lines=[];
@@ -1201,15 +1213,15 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
    Object.entries(r.warps_by_count).map(([count,num])=>esc(count)+"× ("+esc(num)+" warps)").join(", "));
   for(const r of f.declared_dependencies)lines.push(esc(r.producer)+" → "+esc(r.consumer)+" · "+esc(r.observed)+" observed, "+esc(r.reversed)+" reversed");
   for(const r of f.parallel)lines.push(esc(r.intervals.map(x=>x.join(":")).join(" ∩ "))+" · "+
-    (r.observed_ctas?fu(r.median_overlap_us)+" µs median overlap · CTA "+esc(r.max_overlap_cta)+" max: "+(r.overlap_us.map(iv=>iv.map(fu).join("–")+" µs").join(", ")||"none"):"not recorded"));
+    (r.observed_ctas?fu(r.median_overlap_us)+" µs median overlap · CTA "+esc(r.max_overlap_cta)+" max: "+(r.overlap_us.map(iv=>iv.map(axisTime).join("–")+" µs").join(", ")||"none"):"not recorded"));
   for(const r of f.windows)lines.push(esc(r.issue)+" → "+esc(r.wait_end)+" · "+(r.observed?
     fu(r.median_us.work_before_wait)+" µs work before wait · "+fu(r.median_us.wait)+" µs wait · "+
     (r.median_us.candidate_cap==null?"mobility unknown":fu(r.median_us.candidate_cap)+" µs candidate cap")+(r.blocked_by_dependency?" (dependent)":""):"not recorded"));
   h+=sec("Phase flow",esc(f.population)+" · "+esc(f.warps),lines.map(l=>"<p>"+l+"</p>").join("")+"<p class='muted'>"+esc(f.scope)+"</p>");
  }
  if(n.jobs.length)h+=sec("Jobs","","<table style='width:100%'><tr><th>job</th><th>CTAs</th><th>n</th><th>first start</th><th>released</th><th>last end</th></tr>"+
-  n.jobs.map(j=>"<tr><td>"+esc(j.job)+"</td><td style='max-width:90px;overflow:hidden;text-overflow:ellipsis'>"+(String(j.ctas)==="-1"?"CUPTI":esc(j.ctas))+"</td><td>"+j.n+"</td><td>"+f2(j.s+axisShift())+"</td><td>"+
-  f2(j.w+axisShift())+"</td><td>"+f2(j.e+axisShift())+"</td></tr>").join("")+"</table>");
+  n.jobs.map(j=>"<tr><td>"+esc(j.job)+"</td><td style='max-width:90px;overflow:hidden;text-overflow:ellipsis'>"+(String(j.ctas)==="-1"?"CUPTI":esc(j.ctas))+"</td><td>"+j.n+"</td><td>"+axisTime(j.s)+"</td><td>"+
+  axisTime(j.w)+"</td><td>"+axisTime(j.e)+"</td></tr>").join("")+"</table>");
  const cs=n.cta;
  if(cs){const qr=(l,q)=>"<tr><td>"+l+"</td>"+q.map(v=>"<td>"+fu(v)+"</td>").join("")+"</tr>";
   h+=sec("CTA timing",cs.n+" CTAs on "+cs.sms+" SMs",
@@ -1283,7 +1295,7 @@ function fit(){leaveLaunch();t0=tmin();t1=tmax();req();}
 function setRange(a,b){rangeSel=b-a>1e-6?[Math.min(a,b),Math.max(a,b)]:null;rangeInfo();req();}
 function rangeInfo(){const el=$("rsel");if(!rangeSel){el.innerHTML="";return;}const [a,b]=rangeSel,tot=Object.fromEntries(pathKinds.map(k=>[k,0]));
  for(const s of D.path){const o=Math.min(b,s.e)-Math.max(a,s.s);if(o>0)tot[s.k]=(tot[s.k]||0)+o;}let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
- el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+axisShift())+", "+f2(b+axisShift())+"] · path: "+pathKinds.filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
+ el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+axisTime(a)+", "+axisTime(b)+"] · path: "+pathKinds.filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
   (nc>0?" · no compute "+fu(nc):"")+" &nbsp;";}
 cv.addEventListener("mousedown",e=>{if(e.button!==0)return;const r=cv.getBoundingClientRect(),x=e.clientX-r.left;
  drag={mode:e.shiftKey&&x>=LEFT?"range":"pan",x0:e.clientX,a:t0,b:t1,moved:false,ts:tAt(x),r};e.preventDefault();});
@@ -1342,7 +1354,7 @@ $("b-png").onclick=()=>{const W=width(),lh=legend(null,W-20),th=30,H=th+lh+MINH+
  c.width=W*dpr;c.height=H*dpr;const g=c.getContext("2d");g.scale(dpr,dpr);g.fillStyle=T.bg;g.fillRect(0,0,W,H);
  g.fillStyle=T.fg;g.font=fnt(14,1);g.textBaseline="middle";g.fillText(D.title,10,th/2);g.font=fnt(11);g.fillStyle=T.muted;
  const tw=(()=>{g.font=fnt(14,1);const w=g.measureText(D.title).width;g.font=fnt(11);return w;})();
- g.fillText("path "+f1(D.whole_span)+" µs · view "+f2(t0+axisShift())+" .. "+f2(t1+axisShift())+" µs",tw+24,th/2);
+ g.fillText("path "+f1(D.whole_span)+" µs · view "+axisTime(t0)+" .. "+axisTime(t1)+" µs",tw+24,th/2);
  g.save();g.translate(10,th);legend(g,W-20);g.restore();g.textBaseline="alphabetic";
  g.drawImage($("mini"),0,th+lh,W,MINH);g.drawImage($("axis"),0,th+lh+MINH,W,AXH);g.drawImage(cv,0,th+lh+MINH+AXH,W,cv.height/dpr);
  const a=document.createElement("a");a.download=(D.title||"ctamap").replace(/[^A-Za-z0-9._-]+/g,"_")+".png";a.href=c.toDataURL("image/png");a.click();};

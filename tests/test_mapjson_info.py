@@ -119,3 +119,23 @@ def test_cta_jobs_independent_of_warp_roles():
     jobs = view_model(doc)["nodes"][0]["jobs"]
     assert [(j["role"], j["ctas"]) for j in jobs] == [("input+query", "0-1"), ("query", "2-3")]
     assert all(set(j["reps"][0]["ph"]) == {"compute", "loader"} for j in jobs)
+
+
+def test_window_rebases_phase_evidence_but_not_durations_or_absolute_invocations():
+    m = small_map()
+    origin = 1_700_000_000_000_000_000
+    m["capture_axis"] = {"origin_ns": origin, "invocation": {"start": origin + 4000}}
+    m["axis"] = {"shift_us": -2.5}
+    flow = m["nodes"][0]["phase_flow"] = {
+        "parallel": [{"overlap_us": [[8, 12]], "median_overlap_us": 4}],
+        "windows": [{"work_before_longest_wait_us": [7, 10], "median_us": {"wait": 6},
+                     "longest_wait": {"times_us": {"wait_begin": 10, "wait_end": 16}}}]}
+    w = MI.window(m, 9.001, 60)
+    cut = w["nodes"][0]["phase_flow"]
+    assert cut["parallel"] == [{"overlap_us": [[-1.001, 2.999]], "median_overlap_us": 4}]
+    assert cut["windows"][0]["longest_wait"]["times_us"] == {"wait_begin": .999, "wait_end": 6.999}
+    assert cut["windows"][0]["work_before_longest_wait_us"] == [-2.001, .999]
+    assert cut["windows"][0]["median_us"]["wait"] == 6
+    assert w["capture_axis"]["origin_ns"] == origin + 9001
+    assert w["capture_axis"]["invocation"]["start"] == origin + 4000
+    assert w["axis"]["shift_us"] == 6.501 and flow["parallel"][0]["overlap_us"] == [[8, 12]]

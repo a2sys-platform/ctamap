@@ -175,3 +175,31 @@ def test_write_busy_wait_and_subsample_phase():
     row = overlay.Overlay(m).over([(0, 2), (1500, 1502)])
     assert row["subsample_intervals"] == 2
     assert row["counters"]["dram_write_pct"]["coverage_pct"] == 50
+
+
+def test_full_bins_require_containment_after_clock_margin():
+    c = {"labels": ["dram_read_pct"], "interval_ns": 2000,
+         "samples": [[0, 2, 80], [2, 4, 60], [4, 6, None], [6, 7, 10]]}
+    ov = overlay.Overlay({"counters": c})
+    row = ov.over([(0.9, 3.1)])
+    assert row["counters"]["dram_read_pct"]["coverage_pct"] == 100
+    assert row["subsample_intervals"] == 0 and row["intervals_without_full_sample"] == 1
+    assert ov.over([(0, 2), (4, 6), (6, 7)])["intervals_without_full_sample"] == 1
+    c["meta"] = {"alignment": {"stamp_clock": {"consistent": True, "error_bound_ns": 400}}}
+    ov = overlay.Overlay({"counters": c})
+    assert ov.meta()["sample_margin_ns"] == 400
+    assert ov.over([(1.6, 4.4)])["intervals_without_full_sample"] == 0
+    assert ov.over([(1.601, 4.4)])["intervals_without_full_sample"] == 1
+
+
+def test_view_and_launch_use_the_same_phase_sample_windows():
+    from ctamap import view
+
+    m = synth()
+    m["nodes"][0]["warps"]["0"][1][-2] = 16.0  # loader [5, 16] straddles two 10 us bins
+    lanes = overlay.launch_detail(m, "l0.gemm")["jobs"][0]["lanes"]
+    missing = {lane["lane"]: [r["phase"] for r in lane["rows"]
+                              if r["phase"] != "waited" and r["intervals_without_full_sample"]]
+               for lane in lanes}
+    assert missing == {"compute": [], "loader": ["main"]}
+    assert view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]["no_full_sample"] == missing

@@ -245,3 +245,42 @@ def test_cli_query_commands(tmp_path, capsys):
         main(["ctas", p])
     with pytest.raises(SystemExit, match="no node named nope"):
         main(["launches", p, "--during", "nope"])
+
+
+def test_counter_queries_keep_partial_bin_evidence():
+    m = small_map()
+    m["counters"] = {"labels": ["dram_write_pct", "fma_pct"], "interval_ns": 30000,
+                     "samples": [[0, 30, 60, 20], [30, 60, 80, 40]]}
+    phases = Q.phase_table(m, Q.Filter(), counters=True)
+    row = next(r for r in phases["rows"] if r["role"] == "wg0" and r["phase"] == "main")
+    assert row["counters"]["fma_pct"]["coverage_pct"] == 100
+    assert row["intervals_without_full_sample"] == 1 and row["subsample_intervals"] == 0
+    assert "dram_wr" in Q.render_phases(phases)
+    m["counters"].update(interval_ns=2_000_000, samples=[[0, 2000, 10, 20]])
+    launches = Q.launches(m, Q.Filter(), by="kind", counters=True)
+    rows = Q.launches(m, Q.Filter(), counters=True)["rows"]
+    assert rows and all(r["intervals_without_full_sample"] == 1 for r in rows)
+    assert sum(g["intervals_without_full_sample"] for g in launches["groups"]) == len(rows)
+    assert "~*" in Q.render_launches(launches)
+
+
+def test_device_counts_have_their_own_cta_population():
+    m = small_map()
+    node = m["nodes"][0]
+    node["warp_iterations"] = {"0": {"0": 0, "4": 3}, "1": {"0": 7}}
+    all_rows = Q.phase_table(m, Q.Filter(), launch=node["name"])
+    assert all_rows["ctas_with_warps"] == 1
+    assert all_rows["device_iterations"][0]["warps_by_count"] == {"0": 1, "3": 1, "7": 1}
+    assert "7×: 1" in Q.render_phases(all_rows)
+    path = Q.phase_table(m, Q.Filter(on_path=True))
+    assert path["device_iterations"][0]["warps_by_count"] == {"0": 1, "3": 1}
+
+
+def test_role_medians_are_not_path_samples_and_allow_dotted_names():
+    m = small_map()
+    node = m["nodes"][0]
+    node.pop("warps")
+    node["warp_summary"] = {"group": {"start": 0, "copy.ready": 1, "work.acc_us": 2, "work.count": 3}}
+    result = Q.phase_table(m, Q.Filter(), launch=node["name"])
+    assert [r["phase"] for r in result["rows"]] == ["copy.ready"]
+    assert not Q.phase_table(m, Q.Filter(on_path=True, name="l0.gemm"))["rows"]
