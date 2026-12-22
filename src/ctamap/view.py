@@ -757,12 +757,12 @@ function drawLaunch(n,W,ys,header,top,bottom){
  const idle=gaps.reduce((v,[a,b])=>v+b-a,0);
  const text=(s,x,y,w,c=T.fg,size=11,bold=false)=>{
   ctx.font=fnt(size,bold);ctx.fillStyle=c;ctx.fillText(fitText(s,w),x,y);};
- const bar=(a,b,y,h,color,label,tip,fg=T.fg)=>{
+ const bar=(a,b,y,h,color,label,tip,fg=T.fg,phaseCTA=null)=>{
   const x=lo(a),w=hi(b)-x;if(w<=0)return;
   if(typeof color!=="string"){ctx.fillStyle=T.bg;ctx.fillRect(x,y,w,h);}
   ctx.fillStyle=color;ctx.fillRect(x,y,w,h);
   if(label&&w>12)text(label,x+3,y+h/2+3.5,w-5,fg,h>13?11:9);
-  if(tip)hits.push({x,y,w,h,z:2,node:focusId,tip:tip+" · "+f2(b-a)+" µs\n"+
+  if(tip)hits.push({x,y,w,h,z:2,node:focusId,phaseCTA,tip:tip+" · "+f2(b-a)+" µs\n"+
     f2(a-n.s)+" .. "+f2(b-n.s)+" µs from first CTA"});
  };
  ctx.fillStyle=T.grp;ctx.fillRect(0,header,W,29);
@@ -814,7 +814,8 @@ function drawLaunch(n,W,ys,header,top,bottom){
     if(!spans.length)bar(a,b,yy,h,n.color,type,desc+" · "+type);
     for(const [phase,start,end] of spans){
      const col=phCol(phase);
-     bar(start,end,yy,h,col,phase,desc+" · "+type+" · "+phase,dark(col)?"#fff":"#111");
+     const note=rep.no_full_sample?.[type]?.includes(phase)?" · no full PM sample":"";
+     bar(start,end,yy,h,col,phase,desc+" · "+type+" · "+phase+note,dark(col)?"#fff":"#111",rep.cta);
     }
    }
   }
@@ -949,7 +950,7 @@ function draw(){
       if(xb<=xa)continue;const col=phCol(p);ctx.fillStyle=col;ctx.fillRect(xa,y,Math.max(xb-xa,.5),THICK);
       ctx.font=fnt(8);const tx=fitText(p,xb-xa-3);if(tx){ctx.fillStyle=dark(col)?"#fff":"#111";
        ctx.fillText(tx,xa+1.5,y+THICK-3);}ctx.font=fnt(10);
-      hits.push({x:xa,y,w:Math.max(xb-xa,1),h:THICK,z:2.5,node:i,tip:n.name+" CTA "+rp.cta+" compute warps ("+
+      hits.push({x:xa,y,w:Math.max(xb-xa,1),h:THICK,z:2.5,node:i,phaseCTA:rp.cta,tip:n.name+" CTA "+rp.cta+" compute warps ("+
        rp.croles.join(", ")+")\nphase "+p+": "+f2(b-a)+" µs ["+f2(a)+", "+f2(b)+"] (median over the lane's warps; "+
        "from the previous mark to its own)"});}}
     else{const cs=rp.cs!=null?rp.cs:(rp.w!=null?rp.w:rp.s),ce=rp.ce!=null?rp.ce:rp.e;
@@ -1222,12 +1223,17 @@ function closePanel(){document.body.classList.remove("pnl");selNode=-1;selSeg=-1
 function placePanel(){const b=$("sticky").getBoundingClientRect().bottom;$("panel").style.top=Math.max(0,b)+"px";}
 // ---------------------------------------------------------------- selection, highlight, search
 function hitAt(x,y){
- let best=null,phase=null;
+ let best=null;const phases=[];
  for(const h of hits)if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h){
-  if(focusId>=0&&h.node===focusId&&h.z===2)phase=h;
+  if(h.phaseCTA!=null)phases.push(h);
   if(!best||h.z>=best.z)best=h;
  }
- if(phase&&best.seg!=null)return {...best,tip:best.tip+"\nDisplayed lane: "+phase.tip};
+ if(phases.length&&(best.seg!=null||best.phaseCTA!=null)){
+  // Several CTAs can share a row and phases of one CTA can overlap.
+  const s=best.seg!=null?D.path[best.seg]:{n:best.node,c:best.phaseCTA};
+  const tips=phases.filter(h=>h.node===s.n&&h.phaseCTA===s.c).map(h=>h.tip);
+  if(tips.length)return {...best,tip:(best.seg!=null?best.tip+"\nDisplayed lane: ":"")+tips.join("\n")};
+ }
  return best;
 }
 function clr(){return " <a id='clr'>clear</a>";}
