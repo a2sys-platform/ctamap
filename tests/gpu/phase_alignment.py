@@ -19,7 +19,9 @@ torch.cuda.set_device(0)
 blocks=torch.cuda.get_device_properties(0).multi_processor_count
 threads=256
 kernel=Kernel.build(Path(__file__).with_suffix('.cu').read_text(), 'phase_alignment', True, warps=8)
-assert kernel.attrs(threads)['occupancy'] >= 1
+occupancy=kernel.attrs(threads)['occupancy']
+assert occupancy >= 1
+blocks *= occupancy
 session=Session([Slot('phase_alignment',grid=(blocks,),warps=8,
     phases=('compute0','memory0','compute1','memory1'),roles=('worker',))])
 x=torch.ones(32*1024*1024,device='cuda');y=torch.empty_like(x)
@@ -56,7 +58,7 @@ try:
     raw_bounds=bounds.cpu().tolist()
     row={'clock':fit,'samples':len(timeline),'overflow':timeline.overflow,
          'boundaries_globaltimer':raw_bounds,'phases':[]}
-    # Compare clock64-derived warp endpoints against independently written globaltimer.
+    # Compare recorded warp endpoints against independently written globaltimer.
     errors=[]
     for cta in stamps.ctas[0]:
       warp=next(w for w in cta.warps if w.warp==0)

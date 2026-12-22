@@ -1,7 +1,7 @@
 """Synthetic stamp buffers in the three record formats, written exactly as the kernel-side code writes them."""
 from __future__ import annotations
 
-from ctamap.record import (HDR_WORDS, LANE_GT_END, LANE_GT_START, LANE_GT_WAITED, MAGIC, STAMP2_MAGIC, WARP_MAGIC,
+from ctamap.record import (HDR_WORDS, LANE_GT_END, LANE_GT_START, LANE_GT_WAITED, MAGIC, STAMP2_MAGIC, LEGACY_WARP_MAGIC as WARP_MAGIC,
                            WARP_WORDS, Layout)
 
 BASE = 1_700_000_000_000_000_000  # a realistic %globaltimer value (ns): float64 has a 256 ns step here

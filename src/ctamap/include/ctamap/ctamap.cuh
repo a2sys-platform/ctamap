@@ -35,9 +35,10 @@
 //   warp w  (w < CTAMAP_WARPS; warp = linear thread id / 32), 32 words:
 //           0      bits 0..15 role id + 1 (0: no role set), 16..31 %smid, 32..47 cta id mod 2^16,
 //                  48..63 CTAMAP_WARP_MAGIC (the record was written by this version)
-//           1..28  %clock64 when the warp passed phase k at word 1 + k: k = 0 start, 1 waited, 2 main, 3 end,
-//                  4.. the CTAMAP_PHASES names in order (at most 24). Bit 63 set: an accumulated phase
-//                  (CTAMAP_ACC_*): bits 0..47 = cycles summed over its intervals, bits 48..62 = count mod 2^15.
+//           1,2,4 %clock64 at start / waited / end (frequency diagnostics only).
+//           3,5..28 %globaltimer at main / named phases (at most 24); no average-frequency conversion.
+//                  Bit 63 set: accumulated phase (CTAMAP_ACC_*), bits 0..47 = summed ns,
+//                  bits 48..62 = count mod 2^15. Legacy magic 0xC7A2 used clock cycles here.
 //           29,30,31  %globaltimer at start / waited / end of this warp
 // The host parser is ctamap/record.py; tests/test_record.py checks these constants against it.
 //
@@ -58,7 +59,7 @@
 #pragma once
 
 #define CTAMAP_MAGIC 0x43544D4150310000LL  // "CTMAP1\0\0": the CTA header magic of older versions (read by the host)
-#define CTAMAP_WARP_MAGIC 0xC7A2  // bits 48..63 of warp word 0
+#define CTAMAP_WARP_MAGIC 0xC7A3  // bits 48..63 of warp word 0
 #define CTAMAP_HDR_WORDS 16
 #define CTAMAP_WARP_WORDS 32
 #define CTAMAP_MAX_NAMED 24
@@ -130,11 +131,11 @@ __device__ __forceinline__ long long clk() {
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t));
   return t;
 }
-// %clock64 read that the compiler cannot hoist above the computation of dep (predicated on dep's bits; 0 if dep is
+// %globaltimer read that the compiler cannot hoist above the computation of dep (predicated on dep's bits; 0 if dep is
 // one particular NaN pattern, which the host then treats as "not taken")
-__device__ __forceinline__ long long clk_after(float dep) {
+__device__ __forceinline__ long long now_after(float dep) {
   long long t;
-  asm volatile("{ .reg .pred p; setp.ne.b32 p, %1, 2143289345; @p mov.u64 %0, %%clock64; @!p mov.u64 %0, 0; }"
+  asm volatile("{ .reg .pred p; setp.ne.b32 p, %1, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
                : "=l"(t) : "r"(__float_as_int(dep)));
   return t;
 }
@@ -196,7 +197,7 @@ __device__ __forceinline__ void keep_first(long long* buf, St& s, unsigned L, lo
 }
 __device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.r, s.ln, 0, (s.r & ~0xFFFFLL) | role1); }
 // accumulated phase in lane L, modulo 2^64: begin subtracts the clock, end adds it back plus one count (2^48) and
-// sets bit 63; after n passes lane L holds 2^63 | n * 2^48 | summed cycles. No extra register.
+// sets bit 63; after n passes lane L holds 2^63 | n * 2^48 | summed nanoseconds. No extra register.
 __device__ __forceinline__ void acc_begin(St& s, unsigned L, long long v) {
   s.r = sel(s.r, s.ln, L, (long long)((unsigned long long)s.r - (unsigned long long)v));
 }
@@ -269,19 +270,19 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_WAITED()                                                                                        \
   CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 2, ctamap::clk());                                            \
              ctamap::keep(ctamap_buf, ctamap_s, CTAMAP_LANE_GT_WAITED, ctamap::now()))
-#define CTAMAP_MAIN(dep) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 3, ctamap::clk_after(dep)))
+#define CTAMAP_MAIN(dep) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 3, ctamap::now_after(dep)))
 #define CTAMAP_ROLE(name) CTAMAP_ON_(ctamap::keep_role(ctamap_s, (long long)(ctamap_role_##name) + 1))
-#define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::clk()))
+#define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now()))
 #define CTAMAP_PHASE_LAST(name) CTAMAP_PHASE(name)
 #define CTAMAP_PHASE_FIRST(name) \
-  CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::clk()))
+  CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now()))
 #define CTAMAP_PHASE_AFTER(name, dep) \
-  CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::clk_after(dep)))
+  CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now_after(dep)))
 // phase number (ctamap_ph_<name0> + i) for a runtime i: names declared consecutively (arrive0, arrive1, ...)
 #define CTAMAP_PHASE_AT(name0, i)                                                                  \
   CTAMAP_ON_(const unsigned ctamap_l_ = 1u + (unsigned)(ctamap_ph_##name0) + (unsigned)(i);        \
              if (ctamap_l_ < (unsigned)CTAMAP_LANE_GT_START)                                       \
-                 ctamap::keep(ctamap_buf, ctamap_s, ctamap_l_, ctamap::clk()))
+                 ctamap::keep(ctamap_buf, ctamap_s, ctamap_l_, ctamap::now()))
 // guarded forms for loops: the mark (and its clock read) runs only where cond is true; cond must be warp-uniform.
 // FIRST once: CTAMAP_PHASE_IF(x, i == 0); LAST once: CTAMAP_PHASE_IF(x, i == n - 1); sampled ACC every 4th pass:
 // CTAMAP_ACC_BEGIN_IF(x, (i & 3) == 0) ... CTAMAP_ACC_END_IF(x, (i & 3) == 0) (the record's count says how many).
@@ -298,15 +299,15 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
     if (cond) CTAMAP_ACC_END(name);   \
   } while (0)
 // ACC_BEGIN and ACC_END of a name must pair up on every pass (a BEGIN without its END leaves the sum undefined)
-#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::clk()))
-#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::clk()))
+#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::now()))
+#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now()))
 #define CTAMAP_END() CTAMAP_ON_(ctamap::finish(ctamap_buf, ctamap_s))
 // communication marks (docs/instrumenting-kernels.md "Communication kernels"): phases sent / wait / received, declared
 // in CTAMAP_PHASES; never inside a spin / poll loop. Level 1 marks (the cross-GPU clock fit and the wait split need
 // them), register-held like every mark. sent / received keep the last pass of a chunk loop, wait the first.
-#define CTAMAP_SENT() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_sent), ctamap::clk()))
-#define CTAMAP_WAIT() CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_wait), ctamap::clk()))
-#define CTAMAP_RECEIVED() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_received), ctamap::clk()))
+#define CTAMAP_SENT() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_sent), ctamap::now()))
+#define CTAMAP_WAIT() CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_wait), ctamap::now()))
+#define CTAMAP_RECEIVED() CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 1 + (ctamap_ph_received), ctamap::now()))
 // _IF: only where the warp-uniform cond holds (e.g. "this warp moves data": a warp without a chunk records nothing)
 #define CTAMAP_SENT_IF(cond) \
   do {                       \
