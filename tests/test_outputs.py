@@ -328,7 +328,9 @@ def test_step_comparison_preserves_outlier_and_matches_by_id():
 
     control = {"a": [10, 10, 10], "b": [20, 20, 20]}
     measured = {"b": [20, 20, 20], "a": [10, 10, 100]}
-    row = perturb.paired_steps(control, measured)
+    row = perturb.paired_steps(control, measured, measured_first={"a": True, "b": False})
+    assert row["by_order"]["measured"] == {"n": 1, "median_pair_pct": 0, "pooled_pct": 300}
+    assert row["by_order"]["control"]["pooled_pct"] == 0
     assert row["median_pair_pct"] == 0 and row["pooled_pct"] == 100
     assert row["omit_one_pair_pooled_pct"] == [0, 300]
     m = small_map()
@@ -337,6 +339,7 @@ def test_step_comparison_preserves_outlier_and_matches_by_id():
     assert report["perturbation"]["step_comparisons"]["PM"] == row
     line, = view.view_model(m)["comparison_lines"]
     text = summary.render_text(report)
+    assert "measured first +0.000% (n=1) total +300.000%" in line
     assert "+100.000%" in line and line in text and "not measured for both" not in text
     assert "no complete" not in query.caveat(m) and "step_comparisons" in query.caveat(m)
     for bad in [dict(a=[1]), dict(measured, b=[20]), dict(measured, b=[20, 0, 20])]:

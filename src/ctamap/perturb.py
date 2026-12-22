@@ -76,9 +76,12 @@ def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: O
         for r in rows:
             r["first"] = "measured" if measured_first[r["id"]] else "control"
         for first in ("control", "measured"):
-            changes = [r["median_delta_pct"] for r in rows if r["first"] == first]
-            if changes:
-                out["by_order"][first] = {"n": len(changes), "median_pair_pct": median(changes)}
+            group = [r for r in rows if r["first"] == first]
+            if group:
+                before = sum(r["control_ns"] for r in group)
+                after = sum(r["measured_ns"] for r in group)
+                out["by_order"][first] = {"n": len(group), "pooled_pct": 100 * (after / before - 1),
+                                          "median_pair_pct": median(r["median_delta_pct"] for r in group)}
     if len(rows) > 1:
         omitted = [100 * ((measured - r["measured_ns"]) / (total - r["control_ns"]) - 1) for r in rows]
         out["omit_one_pair_pooled_pct"] = [min(omitted), max(omitted)]
@@ -94,7 +97,9 @@ def paired_lines(comparisons):
         bounds = row.get("omit_one_pair_pooled_pct")
         order = row.get("by_order", {})
         names = {k: row.get(k + "_name", k) for k in ("control", "measured")}
-        split = ", ".join(f"{names[k]} first {v['median_pair_pct']:+.3f}% (n={v['n']})" for k, v in order.items())
+        split = ", ".join(f"{names[k]} first {v['median_pair_pct']:+.3f}% (n={v['n']})"
+                          + (f" total {v['pooled_pct']:+.3f}%" if "pooled_pct" in v else "")
+                          for k, v in order.items())
         if "control_name" in row:
             label = f"{label} · {names['control']} → {names['measured']}"
         count = sum(r["steps"] for r in row["pairs"])
