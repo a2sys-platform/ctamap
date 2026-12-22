@@ -31,7 +31,7 @@ class KernelRec:
 
 
 class KernelTracer:
-    def __init__(self, buffer_bytes: int = 32 * 1024 * 1024):
+    def __init__(self, buffer_bytes: int = 32 * 1024 * 1024, *, enabled: bool = True):
         try:
             from cupti import cupti  # noqa: PLC0415 - optional dependency
         except ImportError as ex:
@@ -58,8 +58,14 @@ class KernelTracer:
                 self.records.extend(rows)
 
         cupti.activity_register_callbacks(requested, completed)
-        cupti.activity_enable(cupti.ActivityKind.CONCURRENT_KERNEL)
-        self.enabled = True
+        self.enabled = False
+        if enabled:
+            self.start()
+
+    def start(self) -> None:
+        if not self.enabled:
+            self.cupti.activity_enable(self.cupti.ActivityKind.CONCURRENT_KERNEL)
+            self.enabled = True
 
     def collect(self) -> list:
         self.cupti.activity_flush_all(1)

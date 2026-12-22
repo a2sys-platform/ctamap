@@ -206,15 +206,30 @@ def attach_sampled_counters(run, doc, probes, activity):
     stamps = probes["stamps"]
     if (doc.get("meta") or {}).get("device", device) != device:
         raise ValueError("stamp map and clock probes name different devices")
-    if not stamps or len(rows) != len(stamps):
-        raise ValueError(f"clock probes: {len(rows)} activity records for {len(stamps)} stamps")
-    fit = bound_stamp_offset([(stamp, r["start"], r["end"]) for stamp, r in zip(stamps, rows)])
+    intervals = [(r["start"], r["end"]) for r in rows]
+    bracketed = "intervals" in probes
+    if bracketed:
+        if rows:
+            raise ValueError("ambiguous clock probes: both embedded and external activity")
+        intervals = probes["intervals"]
+        split = probes["split"]
+        start = int(doc["_origin_ns"])
+        stop = start + round(doc["span_us"] * 1000)
+        if (not 0 < split < len(stamps) or not stamps[split-1] <= start <= stop <= stamps[split]
+                or any(a >= b for a, b in zip(stamps, stamps[1:]))
+                or any(a[1] > b[0] for a, b in zip(intervals, intervals[1:]))):
+            raise ValueError("clock probes do not bracket this stamp map in order")
+    if not stamps or len(intervals) != len(stamps):
+        raise ValueError(f"clock probes: {len(intervals)} activity records for {len(stamps)} stamps")
+    fit = bound_stamp_offset([(stamp, a, b) for stamp, (a, b) in zip(stamps, intervals)])
+    if bracketed:
+        fit["bracket_split"] = split
     if not fit["consistent"]:
         raise ValueError("clock probes have no consistent offset; refusing counter overlay")
     origin = int(doc["_origin_ns"]) + fit["offset_ns"]
     doc["capture_axis"] = {"origin_ns": origin, "device": device, "pid": pid, "stamp_clock": fit}
     target = (doc.get("meta") or {}).get("target")
-    if target:
+    if target and not bracketed:
         error = fit["error_bound_ns"]
         end = origin + round(doc["span_us"] * 1000)
         matches = [r for r in activity.get(device, [])
