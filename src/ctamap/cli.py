@@ -38,7 +38,7 @@ def _load_json(path: str):
         return json.load(f)
 
 
-def _window(m, launch, window, pad=5.0):
+def _launch(m, launch):
     from . import info
 
     if launch:
@@ -46,6 +46,12 @@ def _window(m, launch, window, pad=5.0):
         w = info.find_launch(m, k, int(n) if n else None)
         if w is None:
             raise SystemExit(f"no launch of {k} on the path")
+        return w
+
+
+def _window(m, launch, window, pad=5.0):
+    if launch:
+        w = _launch(m, launch)
         return (w[0] - pad, w[1] + pad)
     if window:
         a, b = (float(x) for x in window.split(":"))
@@ -256,7 +262,7 @@ def cmd_view(a) -> int:
     out = a.out or (a.map.split(".json")[0] + ".html")
     with open(out, "w") as f:
         f.write(render_html(m, title=a.title or os.path.basename(a.map), tracks=a.tracks,
-                            window=_window(m, a.launch, a.window)))
+                            window=_window(m, None, a.window), launch=_launch(m, a.launch)[2] if a.launch else None))
     print(out)
     return 0
 

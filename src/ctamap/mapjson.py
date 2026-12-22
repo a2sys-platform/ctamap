@@ -66,7 +66,7 @@ def warp_summary(st, j: int) -> dict:
 def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta: Optional[Mapping] = None,
               counters: Optional[Mapping] = None, warp_ctas: str = "path", extra: Optional[Mapping] = None) -> dict:
     """The map document of one GPU's step. ``warp_ctas``: whose warp rows to keep, ``"path"`` (CTAs on the path and
-    the last-ending CTA of every node) or ``"all"``. ``extra``: more top-level fields (clock, axis, perturbation...)."""
+    the last-ending CTA with stamps per job) or ``"all"``. ``extra``: more top-level fields (clock, axis, perturbation...)."""
     names = [s.name for s in st.layout.slots]
     kinds = list(kinds) if kinds is not None else [s.kind or s.name for s in st.layout.slots]
     on_path: dict = {}
@@ -80,19 +80,25 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
               "ctas": [[x.cta, x.sm, _us(x.s), _us(x.w), _us(x.m), _us(x.e)] for x in cs]}
         if src == "cupti":
             nd["cupti"] = True
-        if any(x.warps for x in cs):
-            nd["phase_clock"] = st.phase_clocks[j] if j < len(st.phase_clocks) else "unknown"
-            # every CTA's job (its warps' role set), kept for all CTAs: the warp rows below are kept for a few only
-            jobs: dict = {}
+        has_warps = any(x.warps for x in cs)
+        if (sl.cta_jobs and src != "cupti") or has_warps:
+            jobs, last = {}, {}
             for x in cs:
-                sig = "+".join(sorted({sl.roles[w.role] for w in x.warps if 0 <= w.role < len(sl.roles)})) or "all"
+                sig = (sl.cta_jobs[x.cta] if sl.cta_jobs else
+                       "+".join(sorted({sl.roles[w.role] for w in x.warps if 0 <= w.role < len(sl.roles)})) or "all")
                 jobs.setdefault(sig, []).append(x.cta)
-            if len(jobs) > 1 or sl.roles:
+                if x.warps:
+                    last[sig] = max(last.get(sig, (x.e, x.cta)), (x.e, x.cta))
+            if len(jobs) > 1 or sl.roles or sl.cta_jobs:
                 nd["jobs"] = {k: _ranges(v) for k, v in jobs.items()}
+            if sl.cta_jobs:
+                nd["job_source"] = "declared"
+        if has_warps:
+            nd["phase_clock"] = st.phase_clocks[j] if j < len(st.phase_clocks) else "unknown"
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
             nd["warp_summary"] = warp_summary(st, j)
-            keep = on_path.get(j, set()) | {max(cs, key=lambda x: (x.e, x.cta)).cta}
+            keep = on_path.get(j, set()) | {c for _, c in last.values()}
             sel = [x for x in cs if x.warps and (warp_ctas == "all" or x.cta in keep)]
             nd["warps"] = {str(x.cta): [[w.warp, role_name(sl.roles, w.role, w.warp), *[_us(t) for t in w.t]]
                                         for w in x.warps] for x in sel}

@@ -13,6 +13,12 @@ added once and never removed.
 records. The map explains where time goes; the unstamped measurement decides whether a change is kept. Every map
 carries the measured perturbation (see [Overhead model](#overhead-model)).
 
+For a fused launch, pass `Slot(..., grid=(4,), cta_jobs=("input+query",)*2 + ("query",)*2)`
+to label the work of each linear CTA independently of compute/loader warp roles. This is host metadata;
+no extra kernel marks are needed. Without labels, groups use recorded warp roles.
+Open **CTA map** from a launch or use `ctamap view MAP --launch NAME`. The axis starts at the first
+recorded CTA on this GPU. Each job shows a representative CTA; red segments follow the actual path CTAs.
+
 ## Levels
 
 | Level | What you add | What the map can show | Cost |
