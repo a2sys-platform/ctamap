@@ -101,3 +101,16 @@ def test_kernel_gaps_merge_streams_and_processes_but_not_other_devices(tmp_path)
         (tmp_path/f"kernels-{pid}.json").write_text(json.dumps(dict(pid=pid, records=rows)))
     model = capture_model(tmp_path)
     assert model["kernel_gaps_us"] == {"0": [[8.123, 10.0]], "1": []}
+
+
+def test_overlapping_graph_launches_keep_one_stream_and_original_row_indices(tmp_path):
+    rows = [[name, start, end, 5, 7, 0, node, [1]*3, [32, 1, 1]]
+            for node, (name, start, end) in enumerate([
+                ("a", 100, 500), ("b", 200, 300), ("c", 250, 400), ("d", 300, 350), ("e", 500, 600)], 1)]
+    (tmp_path/"kernels-1.json").write_text(json.dumps(dict(pid=1, records=rows[::-1])))
+    model = capture_model(tmp_path)
+    lane, = model["lanes"]
+    assert lane["stream"] == 7 and lane["depth"] == 3
+    assert lane["levels"] == [0, 1, 2, 1, 0]
+    assert [row[4] for row in lane["rows"]] == [1, 2, 3, 4, 5]
+    assert model["kernel_gaps_us"]["0"] == []

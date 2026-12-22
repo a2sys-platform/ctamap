@@ -11,9 +11,20 @@ from tempfile import TemporaryDirectory
 
 from . import mapjson
 from .info import _union
+from .perfetto import _pack
 from .profile_build import records, short
 from .view import render_html, _color
 from .counters import load_capture, evidence
+
+
+def _capture_lane(key, rows):
+    """Keep row indices stable for PM annotations even when kernel intervals overlap."""
+    ends = []
+    levels = [_pack(ends, r[0], r[1]) for r in rows]
+    lane = dict(gpu=key[0], pid=key[1], stream=key[2], rows=rows)
+    if len(ends) > 1:
+        lane.update(levels=levels, depth=len(ends))
+    return lane
 
 
 def capture_model(run):
@@ -79,8 +90,7 @@ def capture_model(run):
     status = report.get("status", "unknown")
     if status == "complete" and (missing or failed):
         status = "partial"
-    return {"kernel_gaps_us": gaps, "lanes": [{"gpu": k[0], "pid": k[1], "stream": k[2], "rows": sorted(v)}
-                      for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
+    return {"kernel_gaps_us": gaps, "lanes": [_capture_lane(k, sorted(v)) for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "gpus": len(per_device), "status": status,
             "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
@@ -170,19 +180,20 @@ function color(r){return D.symbols[r[2]].color;}
 function fit(){lo=0;hi=Math.max(D.span,1);draw();}
 function change(a,b){const full=Math.max(D.span,1),width=Math.min(full,Math.max(.05,b-a));lo=Math.max(0,Math.min(full-width,a));hi=lo+width;draw();}
 function zoom(f,anchor=(lo+hi)/2){change(anchor+(lo-anchor)*f,anchor+(hi-anchor)*f);}
-function draw(){const W=canvas.clientWidth,H=TOP+ROW*D.lanes.length+54*tracks.length+8,dpr=devicePixelRatio||1;canvas.width=W*dpr;canvas.height=H*dpr;canvas.style.height=H+'px';ctx.scale(dpr,dpr);ctx.fillStyle='#141b24';ctx.fillRect(0,0,W,H);const width=W-LEFT-20,scale=width/(hi-lo),x=t=>LEFT+(t-lo)*scale;hits=[];ctx.font='11px ui-monospace,monospace';
+function draw(){const W=canvas.clientWidth,H=TOP+D.lanes.reduce((h,l)=>h+ROW+24*((l.depth||1)-1),0)+54*tracks.length+8,dpr=devicePixelRatio||1;canvas.width=W*dpr;canvas.height=H*dpr;canvas.style.height=H+'px';ctx.scale(dpr,dpr);ctx.fillStyle='#141b24';ctx.fillRect(0,0,W,H);const width=W-LEFT-20,scale=width/(hi-lo),x=t=>LEFT+(t-lo)*scale;hits=[];ctx.font='11px ui-monospace,monospace';
  for(let t=0;t<=8;t++){let at=lo+(hi-lo)*t/8,px=x(at);ctx.strokeStyle='#293443';ctx.beginPath();ctx.moveTo(px,TOP);ctx.lineTo(px,H);ctx.stroke();ctx.fillStyle='#9aa9ba';ctx.fillText(at.toFixed(hi-lo<10?2:1),Math.min(px,W-65),20);}
- D.lanes.forEach((lane,i)=>{const y=TOP+i*ROW;ctx.fillStyle=i%2?'#17212c':'#141b24';ctx.fillRect(0,y,LEFT,ROW);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${lane.gpu}  stream ${lane.stream}`,12,y+13);ctx.fillStyle='#8394a8';ctx.fillText(`process ${lane.pid}`,12,y+27);ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,ROW);ctx.clip();
+ let bottom=TOP;
+ D.lanes.forEach((lane,i)=>{const y=bottom,height=ROW+24*((lane.depth||1)-1);bottom+=height;ctx.fillStyle=i%2?'#17212c':'#141b24';ctx.fillRect(0,y,LEFT,height);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${lane.gpu}  stream ${lane.stream}`,12,y+13);ctx.fillStyle='#8394a8';ctx.fillText(`process ${lane.pid}`,12,y+27);ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,height);ctx.clip();
  const gaps=gapsByGpu.get(lane.gpu);
  if(gaps)for(let j=firstAfter(gaps.ends,lo);j<gaps.rows.length;j++){
   const row=gaps.rows[j];if(row[0]>=hi)break;
   const a=Math.max(LEFT,x(row[0])),b=Math.min(LEFT+width,x(row[1]));
   if(b-a<2)continue;
-  ctx.fillStyle='#f6b55428';ctx.fillRect(a,y,b-a,ROW);
-  hits.push({x:a,e:b,y,row,gpu:lane.gpu,gap:true});
+  ctx.fillStyle='#f6b55428';ctx.fillRect(a,y,b-a,height);
+  hits.push({x:a,e:b,y,height,row,gpu:lane.gpu,gap:true});
  }
- for(let j=firstAfter(lane.ends,lo);j<lane.rows.length;j++){let r=lane.rows[j];if(r[0]>hi)break;let sx=x(r[0]),ex=x(r[1]),match=!query||D.symbols[r[2]].name.toLowerCase().includes(query);ctx.globalAlpha=match?1:.14;ctx.fillStyle=color(r);ctx.fillRect(sx,y+5,Math.max(1,ex-sx),22);if(selected&&selected.lane===i&&selected.row===r){ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(sx,y+4,Math.max(2,ex-sx),24);}if(ex-sx>65){ctx.fillStyle='#07111e';ctx.save();ctx.beginPath();ctx.rect(sx+3,y+5,ex-sx-6,22);ctx.clip();ctx.fillText(D.symbols[r[2]].short,sx+4,y+20);ctx.restore();}if(match)hits.push({x:sx,e:Math.max(sx+2,ex),y, lane:i,row:r});}ctx.restore();ctx.globalAlpha=1;});
- tracks.forEach(({c,label,index},i)=>{const y=TOP+ROW*D.lanes.length+54*i;
+ for(let j=firstAfter(lane.ends,lo);j<lane.rows.length;j++){const r=lane.rows[j],ry=y+24*(lane.levels?.[j]||0);if(r[0]>hi)break;let sx=x(r[0]),ex=x(r[1]),match=!query||D.symbols[r[2]].name.toLowerCase().includes(query);ctx.globalAlpha=match?1:.14;ctx.fillStyle=color(r);ctx.fillRect(sx,ry+5,Math.max(1,ex-sx),22);if(selected&&selected.lane===i&&selected.row===r){ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(sx,ry+4,Math.max(2,ex-sx),24);}if(ex-sx>65){ctx.fillStyle='#07111e';ctx.save();ctx.beginPath();ctx.rect(sx+3,ry+5,ex-sx-6,22);ctx.clip();ctx.fillText(D.symbols[r[2]].short,sx+4,ry+20);ctx.restore();}if(match)hits.push({x:sx,e:Math.max(sx+2,ex),y:ry+4,height:24,lane:i,row:r});}ctx.restore();ctx.globalAlpha=1;});
+ tracks.forEach(({c,label,index},i)=>{const y=bottom+54*i;
  ctx.fillStyle='#141b24';ctx.fillRect(0,y,LEFT,54);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${c.gpu} ${label}`,12,y+15);
  ctx.fillStyle='#9aa9ba';ctx.fillText(`0–100% · ${(c.interval_ns||0)/1000} µs/sample`,12,y+31);
  ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,50);ctx.clip();
