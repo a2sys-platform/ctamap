@@ -65,15 +65,28 @@ def capture_model(run):
             errors.append(message)
     if receipt.get("complete") is False:
         errors.append("PM worker did not complete; retained samples are partial evidence.")
-    for path in sorted(run.glob("counters-device-*.json")):
-        try:
-            device = int(path.stem.split("-")[-1])
-            missing.discard(device)
-            timeline = load_capture(path, device)
-        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
-            failed = True
-            errors.append(f"{path.name}: {exc}")
-            continue
+
+    def timelines():
+        nonlocal failed
+        for path in sorted(run.glob("counters-device-*.json")):
+            try:
+                device = int(path.stem.split("-")[-1])
+                missing.discard(device)
+                yield device, path, load_capture(path, device)
+            except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+                failed = True
+                errors.append(f"{path.name}: {exc}")
+                continue
+
+    sources = timelines()
+    if not rows:
+        # A bracketed run has stamp maps and PM samples but no launch records.
+        sources = list(sources)
+        valid = [t for _, _, t in sources if len(t)]
+        if valid:
+            origin = min(min(t.t0) for t in valid)
+            span = (max(max(t.t1) for t in valid) - origin) / 1000
+    for device, path, timeline in sources:
         if not len(timeline):
             errors.append(f"GPU {device}: PM file contains no samples.")
         failed |= not len(timeline) or timeline.overflow
@@ -98,7 +111,8 @@ def capture_model(run):
         status = "partial"
     return {"kernel_gaps_us": gaps, "lanes": [_capture_lane(k, sorted(v)) for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
-            "kernels": len(rows), "gpus": len(per_device), "status": status,
+            "kernels": len(rows), "gpus": len(set(per_device) | {c["gpu"] for c in counters}), "status": status,
+            "axis_source": "activity" if rows else ("pm" if span else None),
             "pm_worker_wall_ns": receipt.get("worker_wall_ns", {}),
             "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
             "errors": errors}
@@ -174,6 +188,11 @@ let tracks=D.counters.flatMap(c=>c.labels.map((label,index)=>({c,label,index})))
 let lo=0,hi=Math.max(D.span,1),query='',selected=null,down=null,hits=[];
 $('#stats').textContent=`${D.gpus} GPUs · ${D.lanes.length} streams · ${D.kernels.toLocaleString()} launches`;
 $('#status').textContent=D.status;
+if(D.axis_source==='pm'){
+  $('#search').hidden=true;
+  $('.section h2 span').textContent='PM sample time · µs from the first sample';
+  $('#detail').textContent='No kernel activity recorded. Device counters do not identify individual streams or launches.';
+}
 const stages=Object.entries(D.pm_worker_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns));
 if(stages.length){
   $('#worker').hidden=false;
@@ -182,7 +201,7 @@ if(stages.length){
 const warnings=new Map();
 for(const message of D.errors){const match=/^GPU (\d+): (.*)$/.exec(message);const key=match?match[2]:message;if(!warnings.has(key))warnings.set(key,[]);if(match)warnings.get(key).push(match[1]);}
 $('#notice').textContent=(D.status!=='complete'?`Capture status: ${D.status}. Treat this as partial or unverified evidence.\n`:'')+Array.from(warnings,([message,gpus])=>(gpus.length?`GPU ${gpus.join(', ')}: `:'')+message).join('\n');
-for(const gpu of [...new Set(allLanes.map(l=>l.gpu))].sort((a,b)=>a-b)){const option=document.createElement('option');option.value=gpu;option.textContent=`GPU ${gpu}`;$('#gpu').append(option);}
+for(const gpu of [...new Set([...allLanes,...allCounters].map(l=>l.gpu))].sort((a,b)=>a-b)){const option=document.createElement('option');option.value=gpu;option.textContent=`GPU ${gpu}`;$('#gpu').append(option);}
 $('#gpu').onchange=()=>{const gpu=$('#gpu').value;D.lanes=allLanes.filter(l=>gpu==='all'||String(l.gpu)===gpu);tracks=allCounters.filter(c=>gpu==='all'||String(c.gpu)===gpu).flatMap(c=>c.labels.map((label,index)=>({c,label,index})));selected=null;$('#detail').textContent='';$('#scroll').scrollTop=0;Array.from($('#map-picker').options).forEach((o,i)=>{o.disabled=gpu!=='all'&&String(D.maps[i].device)!==gpu;});
 if(gpu!=='all'){const index=D.maps.findIndex(m=>String(m.device)===gpu);if(index>=0){$('#map-picker').value=index;showMap();}else hideMap();}draw();};
 for(const lane of D.lanes){let end=-Infinity;lane.ends=lane.rows.map(r=>end=Math.max(end,r[1]));}

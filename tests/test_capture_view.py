@@ -125,3 +125,17 @@ def test_overlapping_graph_launches_keep_one_stream_and_original_row_indices(tmp
     assert lane["levels"] == [0, 1, 2, 1, 0]
     assert [row[4] for row in lane["rows"]] == [1, 2, 3, 4, 5]
     assert model["kernel_gaps_us"]["0"] == []
+
+
+def test_pm_without_kernel_activity_uses_one_device_counter_axis(tmp_path):
+    from ctamap.counters import Timeline, save
+    base = 1_700_000_000_000_000_001
+    for gpu, delta in [(0, 1234), (2, 0)]:
+        t = Timeline(['dram'], ['dram_read_pct'], [base+delta], [base+delta+2000], [[0]],
+                     meta={'device': gpu, 'pass': 'same'})
+        save(t, str(tmp_path/f'counters-device-{gpu}.json'))
+    model = capture_model(tmp_path)
+    assert model['axis_source'] == 'pm' and model['origin_ns'] == base
+    assert model['gpus'] == 2 and model['span'] == 3.234
+    assert not model['lanes'] and not model['kernel_gaps_us']
+    assert [c['samples'] for c in model['counters']] == [[[1.234, 3.234, 0]], [[0, 2, 0]]]
