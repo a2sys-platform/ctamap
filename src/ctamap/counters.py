@@ -76,7 +76,7 @@ def evidence(c: Mapping) -> dict:
                         else "Counter execution provenance is unverified.")
     if not alignment:
         warnings.append("Counter alignment method and error are unreported.")
-    elif isinstance(alignment, Mapping) and alignment.get("verified") is False:
+    elif not isinstance(alignment, Mapping) or alignment.get("verified") is not True:
         warnings.append("Counter alignment has not been validated.")
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")

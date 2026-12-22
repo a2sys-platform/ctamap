@@ -179,3 +179,8 @@ def test_stamped_target_identity_requires_unique_enclosing_activity(tmp_path):
     attach_sampled_counters(tmp_path, m, probes, {0: rows})
     assert 'correlations' not in m['capture_axis']
     assert '2 matching' in m['capture_axis']['invocation_warning']
+
+
+def test_alignment_method_without_validation_is_not_verified():
+    result = counters.evidence({'meta': {'pass': 'same', 'alignment': {'method': 'correlation'}}})
+    assert 'Counter alignment has not been validated.' in result['warnings']
