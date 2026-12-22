@@ -182,6 +182,11 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     monkeypatch.setattr(counter_capture, 'PmSampler', Sampler)
     (tmp_path/'pm-start').touch()
     (tmp_path/'disarm').touch()
+    ticks = []
+    def clock():
+        ticks.append(len(ticks) * 123)
+        return ticks[-1]
+    monkeypatch.setattr(counter_capture.time, 'monotonic_ns', clock)
     result = counter_capture.collect(tmp_path, [0, 1], 2000)
     assert events[-2:] == ['release 0', 'release 1']
     if release_code:
@@ -190,7 +195,10 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
         return
     assert result == 0
     times = json.loads((tmp_path/'pm-done').read_text())['worker_wall_ns']
-    assert set(times) == {'setup', 'start', 'sampling_window', 'stop', 'decode', 'save', 'cleanup'}
+    assert sum(times.values()) == ticks[-1] - ticks[0]
+    assert times['wait_for_trigger'] == 123
+    assert times['decode'] == times['save'] == 246
+    assert times['postprocess'] > 0
     assert min(times.values()) >= 0
     timeline = counters.load(str(tmp_path/'counters-device-0.json'))
     assert timeline.t0 == [1200] and timeline.t1 == [1400]
