@@ -416,7 +416,11 @@ class _Lib:
         for fn in ("pms_chip", "pms_base_metrics"):
             getattr(L, fn).argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
         L.pms_sub_metrics.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
-        L.pms_probe_config.argtypes = [ctypes.c_int, ctypes.c_char_p]
+        L.pms_probe_begin.argtypes = [ctypes.c_int]
+        L.pms_probe_begin.restype = ctypes.c_void_p
+        L.pms_probe_end.argtypes = [ctypes.c_void_p]
+        L.pms_probe_end.restype = None
+        L.pms_probe_config.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         L.pms_open.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_size_t]
         L.pms_decode_stats.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64)]
         L.pms_count.restype = ctypes.c_longlong
@@ -545,7 +549,7 @@ class PmSampler:
             strips.sort(key=lambda item: 0 if item[0].startswith("dram_") else
                         1 if item[0] == "fma_pct" else 2)
         def config(names, device):
-            if self.lib.L.pms_probe_config(device, ",".join(names).encode()) < 0:
+            if self.lib.L.pms_probe_config(snapshot, ",".join(names).encode()) < 0:
                 return self.lib.err()
             return None
 
@@ -553,8 +557,17 @@ class PmSampler:
         # Try host configuration first. Drivers can still reject a valid single-pass
         # config at enable/set-config time, so retain the full device selection path.
         for probe in (config, accepts):
-            self.metrics = list(metrics) if metrics is not None else pick_metrics(
-                device, strips=strips, diagnostics=self.selection, probe=probe)
+            snapshot = None
+            if metrics is None and probe is config:
+                snapshot = self.lib.L.pms_probe_begin(device)
+                if not snapshot:
+                    raise RuntimeError(self.lib.err())
+            try:
+                self.metrics = list(metrics) if metrics is not None else pick_metrics(
+                    device, strips=strips, diagnostics=self.selection, probe=probe)
+            finally:
+                if snapshot:
+                    self.lib.L.pms_probe_end(snapshot)
             self.selection["focus"] = focus
             if not self.metrics:
                 raise RuntimeError("no PM sampling metric accepted on this device")
