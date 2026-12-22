@@ -59,10 +59,12 @@ std::string quote(const char* text) {
   out += '"';
   return out;
 }
-void write(const std::string& name, const std::string& data) {
+bool write(const std::string& name, const std::string& data) {
   auto path = state->run + "/" + name, tmp = path + ".tmp";
-  { std::ofstream f(tmp); f << data; if (!f.good()) return; }
-  rename(tmp.c_str(), path.c_str());
+  std::ofstream f(tmp);
+  f << data;
+  f.close();
+  return f && rename(tmp.c_str(), path.c_str()) == 0;
 }
 void error(const std::string& text) {
   std::lock_guard<std::mutex> lock(state->mu);
@@ -177,7 +179,9 @@ void save() {
   out << "]}";
   out.close();
   if ((!out || rename(tmp.c_str(), path.c_str())) && state->error.empty()) state->error = "kernel trace write failed";
-  write("graphs-" + pid + ".json", "{\"schema\":\"ctamap.graphs/1\",\"pid\":" + pid + ",\"graphs\":" + array(state->graphs) + '}');
+  if (!write("graphs-" + pid + ".json",
+             "{\"schema\":\"ctamap.graphs/1\",\"pid\":" + pid + ",\"graphs\":" + array(state->graphs) + '}') &&
+      state->error.empty()) state->error = "graph trace write failed";
   write("done-" + pid, '{' + head + ",\"records\":" + std::to_string(count) +
         ",\"error\":" + (state->error.empty() ? "null" : quote(state->error.c_str())) + '}');
 }
