@@ -412,6 +412,7 @@ class _Lib:
         L.pms_sub_metrics.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
         L.pms_probe_config.argtypes = [ctypes.c_int, ctypes.c_char_p]
         L.pms_open.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_size_t]
+        L.pms_decode_stats.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64)]
         L.pms_count.restype = ctypes.c_longlong
         L.pms_read.restype = ctypes.c_longlong
         L.pms_read.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
@@ -615,6 +616,11 @@ class PmSampler:
                       [list(vals[i * m:(i + 1) * m]) for i in range(k)], self.interval_ns,
                       overflow=bool(L.pms_overflow(self.h)),
                       meta={"device": self.device, "scope": "device", **self.selection})
+        fields = ("chunks", "image_bytes", "reset_ns", "decode_ns", "evaluate_ns")
+        stats = (ctypes.c_uint64 * len(fields))()
+        if L.pms_decode_stats(self.h, stats) < 0:
+            raise RuntimeError(self.lib.err())
+        tl.meta["native_decode"] = dict(zip(fields, stats), raw_samples=k)
         tl.trim_to_acquisition(self._begin_ns, self._end_ns)
         return tl
 

@@ -15,6 +15,7 @@
 #include <cupti_profiler_target.h>
 #include <cupti_target.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -50,6 +51,7 @@ struct Sampler {
   std::vector<double> values;  // samples x metrics
   int overflow = 0;
   bool needs_reset = false;
+  uint64_t chunks = 0, reset_ns = 0, decode_ns = 0, evaluate_ns = 0;
 };
 std::vector<Sampler*> g_s;
 bool g_profiler_init = false;
@@ -331,6 +333,7 @@ int pms_start(int h) {
   s->t1.clear();
   s->values.clear();
   s->overflow = 0;
+  s->chunks = s->reset_ns = s->decode_ns = s->evaluate_ns = 0;
   CUpti_PmSampling_Start_Params p = {CUpti_PmSampling_Start_Params_STRUCT_SIZE};
   p.pPmSamplingObject = s->pm;
   CK(cuptiPmSamplingStart(&p));
@@ -355,20 +358,43 @@ int pms_decode(int h) {
   if (!s) return -1;
   for (int guard = 0; guard < 100000; ++guard) {
     // Reuse the image on another drain or full chunk, not after the final read.
-    if (s->needs_reset && reset_image(s) < 0) return -1;
+    using Clock = std::chrono::steady_clock;
+    using Ns = std::chrono::nanoseconds;
+    const auto start = Clock::now();
+    const bool reset = s->needs_reset;
+    if (reset && reset_image(s) < 0) return -1;
+    const auto ready = reset ? Clock::now() : start;
+    s->reset_ns += std::chrono::duration_cast<Ns>(ready - start).count();
     CUpti_PmSampling_DecodeData_Params dp = {CUpti_PmSampling_DecodeData_Params_STRUCT_SIZE};
     dp.pPmSamplingObject = s->pm;
     dp.pCounterDataImage = s->data.data();
     dp.counterDataImageSize = s->data.size();
     s->needs_reset = true;
     CK(cuptiPmSamplingDecodeData(&dp));
+    const auto decoded = Clock::now();
+    s->decode_ns += std::chrono::duration_cast<Ns>(decoded - ready).count();
     s->overflow |= dp.overflow;
     if (evaluate_completed(s) < 0) return -1;
+    s->evaluate_ns += std::chrono::duration_cast<Ns>(Clock::now() - decoded).count();
+    ++s->chunks;
     if (dp.decodeStopReason != CUPTI_PM_SAMPLING_DECODE_STOP_REASON_COUNTER_DATA_FULL)
       return (int)s->t0.size();
   }
   g_err = "PM decode did not finish; refusing truncated samples";
   return -1;
+}
+
+// Host costs accumulated across all drains since start, not GPU work.
+int pms_decode_stats(int h, uint64_t* out) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  Sampler* s = get(h);
+  if (!s) return -1;
+  out[0] = s->chunks;
+  out[1] = s->data.size();
+  out[2] = s->reset_ns;
+  out[3] = s->decode_ns;
+  out[4] = s->evaluate_ns;
+  return 0;
 }
 
 int pms_overflow(int h) {
