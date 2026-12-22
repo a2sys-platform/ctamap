@@ -215,11 +215,18 @@ def attach_sampled_counters(run, doc, probes, activity):
     doc["capture_axis"] = {"origin_ns": origin, "device": device, "pid": pid, "stamp_clock": fit}
     target = (doc.get("meta") or {}).get("target")
     if target:
-        error = fit["error_bound_ns"]
-        end = origin + round(doc["span_us"] * 1000)
-        matches = [r for r in activity.get(device, [])
-                   if r["pid"] == pid and r["name"] == target
-                   and r["start"] <= origin + error and r["end"] >= end - error]
+        # One constant clock offset must enclose BOTH edges. Independently
+        # padding the edges can pair a stamp map with a shorter invocation.
+        first = int(doc["_origin_ns"])
+        last = first + round(doc["span_us"] * 1000)
+        matches = []
+        for r in activity.get(device, []):
+            if r["pid"] != pid or r["name"] != target:
+                continue
+            lo = max(fit["lower_ns"], r["start"] - first)
+            hi = min(fit["upper_ns"], r["end"] - last)
+            if lo <= hi:
+                matches.append(r)
         if len(matches) == 1:
             doc["capture_axis"]["correlations"] = [matches[0]["correlation"]]
             doc["capture_axis"]["target"] = target

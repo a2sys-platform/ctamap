@@ -257,3 +257,19 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+def test_target_needs_one_feasible_clock_offset_at_both_edges(tmp_path):
+    from ctamap.profile_build import attach_sampled_counters
+    probes = dict(device=0, pid=7, kernel="probe", stamps=[100])
+    rows = [dict(pid=7, name="probe", start=1000, end=1201),
+            dict(pid=7, name="target", start=2050, end=3950, correlation=11),
+            dict(pid=7, name="target", start=1899, end=3899, correlation=12)]
+    # Probe offsets are [900, 1101]. First target is shorter than the
+    # stamped span, second requires 899 (outside the asymmetric interval).
+    doc = dict(_origin_ns=1000, span_us=2, meta=dict(target="target"))
+    attach_sampled_counters(tmp_path, doc, probes, {0: rows})
+    assert "0 matching" in doc["capture_axis"]["invocation_warning"]
+    rows.append(dict(pid=7, name="target", start=2101, end=4101, correlation=13))
+    attach_sampled_counters(tmp_path, doc, probes, {0: rows})
+    assert doc["capture_axis"]["correlations"] == [13]
