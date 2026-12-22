@@ -91,12 +91,17 @@ def text_of(cubin: bytes, kernel: str) -> Optional[bytes]:
     """Machine code of ``kernel``: the ``.text.<kernel>`` section (extern "C"), else the one mangled section
     ``.text._Z<len><kernel>...``; an ambiguous name is an error."""
     secs = {n[6:]: b for n, b in elf_sections(cubin).items() if n.startswith(".text.")}
-    if kernel in secs:
-        return secs[kernel]
-    mangled = [n for n in secs if n.startswith(f"_Z{len(kernel)}{kernel}")]
+    return secs.get(kernel_symbol(secs, kernel))
+
+
+def kernel_symbol(symbols, kernel: str) -> Optional[str]:
+    """Resolve the same unambiguous entry in compiler logs and cubin sections."""
+    if kernel in symbols:
+        return kernel
+    mangled = [n for n in symbols if n.startswith(f"_Z{len(kernel)}{kernel}")]
     if len(mangled) > 1:
         raise ValueError(f"{kernel}: several mangled kernels {mangled}; name one")
-    return secs[mangled[0]] if mangled else None
+    return mangled[0] if mangled else None
 
 
 def off_identity(src: str, kernels: Sequence[str], arch: Optional[str] = None, defines: Sequence[str] = ()) -> dict:

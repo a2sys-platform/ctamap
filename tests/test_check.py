@@ -251,3 +251,15 @@ def test_usage_does_not_borrow_another_kernel_or_invent_zero_registers():
     line = codegen.resource_line(row)
     assert "regs/thread 32 → —" in line and "static shared B/CTA 0 → —" in line
     assert "max CTAs/SM 4 → —" in line and "— unavailable" in line
+
+
+def test_build_symbol_matches_cpp_but_rejects_overloads():
+    import pytest
+    from ctamap.check import _ptxas_info
+
+    log = "Compiling entry function '_Z3sumPi' for 'sm_90'\nUsed 42 registers\n"
+    assert _ptxas_info(log, "sum")["regs"] == 42
+    log += "Compiling entry function '_Z3sumPf' for 'sm_90'\nUsed 51 registers\n"
+    with pytest.raises(ValueError, match="several mangled"):
+        _ptxas_info(log, "sum")
+    assert _ptxas_info(log, "_Z3sumPf")["regs"] == 51

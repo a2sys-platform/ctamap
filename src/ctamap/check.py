@@ -570,28 +570,32 @@ def occupancy_sm90(regs: int, smem: int, threads: int) -> int:
 
 
 def _ptxas_info(log: str, kernel: str) -> dict:
+    from .codegen import kernel_symbol
+
     out = {}
     lines = log.splitlines()
-    entry = re.compile(r"Compiling entry function\s+['\"]?" + re.escape(kernel) + r"(?=['\"\s]|$)")
-    for i, ln in enumerate(lines):
-        if entry.search(ln):
-            for nx in lines[i + 1:i + 6]:
-                if "Compiling entry function" in nx:
-                    break
-                m = re.search(r"Used (\d+) registers", nx)
-                if m:
-                    out["regs"] = int(m.group(1))
-                    out.setdefault("static_smem", 0)  # ptxas omits zero bytes on the usage line
-                m = re.search(r"(\d+) bytes smem", nx)
-                if m:
-                    out["static_smem"] = int(m.group(1))
-                m = re.search(r"(\d+) bytes spill stores", nx)
-                if m:
-                    out["spill_stores"] = int(m.group(1))
-                m = re.search(r"(\d+) bytes stack frame", nx)
-                if m:
-                    out["local_bytes"] = int(m.group(1))
+    entry = re.compile(r"""Compiling entry function\s+['"]?([^'"\s]+)""")
+    entries = {m.group(1): i for i, ln in enumerate(lines) if (m := entry.search(ln))}
+    symbol = kernel_symbol(entries, kernel)
+    if symbol is None:
+        return out
+    i = entries[symbol]
+    for nx in lines[i + 1:i + 6]:
+        if "Compiling entry function" in nx:
             break
+        m = re.search(r"Used (\d+) registers", nx)
+        if m:
+            out["regs"] = int(m.group(1))
+            out.setdefault("static_smem", 0)  # ptxas omits zero bytes on the usage line
+        m = re.search(r"(\d+) bytes smem", nx)
+        if m:
+            out["static_smem"] = int(m.group(1))
+        m = re.search(r"(\d+) bytes spill stores", nx)
+        if m:
+            out["spill_stores"] = int(m.group(1))
+        m = re.search(r"(\d+) bytes stack frame", nx)
+        if m:
+            out["local_bytes"] = int(m.group(1))
     return out
 
 
