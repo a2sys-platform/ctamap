@@ -3694,5 +3694,120 @@
       "pm-clock/kernels-1.json": "6f7714024c6414636f274dd838dec3e30bfa84fcb74accd55a1ac5216fa39b4b",
       "pm-clock/samples-2.json": "d64debcdf582eb84c69f917cfa03900578b2c0f7421bf40ccbda3637b3f0255a"
     }
+  },
+  "map_audit_review": {
+    "method": "Current installed comm module re-split original old-build raw columns; deterministic summary regression plus evidence review. Not an independent blind-agent evaluation.",
+    "source_job": "j-2cab61d36a13",
+    "fixture": "tests/data/audit_comm_path.json.gz",
+    "scope": "Original old-build communication path, not the missing new-build map; in-loop arrival stamps bias transit. CTA/counter data omitted from regression fixture.",
+    "communication": {
+      "path_us": {
+        "send": 130.878,
+        "skew": 53.024,
+        "transit": 380.529,
+        "after": 15.473,
+        "handoff_in": 61.568,
+        "prodw": 0.0,
+        "launches_on_path": 83,
+        "pct_of_span": 10.87,
+        "late_rank_counts_on_path": {
+          "1": 5,
+          "2": 5,
+          "3": 12,
+          "4": 4,
+          "5": 8,
+          "6": 14,
+          "7": 7
+        }
+      },
+      "handoff_out_us": 43.936,
+      "boundary_cost_us": 251.855,
+      "interpretation": "send + after + producer handoff + consumer handoff is the measured boundary cost to investigate for fusion, not a guaranteed speedup. Skew and transit are separate; do not call all communication time rank skew or fixed transport cost.",
+      "aggregation": {
+        "totals_and_medians": "selected critical-path CTA/warp for each launch on this GPU",
+        "row_med_us": "all recorded CTA/warp events of that launch; a different population",
+        "late_rank": "inferred in the stamped run; not evidence of unstamped rank imbalance",
+        "floor_fields": "fitted latency and observed clock-free minimum; not proven physical limits"
+      },
+      "clock": {
+        "latency_ns": 3711.2,
+        "residual_mad_ns": 572.2,
+        "pairs": 48568,
+        "last_rank_agree": 0.4113,
+        "clockfree_min_wait_ns": 3377.0
+      }
+    },
+    "counter_provenance": {
+      "labels": [
+        "dram_read_pct",
+        "dram_write_pct",
+        "sm_active_pct",
+        "tensor_pct",
+        "warps_active_pct",
+        "nvlink_rx_pct",
+        "nvlink_tx_pct"
+      ],
+      "step_mean_pct": {
+        "dram_read_pct": 23.9,
+        "dram_write_pct": 1.9,
+        "sm_active_pct": 79.5,
+        "tensor_pct": 3.2,
+        "warps_active_pct": 20.9,
+        "nvlink_rx_pct": 2.7,
+        "nvlink_tx_pct": 2.5
+      },
+      "interval_ns": 2000,
+      "pass": "unknown",
+      "scope": "device",
+      "alignment": null,
+      "overflow": false,
+      "missing_metrics": {},
+      "warnings": [
+        "Counter execution provenance is unverified.",
+        "Counter alignment method and error are unreported."
+      ]
+    },
+    "perturbation": null,
+    "cases": [
+      {
+        "cases": [
+          "L22",
+          "L26",
+          "L75",
+          "champion spec ranking"
+        ],
+        "decision": "Investigate AR plus adjacent mHC fusion; measured boundary cost 251.855us is distinct from skew53.024us/transit380.529us. Do not promise that cost becomes unstamped savings.",
+        "qualification": "The audit approximately estimated258us using~50us output handoff; exact current path output handoff is43.936us."
+      },
+      {
+        "cases": [
+          "L7",
+          "L54"
+        ],
+        "decision": "Stamped rank lateness is not evidence of unstamped imbalance; require an unstamped check before rank-balancing work."
+      },
+      {
+        "cases": [
+          "L29"
+        ],
+        "decision": "Original prefill has no sent/received marks; current query emitsnull phase totals andunknown split. No ranking of skew versus transport is justified."
+      },
+      {
+        "cases": [
+          "L55"
+        ],
+        "decision": "Historical bench supports investigating boundary fusion; fitted latency alone is not a proven transport floor."
+      },
+      {
+        "cases": [
+          "L22 design A",
+          "L26 early trigger",
+          "plan6",
+          "plan7",
+          "plan8"
+        ],
+        "decision": "Retain existing unstamped A/B or independent benchmark verdicts; profiler reinterpretation is not contrary performance evidence."
+      }
+    ]
   }
 }

@@ -354,3 +354,27 @@ def test_unmeasured_comm_json_and_text_never_report_zero_cost():
     assert all(value is None for value in result['totals'].values())
     text = render(result)
     assert 'unknown' in text and 'totals:' not in text
+
+
+def test_original_audit_path_reopens_boundary_fusion_without_promising_speedup():
+    import gzip
+    import json
+    from pathlib import Path
+    from ctamap.summary import summarize, render_text
+    # Real old-build audit path, re-split with the current comm module. Its poll-loop
+    # transit is biased: this is a cost-accounting regression, not a transport floor.
+    with gzip.open(Path(__file__).parent/'data/audit_comm_path.json.gz') as f:
+        m = json.load(f)
+    result = summarize(m)
+    c = result['communication']
+    assert c['path_us']['launches_on_path'] == 83
+    assert c['path_us']['send'] == pytest.approx(130.878, abs=.001)
+    assert c['path_us']['skew'] == pytest.approx(53.024, abs=.001)
+    assert c['path_us']['transit'] == pytest.approx(380.529, abs=.001)
+    assert c['boundary_cost_us'] == pytest.approx(251.855, abs=.001)
+    assert c['boundary_cost_us'] > 4*c['path_us']['skew']
+    assert 'not a guaranteed speedup' in c['interpretation']
+    assert 'not evidence of unstamped rank imbalance' in c['aggregation']['late_rank']
+    assert 'not proven physical limits' in c['aggregation']['floor_fields']
+    assert result['perturbation'] is None
+    assert 'perturbation: not measured' in render_text(result)
