@@ -1,11 +1,10 @@
 """`ctamap profile [options] -- <command> [args...]`: run a command with ctamap attached, as `nsys profile -- cmd`.
 
-Every Python process the command starts (the command itself, its workers, an engine's per-GPU processes) loads
-`ctamap.hook` at startup: `ctamap/inject` goes first on PYTHONPATH and its `sitecustomize.py` imports the hook, then
-the environment's own sitecustomize. The hook enables CUPTI kernel activity before the process's first CUDA work and
-records the edges of every CUDA graph it instantiates (Level 0: every kernel, stamped or not). Kernels built with
-ctamap marks (`-DCTAMAP=1`) write their own records (Levels 1-3); a program saves them into the run directory
-(`CTAMAP_RUN_DIR`) with `Session.save_raw`, or as an engine stamp dump (`build --engine-dump`).
+The default native collector uses CUDA injection for the command and CUDA child processes. The optional Python
+collector installs ``ctamap.hook`` through a chained sitecustomize. Both record kernel activity and CUDA graph edges
+(Level 0). Kernels built with ctamap marks write their own records (Levels 1-3); a program saves them into
+``CTAMAP_RUN_DIR`` with ``Session.save_raw`` or as an engine stamp dump. Same-capture clock probes are required to
+place stamped phases beside the standalone hardware-counter samples.
 
 The window: the run directory's `arm` file starts it and `disarm` ends it. By default `ctamap profile` arms it
 `--delay-s` after the start (or when `--arm-when FILE` appears) and disarms it `--window-ms` later; `--manual` leaves
@@ -16,8 +15,8 @@ could not enable CUPTI writes `error-<pid>`.
 When every process that loaded the hook is done (or `--collect-timeout-s` passed), the command is stopped
 (`--stop`, the default for servers: SIGTERM to its process group, SIGKILL after 30 s) or waited for (`--wait`), and the
 maps are built (`ctamap.profile_build`: Level 0 per GPU from the window's steps, Levels 1-3 from the raw records and
-engine dumps). Writes `<run>/profile.json` (what ran). Exit status: the build's (0 when a map was built), or 2 on a
-usage error. `--max-s` bounds all command/capture waits; expiration stops the command group
+engine dumps). Writes `<run>/profile.json` (what ran). Exit status is zero only for a complete requested capture; a partial map does not make collection errors successful.
+Usage errors return 2. `--max-s` bounds all command/capture waits; expiration stops the command group
 (with up to 30 seconds of termination grace), preserves partial evidence and exits 124.
 """
 from __future__ import annotations

@@ -18,7 +18,7 @@ carries the measured perturbation (see [Overhead model](#overhead-model)).
 | Level | What you add | What the map can show | Cost |
 |---|---|---|---|
 | 0 | nothing (closed or library kernels: cuBLAS, NCCL, ...) | the kernel's start and end from CUPTI, one bar on the critical path, counter strips on the same axis | none in the kernel; CUPTI activity tracing |
-| 1 | `CTAMAP_START`, `CTAMAP_WAITED`, `CTAMAP_END` (+ optional `CTAMAP_MAIN`) | per CTA: start, released, end; the walk splits every wait into *producer still working* vs *handoff* and finds SM-slot waits; no-compute bands | 3 `%globaltimer` + 3 `%clock64` reads per warp, one 256-byte store per recorded warp; about 0.06-0.2 µs per launch (v0.1: 0.3-0.55 µs) |
+| 1 | `CTAMAP_START`, `CTAMAP_WAITED`, `CTAMAP_END` (+ optional `CTAMAP_MAIN`) | per CTA: start, released, end; the walk splits every wait into *producer still working* vs *handoff* and finds SM-slot waits; no-compute bands | ordered timers at start/waited/end, cycle anchors, one 256-byte store per recorded warp; measure the current build |
 | 2 | + `CTAMAP_ROLE(name)` per warp | CTAs grouped into jobs (Figure 13 rows), thick compute lane vs thin loader lane | one select per warp |
 | 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one ordered header-word load + dependent `%globaltimer` read + compare/select per mark |
 
@@ -217,28 +217,19 @@ docstring for the `if STAMP:` pattern. Triton has no warp-level control, so Leve
 
 ## Overhead model
 
-How the stamped build is kept cheap (CUDA C++):
+Each warp's record stays in one 64-bit register per lane until `CTAMAP_END()` writes its 32 words in one coalesced
+store. The address and identity can be prepared at `CTAMAP_START()` (`CTAMAP_EARLY`). No new CTA barrier is added.
 
-1. **Registers, not memory, while the kernel runs.** Each recorded warp keeps its whole 32-word record in one 64-bit
-   register per thread: lane L holds word L. A mark reads `%clock64` in every lane and keeps it in the one lane that
-   owns the slot (a compare and one PTX `selp`, which the compiler cannot turn into a branch). No store, fence or
-   atomic on the hot path. ACC needs no extra register: begin subtracts the clock from the lane's word, end adds it
-   back plus one count.
-2. **One coalesced store per warp at the end, nothing else.** `CTAMAP_END()` reads two clocks, selects them into the
-   record and stores it: every lane its own word, one 256-byte store, no shuffle, no lane-dependent branch, no CTA
-   header (the host takes the CTA's start / released / end / SM from its warps; lane 0's word carries a magic, the CTA
-   id mod 2^16 and `%smid`). The address and that identity word are computed at `CTAMAP_START()` (`CTAMAP_EARLY`).
-   No `__syncthreads()`: warps that exit early just call `CTAMAP_END()` first. In v0.1 the end of each warp also
-   gathered a CTA header with a shuffle and a lane-divergent chain and stored it: that was most of Level 1's cost.
-3. **`%globaltimer` only where it is needed** (start, waited, end of each warp): it is comparable across SMs on one GPU. Cross-GPU comparisons require the measured clock offsets
-   fitted from matched communication events (`ctamap.clocks` / `ctamap.comm`), not raw timer subtraction. Everything else is `%clock64`, placed on the timer axis through the warp's own start.
-4. **Loop modes instead of per-iteration stores.** LAST / FIRST / ACC keep the information of a mark inside a loop in
-   the register. What remains is the marks' effect on how the compiler schedules the loop (measured: it does not go
-   away when the guarded forms `CTAMAP_PHASE_IF` / `CTAMAP_ACC_*_IF` run them on fewer passes), so place loop marks
-   at pipeline-stage granularity, not in the innermost loop.
-5. **Selective stamping.** Only the kernels under study run their stamped build; the rest run their normal build and
-   appear from CUPTI (Level 0), so the rest of the step is not perturbed.
-6. **Level gating.** `-DCTAMAP_LEVEL=1` builds the same source with only the Level 1 marks.
+Phase times and accumulated intervals use globaltimer nanoseconds. Every timer depends on a volatile read of the
+reserved zero header word (`Session.zero()` keeps it zero). This prevents a timer from running ahead of a deferred
+CTA barrier; a compiler memory clobber alone did not suffice on H100. `PHASE_AFTER` also depends on its arithmetic
+result. Cycle anchors are retained for diagnostics and legacy parsing, not for converting current phase times.
+Across GPUs, use measured clock offsets rather than raw timer subtraction.
+
+The ordered read has a cost and can change scheduling. Start with a few coarse marks on the kernel under study;
+keep other kernels at Level 0. For loops, use explicit first/last-pass guards when possible, and sample ACC only
+when iteration timing is needed. FIRST/LAST retain a single timestamp but still execute the timer at each call.
+Compare the instrumented build with the unstamped build; the old register-only timer costs do not apply.
 
 `ctamap check-kernel --build` compiles both builds and reports registers, spills (stack), shared memory and CTAs per
 SM; a change of occupancy or of shared memory is an error. Every map's `perturbation` block holds, per stamped
@@ -286,5 +277,3 @@ What remains: about 30 extra instructions per recorded warp at Level 1 (issued b
 many warps per scheduler pay most), the stamp's 4 live registers changing how a latency-bound loop is scheduled
 (`ws_gemm`'s producer), and marks inside short loops: sample those (`CTAMAP_ACC_BEGIN_IF(x, (k & 3) == 0)` ...
 `CTAMAP_ACC_END_IF(x, (k & 3) == 0)`, as `templates/cuda/ws_gemm.cu` does; docs/overhead.md "Level 3 in a K loop").
-
-Current CUDA/CuTe phase timers depend on a volatile read of the reserved zero header word. Keep this word zero (`Session.zero()` does so). This prevents timestamps from running ahead of a deferred CTA barrier; a compiler memory clobber alone is insufficient on the tested H100. `PHASE_AFTER` additionally depends on the supplied arithmetic result. This ordered read adds cost: use selective instrumentation and measure perturbation against an unstamped run.

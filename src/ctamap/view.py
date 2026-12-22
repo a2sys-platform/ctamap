@@ -350,7 +350,7 @@ button,input,select{font:inherit;color:inherit}
 .chip{display:inline-flex;align-items:center;gap:5px;border-radius:12px;padding:2px 9px;background:var(--chip);
  font-size:11px;white-space:nowrap;max-width:520px;overflow:hidden;text-overflow:ellipsis}
 .kc .kn{max-width:230px;overflow:hidden;text-overflow:ellipsis}
-.chip.warn{background:var(--warnbg);color:var(--warn);font-weight:600}
+.chip.warn{background:var(--warnbg);color:var(--warn);font-weight:600;white-space:normal;max-width:100%;overflow-wrap:anywhere}
 #kchips{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:7px;align-items:center}
 #kchips .lab{color:var(--faint);font-size:10px;text-transform:uppercase;letter-spacing:.05em;margin-right:2px}
 .kc{cursor:pointer;border:1px solid transparent}.kc:hover{border-color:var(--line)}.kc.on{border-color:var(--accent)}

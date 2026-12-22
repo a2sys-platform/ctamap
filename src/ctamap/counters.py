@@ -77,7 +77,12 @@ def evidence(c: Mapping) -> dict:
     if not alignment:
         warnings.append("Counter alignment method and error are unreported.")
     elif not isinstance(alignment, Mapping) or alignment.get("verified") is not True:
-        warnings.append("Counter alignment has not been validated.")
+        stamp = alignment.get("stamp_clock") if isinstance(alignment, Mapping) else None
+        bound = stamp.get("error_bound_ns") if isinstance(stamp, Mapping) else None
+        if isinstance(stamp, Mapping) and stamp.get("consistent") is True and type(bound) in (int, float) and 0 <= bound < float("inf"):
+            warnings.append(f"Stamp-clock probe bound ±{bound:g} ns; PM sampling latency and systematic timing error remain unverified.")
+        else:
+            warnings.append("Counter alignment has not been validated.")
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
     if missing:

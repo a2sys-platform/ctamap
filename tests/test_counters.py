@@ -184,3 +184,16 @@ def test_stamped_target_identity_requires_unique_enclosing_activity(tmp_path):
 def test_alignment_method_without_validation_is_not_verified():
     result = counters.evidence({'meta': {'pass': 'same', 'alignment': {'method': 'correlation'}}})
     assert 'Counter alignment has not been validated.' in result['warnings']
+
+
+def test_probe_bound_is_distinguished_from_unverified_pm_latency():
+    alignment = {'method': 'enclosing same-capture stamp probes', 'verified': False,
+                 'stamp_clock': {'consistent': True, 'error_bound_ns': 427}}
+    data = {'meta': {'pass': 'same', 'alignment': alignment}}
+    result = counters.evidence(data)
+    assert result['alignment']['verified'] is False
+    assert '±427 ns' in result['warnings'][0]
+    assert 'PM sampling latency and systematic timing error remain unverified' in result['warnings'][0]
+    for bound in (None, -1, float('nan'), float('inf'), True):
+        alignment['stamp_clock']['error_bound_ns'] = bound
+        assert counters.evidence(data)['warnings'] == ['Counter alignment has not been validated.']

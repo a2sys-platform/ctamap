@@ -2,9 +2,9 @@
 
 **Per-CTA maps of GPU kernel steps.** Kernel durations cannot tell a kernel's work from its waits: at small batch a
 kernel on the critical path often sits idle waiting for its producer, for the producer's data, or for a peer GPU.
-ctamap records the phases of every thread block (CTA) and warp, walks the critical path backward from CTA to CTA, and
-splits every wait into **producer still working** (speed up the producer) or **handoff** (change the
-synchronization). It is the per-CTA map of the µSmith paper (*µSmith: An Agentic Factory for the Fastest Specialized
+ctamap records selected thread blocks (CTAs) and warps alongside activity and hardware counters. Where phase
+marks and dependency edges are available, it walks the critical path and distinguishes **producer still working**
+from **handoff**. Unmarked internal waits remain unknown. It is the per-CTA map of the µSmith paper (*µSmith: An Agentic Factory for the Fastest Specialized
 LLM Serving Engines*, Y. Ding, Q. Su et al., arXiv:2612.02898, 2026; Appendix H, Figure 13) as a standalone,
 runtime-agnostic tool.
 
@@ -100,8 +100,8 @@ extern "C" __global__ void my_kernel(const float* x, float* y, int n CTAMAP_PARA
   float acc = 0.f;
   for (int t = 0; t < n; t += blockDim.x) {            // the main loop
     if (t + threadIdx.x < n) acc += x[blockIdx.x * n + t + threadIdx.x];
-    CTAMAP_PHASE_LAST(mainloop);                       // phase "mainloop" = waited .. the end of the last pass
   }
+  CTAMAP_PHASE_AFTER(mainloop, acc);                    // one mark, tied to the completed arithmetic
   if (threadIdx.x == 0) y[blockIdx.x] = acc;           // the epilogue
   CTAMAP_PHASE(epilogue);                              // phase "epilogue" = mainloop .. here
   CTAMAP_END();
@@ -148,10 +148,12 @@ docs/                  documentation
 0.2.3. Tested on H100 SXM with CUDA 13.0 and CUDA 12.8 (NGC PyTorch 25.01), driver 580. The core needs
 only numpy; GPU features need torch, cuda-python and cupti-python of the same CUDA major version (the `gpu-cu12` /
 `gpu-cu13` extras); PM sampling needs CUPTI's headers (12.6 or later) and a C++ compiler.
-Overhead ([docs/overhead.md](docs/overhead.md), per kernel, v0.2): about 0.06-0.2 µs per stamped launch at Level 1
-(v0.1: 0.3-0.55 µs; +1-4 % on the shipped 8-30 µs kernels, +3.6 % on a 1.8 µs reduction); Level 3 with ACC marks in a
-short K loop +4 % when sampled on every 4th tile (`ws_gemm`, 0.2.1; +11 % on every tile); CUPTI tracing +0.2 %, PM
-sampling +0.4 %. On a real
-8 x H100 decode step of ~770 launches with the v0.1 header: CUPTI alone +0.5 %, every kernel stamped +11 %, the
-studied kernels only about +7 %. Decide on unstamped times.
+Current ordered timers were checked on H100 against independent timestamps at every recorded warp's phase
+starts and ends. The maximum error across three final repetitions was 1.664 µs. Relative to the same workload
+with Level 0 activity tracing, selective coarse Level 3 phases plus FMA/HBM sampling added 4.36–6.68%; full loop
+accumulation added 9.70–14.11%. PM alone added at most 0.43% (small negative measurements were noise).
+These are two synthetic workloads, not DSV end-to-end measurements. Start with Level 0 plus captured graph edges,
+add coarse phases to the kernel under study, and use loop accumulation only when needed. Decide optimization
+keeps on unstamped execution. See [measured evidence](docs/measurements/h100-20261222.json) and
+[overhead details](docs/overhead.md); historical results are not interchangeable with this version.
 License: Apache-2.0 proposed, **pending approval** (see LICENSE). Origins: see NOTICE.

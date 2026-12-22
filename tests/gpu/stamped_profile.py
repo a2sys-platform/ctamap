@@ -1,9 +1,11 @@
 """Installed CLI fixture: selective warp marks plus PM, using the existing producer/consumer kernels."""
+import argparse
 import os
 from pathlib import Path
 import time
 
 import torch
+import torch.multiprocessing as mp
 
 from ctamap import Slot
 from ctamap.session import Session
@@ -18,9 +20,9 @@ def wait(path, seconds=90):
         time.sleep(.002)
 
 
-def main():
+def main(device=0, ready=None):
     run = Path(os.environ['CTAMAP_RUN_DIR'])
-    torch.cuda.set_device(0)
+    torch.cuda.set_device(device)
     source = (Path(__file__).parents[2]/'examples/01_producer_consumer/kernels.cu').read_text()
     scale = Kernel.build(source, 'scale_kernel')
     pc = Kernel.build(source, 'pc_kernel', True, warps=5)
@@ -48,18 +50,44 @@ def main():
         step(False)
     session.zero()
     torch.cuda.synchronize()
-    (run/'ready').touch()
+    if ready is not None:
+        ready.wait(timeout=120)
+    if device == 0:
+        (run/'ready').touch()
     wait(run/f'armed-{os.getpid()}')
     probe.enqueue(stream, 0, 16)
     step(True)
     probe.enqueue(stream, 16, 16)
     torch.cuda.synchronize()
-    session.save_raw(str(run/'focused.raw.json'), extra={
-        'clock_probes': probe.collect(), 'meta': {'device': 0, 'target': 'pc_kernel', 'level': 3}})
+    name = 'focused.raw.json' if ready is None else f'focused.gpu{device}.raw.json'
+    session.save_raw(str(run/name), extra={
+        'clock_probes': probe.collect(), 'meta': {'device': device, 'target': 'pc_kernel', 'level': 3}})
     wait(run/'disarm')
     wait(run/f'done-{os.getpid()}')
     print('SELECTIVE_STAMP_WORKLOAD_PASS')
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--gpus', type=int, default=1)
+    args = parser.parse_args()
+    if not 1 <= args.gpus <= torch.cuda.device_count():
+        parser.error('--gpus exceeds available CUDA devices')
+    if args.gpus == 1:
+        main()
+    else:
+        ctx = mp.get_context('spawn')
+        ready = ctx.Barrier(args.gpus)
+        workers = [ctx.Process(target=main, args=(device, ready)) for device in range(1, args.gpus)]
+        for worker in workers:
+            worker.start()
+        try:
+            main(0, ready)
+        finally:
+            for worker in workers:
+                worker.join(timeout=120)
+                if worker.is_alive():
+                    worker.terminate()
+                    worker.join()
+        if any(worker.exitcode != 0 for worker in workers):
+            raise RuntimeError('a stamped GPU worker failed')
