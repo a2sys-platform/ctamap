@@ -14,17 +14,13 @@
 // One CTAMAP_PHASES / CTAMAP_ROLES list per translation unit: every kernel of the file numbers its phases by that list,
 // so the host Slot of each kernel gives the whole list in the same order. A CTA's main is the lowest recorded warp's.
 //
-// Cost model (stamped build only). Each recorded warp keeps its whole record in ONE 64-bit register per thread:
-// lane L of the warp holds word L of the warp's 32-word record. A mark reads %clock64 (or %globaltimer, also a
-// fixed-latency CS2R read on sm_90) in every lane and keeps it in the one lane that owns the slot (a compare and a
-// PTX select; one ordered read from the reserved zero header word, no atomic or added barrier). CTAMAP_END() writes the record with one coalesced
-// 256-byte store per warp, every lane storing its own word: no shuffle, no lane-dependent branch, no CTA header store
-// (the host takes the CTA's times from its warps). By default (CTAMAP_EARLY=1) CTAMAP_START() also computes the
-// warp's record address and the identity word (magic, CTA id, SM), so the end of the warp is two clock reads, two
-// selects and the store. No barrier is added: warps that exit early just call CTAMAP_END() first.
-// Extra registers: 2 (the record) + 1 (the lane) + 1 (the address, CTAMAP_EARLY=1); ACC needs none more.
-// `ctamap check-kernel --build` reports the real delta. docs/overhead.md has the measured cost and why (v0.1's CTA
-// header - a shuffle, a lane-divergent if/else chain and a second store at every warp's end - was most of it).
+// Cost model (stamped build only). Each warp's 32-word record is held as one 64-bit register per lane.
+// Each mark uses an ordered load from the reserved zero header word followed by a dependent %globaltimer read,
+// then a compare/select into the owning lane. The load prevents a timer from issuing ahead of a deferred barrier;
+// it adds latency and can change scheduling. No new CTA barrier or atomic is added. END stores 256 bytes per warp
+// with one coalesced write. CTAMAP_EARLY=1 computes the address and identity at START. Compiler register allocation
+// and occupancy must be measured with `ctamap check-kernel --build`; compare stamped and unstamped execution.
+// Keep buf[0] zero (Session.zero() does this). Historical overhead tables do not describe this ordered timer.
 // CTA mode (-DCTAMAP_WARPS=1 -DCTAMAP_GUARD=1): warp 0 alone records and the other warps skip every mark; the CTA's
 // start / waited / end are warp 0's (its end is not the CTA's if another warp finishes later), no warp lanes.
 //
@@ -227,7 +223,7 @@ __device__ __forceinline__ St begin(long long* buf) {
 #endif
   return s;
 }
-// the warp's end: two timer reads, then one coalesced store per recorded warp (lane ln writes word ln)
+// The warp end: clock anchor, ordered globaltimer, and one coalesced store (lane ln writes word ln).
 __device__ __forceinline__ void finish(long long* buf, St& s) {
   const long long c = clk();
   const long long g = now(buf);

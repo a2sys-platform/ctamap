@@ -5356,5 +5356,278 @@
         }
       }
     ]
+  },
+  "ordered_all_warp_validation": {
+    "job": "j-325cfa697f00",
+    "package_commit": "b7ef48daa09bb78c55642f1f8bf8d189cdb7a9fa",
+    "status": "passed",
+    "scope": "all eight warps per CTA, both starts and ends, independent globaltimer boundaries and barrier ordering; three repeats; synthetic CUDA, not DSV",
+    "blocks": 792,
+    "threads": 256,
+    "artifact_sha256": "cd95095b14553c6362e26bdc9c56845c974624bceff02449d328f64fa3d3d2da",
+    "runs": [
+      {
+        "clock": {
+          "method": "stamp enclosed by same-execution kernel activity",
+          "samples": 32,
+          "lower_ns": 762009242,
+          "upper_ns": 762010101,
+          "offset_ns": 762009671,
+          "error_bound_ns": 430,
+          "consistent": true,
+          "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+        },
+        "samples": 3151,
+        "overflow": false,
+        "phases": [
+          {
+            "name": "compute0",
+            "start_ns": 1797912403176801559,
+            "end_ns": 1797912403177407479,
+            "mean_pct": {
+              "dram_read_pct": 0.0002392636964050127,
+              "dram_write_pct": 5.050091108884854e-05,
+              "fma_pct": 70.9558805293005,
+              "fmalite_pct": 61.04605654665249,
+              "l2_pct": 0.0011923445415688782,
+              "nvlink_rx_pct": 0.0003664165702268013,
+              "nvlink_tx_pct": 0.00042130032482237434
+            }
+          },
+          {
+            "name": "memory0",
+            "start_ns": 1797912403178178871,
+            "end_ns": 1797912403178613143,
+            "mean_pct": {
+              "dram_read_pct": 34.84832112712859,
+              "dram_write_pct": 35.06963698257488,
+              "fma_pct": 4.333334496724462,
+              "fmalite_pct": 0.0,
+              "l2_pct": 26.669518094629016,
+              "nvlink_rx_pct": 0.0,
+              "nvlink_tx_pct": 0.0
+            }
+          },
+          {
+            "name": "compute1",
+            "start_ns": 1797912403178666231,
+            "end_ns": 1797912403179272823,
+            "mean_pct": {
+              "dram_read_pct": 0.0002650571332057196,
+              "dram_write_pct": 6.253966624806155e-05,
+              "fma_pct": 70.95553111985717,
+              "fmalite_pct": 61.05413626753114,
+              "l2_pct": 0.001155589132040566,
+              "nvlink_rx_pct": 0.00023614769862010854,
+              "nvlink_tx_pct": 0.000312926251427523
+            }
+          },
+          {
+            "name": "memory1",
+            "start_ns": 1797912403180044503,
+            "end_ns": 1797912403180478039,
+            "mean_pct": {
+              "dram_read_pct": 34.923197333976844,
+              "dram_write_pct": 34.8778310944189,
+              "fma_pct": 4.342884519626505,
+              "fmalite_pct": 0.0,
+              "l2_pct": 26.730076463017255,
+              "nvlink_rx_pct": 0.00019949995221118749,
+              "nvlink_tx_pct": 0.00025049388233131236
+            }
+          }
+        ],
+        "warp_boundary_max_error_ns": 1376,
+        "barrier_order_margin_ns": [
+          1184,
+          1216,
+          1152
+        ],
+        "stamp_barrier_order_margin_ns": [
+          928.0,
+          928.0,
+          928.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        }
+      },
+      {
+        "clock": {
+          "method": "stamp enclosed by same-execution kernel activity",
+          "samples": 32,
+          "lower_ns": 761998796,
+          "upper_ns": 761999657,
+          "offset_ns": 761999226,
+          "error_bound_ns": 431,
+          "consistent": true,
+          "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+        },
+        "samples": 3226,
+        "overflow": false,
+        "phases": [
+          {
+            "name": "compute0",
+            "start_ns": 1797912413227808202,
+            "end_ns": 1797912413228414538,
+            "mean_pct": {
+              "dram_read_pct": 0.0004912396523653411,
+              "dram_write_pct": 3.771846388186169e-05,
+              "fma_pct": 70.95599310320517,
+              "fmalite_pct": 61.04643971777124,
+              "l2_pct": 0.0014427367397090991,
+              "nvlink_rx_pct": 9.509192536424961e-05,
+              "nvlink_tx_pct": 9.43506136874721e-05
+            }
+          },
+          {
+            "name": "memory0",
+            "start_ns": 1797912413229185802,
+            "end_ns": 1797912413229617002,
+            "mean_pct": {
+              "dram_read_pct": 34.86103259750385,
+              "dram_write_pct": 34.98733224858233,
+              "fma_pct": 4.3365798580150505,
+              "fmalite_pct": 0.0,
+              "l2_pct": 26.68763110984391,
+              "nvlink_rx_pct": 0.00019847756036052867,
+              "nvlink_tx_pct": 0.00025186090893838524
+            }
+          },
+          {
+            "name": "compute1",
+            "start_ns": 1797912413229672746,
+            "end_ns": 1797912413230278410,
+            "mean_pct": {
+              "dram_read_pct": 0.002700609500723131,
+              "dram_write_pct": 0.0006304765280835859,
+              "fma_pct": 70.95610851159108,
+              "fmalite_pct": 61.044654008759245,
+              "l2_pct": 0.00214366326805505,
+              "nvlink_rx_pct": 0.0003511694222689511,
+              "nvlink_tx_pct": 0.00041761885742434444
+            }
+          },
+          {
+            "name": "memory1",
+            "start_ns": 1797912413231050346,
+            "end_ns": 1797912413231481098,
+            "mean_pct": {
+              "dram_read_pct": 35.00762663286278,
+              "dram_write_pct": 34.95735845761373,
+              "fma_pct": 4.352814996824059,
+              "fmalite_pct": 0.0,
+              "l2_pct": 26.79092642664645,
+              "nvlink_rx_pct": 0.0002906710489313881,
+              "nvlink_tx_pct": 0.00036454419796349684
+            }
+          }
+        ],
+        "warp_boundary_max_error_ns": 1280,
+        "barrier_order_margin_ns": [
+          1152,
+          1184,
+          1120
+        ],
+        "stamp_barrier_order_margin_ns": [
+          928.0,
+          928.0,
+          896.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        }
+      },
+      {
+        "clock": {
+          "method": "stamp enclosed by same-execution kernel activity",
+          "samples": 32,
+          "lower_ns": 761989145,
+          "upper_ns": 761990005,
+          "offset_ns": 761989575,
+          "error_bound_ns": 430,
+          "consistent": true,
+          "scope": "constant offset over calibration window; excludes CUPTI timestamp systematic error"
+        },
+        "samples": 3203,
+        "overflow": false,
+        "phases": [
+          {
+            "name": "compute0",
+            "start_ns": 1797912423440043191,
+            "end_ns": 1797912423440649111,
+            "mean_pct": {
+              "dram_read_pct": 0.0002844589772806727,
+              "dram_write_pct": 2.498751933001978e-05,
+              "fma_pct": 70.95560174243685,
+              "fmalite_pct": 61.052151442031615,
+              "l2_pct": 0.0011863589474516805,
+              "nvlink_rx_pct": 0.00031883083092448686,
+              "nvlink_tx_pct": 0.00034392140355715494
+            }
+          },
+          {
+            "name": "memory0",
+            "start_ns": 1797912423441421847,
+            "end_ns": 1797912423441851831,
+            "mean_pct": {
+              "dram_read_pct": 34.89947471714915,
+              "dram_write_pct": 35.025529932954555,
+              "fma_pct": 4.341169613710759,
+              "fmalite_pct": 1.2725953115348955e-07,
+              "l2_pct": 26.71490600858892,
+              "nvlink_rx_pct": 0.0,
+              "nvlink_tx_pct": 0.0
+            }
+          },
+          {
+            "name": "compute1",
+            "start_ns": 1797912423441908023,
+            "end_ns": 1797912423442514327,
+            "mean_pct": {
+              "dram_read_pct": 0.0022818676938662066,
+              "dram_write_pct": 0.0008197628617820457,
+              "fma_pct": 70.95610170408834,
+              "fmalite_pct": 61.04634410103627,
+              "l2_pct": 0.001749538450642398,
+              "nvlink_rx_pct": 0.000282305560222196,
+              "nvlink_tx_pct": 0.0003555291710005389
+            }
+          },
+          {
+            "name": "memory1",
+            "start_ns": 1797912423443286775,
+            "end_ns": 1797912423443719063,
+            "mean_pct": {
+              "dram_read_pct": 34.91893397534135,
+              "dram_write_pct": 34.864412425790796,
+              "fma_pct": 4.341946970210015,
+              "fmalite_pct": 0.0,
+              "l2_pct": 26.725130856852175,
+              "nvlink_rx_pct": 6.563977265431827e-05,
+              "nvlink_tx_pct": 6.563977265431827e-05
+            }
+          }
+        ],
+        "warp_boundary_max_error_ns": 1248,
+        "barrier_order_margin_ns": [
+          1184,
+          1184,
+          1120
+        ],
+        "stamp_barrier_order_margin_ns": [
+          928.0,
+          928.0,
+          896.0
+        ],
+        "hot_time_outside_phase": {
+          "fma_pct": 0.0,
+          "dram_read_pct": 0.0
+        }
+      }
+    ],
+    "cute_frontend": "{\n \"cute\": {\n  \"ctas\": 512,\n  \"missing\": 0,\n  \"bad_order\": 0,\n  \"clock_ghz\": 1.918,\n  \"span_us\": 3.584,\n  \"warp_rows\": 2048,\n  \"name\": \"cute\",\n  \"roles\": [\n   0\n  ],\n  \"warps_with_named_phases\": 2048,\n  \"path_us\": 3.584\n }\n}\nFRONTENDS_OK\n"
   }
 }

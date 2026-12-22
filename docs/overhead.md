@@ -1,5 +1,8 @@
 # Measured overhead
 
+Current timing note (2026-12-22): the historical tables below precede the ordered phase timer. Direct cycle-to-time conversion failed under changing frequency, and direct globaltimer reads could issue ahead of deferred barriers. Current CUDA/CuTe marks use globaltimer ns dependent on a volatile header-word load. H100 all-warp boundary validation passed three repetitions (maximum1.376us; `j-325cfa697f00`). The added load changes instrumentation cost; do not apply the historical overhead percentages to this implementation. Current evidence is in `measurements/h100-20261222.json`.
+
+
 Stamps change what they measure; this page says by how much, for each level and for the design choices behind the
 kernel-side code. Every map also carries its own measurement (`perturbation`), so these numbers are a guide, not a
 correction.

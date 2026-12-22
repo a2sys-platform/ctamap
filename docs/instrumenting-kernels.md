@@ -20,7 +20,7 @@ carries the measured perturbation (see [Overhead model](#overhead-model)).
 | 0 | nothing (closed or library kernels: cuBLAS, NCCL, ...) | the kernel's start and end from CUPTI, one bar on the critical path, counter strips on the same axis | none in the kernel; CUPTI activity tracing |
 | 1 | `CTAMAP_START`, `CTAMAP_WAITED`, `CTAMAP_END` (+ optional `CTAMAP_MAIN`) | per CTA: start, released, end; the walk splits every wait into *producer still working* vs *handoff* and finds SM-slot waits; no-compute bands | 3 `%globaltimer` + 3 `%clock64` reads per warp, one 256-byte store per recorded warp; about 0.06-0.2 µs per launch (v0.1: 0.3-0.55 µs) |
 | 2 | + `CTAMAP_ROLE(name)` per warp | CTAs grouped into jobs (Figure 13 rows), thick compute lane vs thin loader lane | one select per warp |
-| 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one `%globaltimer` read + compare + select per mark, no memory access |
+| 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one ordered header-word load + dependent `%globaltimer` read + compare/select per mark |
 
 Start with Level 0 and the captured dependency graph. Add Level 3 only to the kernel under study, and Level 1-2
 to its producer or consumer when a specific wait or warp-role question needs those marks. A whole-step CTA map
@@ -286,3 +286,5 @@ What remains: about 30 extra instructions per recorded warp at Level 1 (issued b
 many warps per scheduler pay most), the stamp's 4 live registers changing how a latency-bound loop is scheduled
 (`ws_gemm`'s producer), and marks inside short loops: sample those (`CTAMAP_ACC_BEGIN_IF(x, (k & 3) == 0)` ...
 `CTAMAP_ACC_END_IF(x, (k & 3) == 0)`, as `templates/cuda/ws_gemm.cu` does; docs/overhead.md "Level 3 in a K loop").
+
+Current CUDA/CuTe phase timers depend on a volatile read of the reserved zero header word. Keep this word zero (`Session.zero()` does so). This prevents timestamps from running ahead of a deferred CTA barrier; a compiler memory clobber alone is insufficient on the tested H100. `PHASE_AFTER` additionally depends on the supplied arithmetic result. This ordered read adds cost: use selective instrumentation and measure perturbation against an unstamped run.

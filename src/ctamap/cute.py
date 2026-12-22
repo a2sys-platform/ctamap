@@ -19,7 +19,7 @@ tensor (the kernel's last argument, the launch's slice of ``Session``'s buffer):
     st.main(gS)                       after the main loads were consumed (optional)
     st.end(gS)                        last statement of every warp that records (no barrier)
 
-Cost model (direct mode): each phase mark is one ``%globaltimer`` read and one 8-byte store by lane 0 of each recorded warp
+Cost model (direct mode): each phase mark is an ordered header-word load, a dependent ``%globaltimer`` read and one 8-byte store by lane 0 of each recorded warp
 (``start`` / ``waited`` / ``end`` add a ``%globaltimer`` read and store; ``end`` also stores the warp's identity
 word: magic, CTA id, %smid), so keep marks out of hot loops or use ``phase_if`` with a predicate that is true once.
 No CTA header is written (the host takes the CTA's times from its warps), so no thread stores more than its warp's
