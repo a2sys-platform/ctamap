@@ -438,3 +438,24 @@ def test_launch_without_release_keeps_duration_only(cupti):
     job = detail["jobs"][0]
     assert job["first_waited"] is None
     assert not any(r["phase"] == "work" for r in job["cta_spans"])
+
+
+@pytest.mark.parametrize("ref_sm, other_sm, expected", [
+    (2, 2, (1, 1, 1)), (1, 2, (1, 0, 1)), (None, 2, (1, None, 1)),
+    (2, -1, (1, None, None)), (2, None, (None, None, None)), (None, None, (None, None, None)),
+])
+def test_during_distinguishes_launch_overlap_from_shared_residency(ref_sm, other_sm, expected):
+    m = small_map()
+    a, b = m["nodes"][:2]
+    m["nodes"] = [a, b]
+    for n, sm, start in [(a, ref_sm, 5), (b, other_sm, 2)]:
+        n["ctas"] = ([[0, sm, start, start, None, start + 10]] if sm is not None
+                     else [[-1, -1, start, start, None, start + 10]])
+        if sm is None:
+            n["source"] = "cupti"
+    d = Q.launches(m, Q.Filter(), during=a["name"])
+    row, = d["rows"]
+    o = row["overlap"]
+    assert o["overlap_us"] == 7
+    assert (o["live_at_start"], o["shared_sms"], o["sms"]) == expected
+    assert "7.00" in Q.render_launches(d)

@@ -145,7 +145,8 @@ records; for a CUPTI-only launch the grid's CTA count), `source` (`stamp` | `cup
 - the previous launch's end in issue order), `prev`, `on_path_us`, `path` (`work`, `handoff`, `slot`, `launch`,
 `producer_working`, or null), `perturbed`, optional `skew` (`spread_us`, `last_rank`, `first_rank`), optional
 `counters` (label -> `mean`, `min` over [start, end]), optional `overlap` (`--during`: `overlap_us`, `live_at_start`,
-`shared_sms`, `sms`). With `--by`: `n_groups`, `groups`: `key`, `launches`, `ctas_med`, `us_sum`, `us_med`, `us_p90`,
+`shared_sms`, `sms`). Launch spans can overlap without shared residency. Missing CTA or SM evidence gives
+`null` for the affected counts; only measured absence is zero. With `--by`: `n_groups`, `groups`: `key`, `launches`, `ctas_med`, `us_sum`, `us_med`, `us_p90`,
 `us_max`, `released_med`, `on_path_us`, `on_path_launches`, `path_wait_us`, `producer_working_us`, `after_prev_med`,
 optional `skew` (`n`, `spread_med`, `spread_max`, `last_rank_counts`), optional `counters`.
 

@@ -284,7 +284,9 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
         sp = node_span(dn)
         if sp is None:
             raise KeyError(f"{during} has no CTA records")
-        dur = {"name": during, "start": sp[0], "end": sp[3], "ctas": [c for c in dn["ctas"] if c[2] is not None]}
+        dur = {"name": during, "start": sp[0], "end": sp[3],
+               "ctas": [] if MI.is_cupti_only(dn) else
+               [c for c in dn["ctas"] if c[2] is not None and c[5] is not None]}
     nth = Counter()
     rows, prev_end, prev_name = [], None, None
     for i, n in enumerate(nodes):
@@ -338,7 +340,7 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
         if ov:
             row.update(ov.over([(s0, e1)]))
         if dur is not None:
-            row["overlap"] = _overlap(dur, cs)
+            row["overlap"] = _overlap(dur, [] if cupti else cs, s0, e1)
         rows.append(row)
     out = {"schema": "ctamap.launches/1", "map": map_head(m), "filter": flt.to_json(), "units": "us",
            "note": caveat(m, flt.window), "during": ({"name": during, "start": _r(dur["start"]), "end": _r(dur["end"])}
@@ -375,21 +377,23 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
     return out
 
 
-def _overlap(dur: Mapping, cs: Sequence) -> dict:
+def _overlap(dur: Mapping, cs: Sequence, s0: float, e1: float) -> dict:
+    # Activity-only launches carry one synthetic interval, not a resident CTA.
     a, b = dur["start"], dur["end"]
-    s0, e1 = min(c[2] for c in cs), max(c[5] for c in cs)
+    result = {"overlap_us": _r(max(0.0, min(b, e1) - max(a, s0))),
+              "live_at_start": sum(c[2] <= a < c[5] for c in cs) if cs else None,
+              "shared_sms": None, "sms": None}
+    if not cs or any(c[1] is None or c[1] < 0 for c in cs):
+        return result
+    result["sms"] = len({c[1] for c in cs})
+    if not dur["ctas"] or any(c[1] is None or c[1] < 0 for c in dur["ctas"]):
+        return result
     mine: dict = defaultdict(list)
     for c in dur["ctas"]:
         mine[c[1]].append((c[2], c[5]))
-    shared = set()
-    for c in cs:
-        for x0, x1 in mine.get(c[1], ()):
-            if c[5] > x0 and c[2] < x1:
-                shared.add(c[1])
-                break
-    return {"overlap_us": _r(max(0.0, min(b, e1) - max(a, s0))),
-            "live_at_start": sum(1 for c in cs if c[2] <= a < c[5]),
-            "shared_sms": len(shared), "sms": len({c[1] for c in cs})}
+    result["shared_sms"] = len({c[1] for c in cs if any(
+        c[5] > x0 and c[2] < x1 for x0, x1 in mine.get(c[1], ()))})
+    return result
 
 
 def _timing_counts(rows):
@@ -446,9 +450,9 @@ def render_launches(d: Mapping) -> str:
          "launch + skew); wait = handoff + slot + launch + skew"]
     if d.get("during"):
         du = d["during"]
-        L.append(f"during: {du['name']} [{du['start']}, {du['end']}]: launches with CTAs in that interval; ovl = "
+        L.append(f"during: {du['name']} [{du['start']}, {du['end']}]: overlapping launch spans; ovl = "
                  "overlap of the launch spans µs, live = CTAs resident at its first start, shr = SMs where a CTA of "
-                 "both ran at the same time / SMs used")
+                 "both ran at the same time / SMs used; - = unmeasured")
     t = d["totals"]
     L.append(f"matched: {t['launches']} launches, us sum {t['us_sum']} (launches overlap: not additive), on the path "
              f"{t['on_path_us']} µs ({t['on_path_pct']}% of the span)")
@@ -505,7 +509,8 @@ def render_launches(d: Mapping) -> str:
                  f"{_f(r['after_prev_us'], '8.2f', 8)} {r['on_path_us']:>8.2f} {wait:>7.2f}"
                  + (f" {_f(s.get('spread_us'), '8.2f', 8)} {'-' if s.get('last_rank') is None else s['last_rank']:>4}"
                     if sk else "")
-                 + (f" {o['overlap_us']:>7.2f} {o['live_at_start']:>5} {o['shared_sms']:>4}/{o['sms']:<4}" if ov else "")
+                 + (f" {o['overlap_us']:>7.2f} {_f(o['live_at_start'], '5d', 5)} "
+                    f"{_f(o['shared_sms'], '4d', 4)}/{_f(o['sms'], '<4d', 4)}" if ov else "")
                  + (_counter_cells(r, clabs) if clabs else ""))
     L += _more(d["n_rows"], len(rows))
     if any(r.get("perturbed") for r in rows):
