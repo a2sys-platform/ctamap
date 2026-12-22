@@ -46,6 +46,17 @@ def test_only_unique_focused_launch_inherits_invocation_stream():
     assert view.launch_lanes({"meta": {"rank": 2}, "nodes": m["nodes"]})[0][0]["device"] is None
 
 
+def test_role_rows_keep_each_critical_cta_on_its_own_job():
+    m = small_map()
+    node = m["nodes"][4]
+    node["jobs"] = {f"task{i}": str(i) for i in range(8)}
+    node["ctas"] = [[i, 5, 740.0, 750.0, None, 760.0 + i] for i in range(8)]
+    m["path"].append({"kind": "work", "node": node["name"], "cta": 7, "start": 760., "end": 767.})
+    jobs = view.view_model(m)["nodes"][4]["jobs"]
+    assert len(jobs) == 8
+    assert {j["role"]: j["path_ctas"] for j in jobs if j["path_ctas"]} == {"task0": [0], "task7": [7]}
+
+
 def test_perfetto_trace():
     t = perfetto.to_trace(small_map())
     ev = t["traceEvents"]
@@ -101,6 +112,7 @@ def test_viewer_rows_strips_and_phases():
     w13 = next(n for n in vm["nodes"] if n["name"] == "layers.12.ffn.moe.w13")
     # 3 CTAs with warp records (one role set) + 1401 without: one row, as Figure 13 draws it
     assert len(w13["jobs"]) == 1 and w13["jobs"][0]["n"] == 1404 and "warp records" in w13["jobs"][0]["note"]
+    assert w13["jobs"][0]["role"] == "compute + epilogue *"
     assert sorted(w13["jobs"][0]["path_ctas"]) == [449, 616, 1093]
     rep = w13["jobs"][0]["reps"][0]
     assert [p[0] for p in rep["ph"]["compute"]][:3] == ["waited", "plan", "mma"]

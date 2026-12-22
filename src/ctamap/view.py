@@ -1,7 +1,7 @@
 """Interactive, self-contained HTML viewer of a map (no network access: data, script and styles are inline).
 
 What it shows (docs/reading-a-map.md, µSmith Figures 5 and 13): time left to right; a critical-path ribbon (wait type
-and kernel); lanes by GPU, process and stream, packing overlaps within each stream; per lane one row per
+and kernel); rows by CTA role set, with GPU and stream as secondary labels; per lane one row per
 *job* (CTAs whose warps have the same roles: Figure 13's rows); the job's light band spans its CTAs, the thick lane is
 the compute warps and the thin lane the loader warps of the CTA on the critical path, colored by phase where warp records
 exist; the critical path in red with µs per segment; waits hatched (gray: producer still working, orange: handoff,
@@ -192,7 +192,16 @@ def launch_lanes(m, whole=None):
     return lanes, {name: index[key] for name, key in keys.items()}
 
 
-def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, max_rep: int = 3,
+def role_label(node, job):
+    if MI.is_cupti_only(node):
+        return "Kernel only"
+    role = job["job"]
+    if role in ("all", "unrecorded"):
+        return "All CTAs" if role == "all" else "Role not recorded"
+    return role.replace("+", " + ") + (" *" if job.get("note") else "")
+
+
+def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: int = 3,
                ranks: Optional[Mapping] = None, title: str = "ctamap") -> dict:
     whole = whole or m
     names = [n["name"] for n in m["nodes"]]
@@ -225,7 +234,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
             jobs_all = _merge_unrecorded(n, MI.cta_jobs(n))
             for jn, j in enumerate(jobs_all):
                 ids = set(j["ids"])
-                if jn >= max_jobs:  # jobs past the drawn ones: their path CTAs go to the last drawn row
+                if max_jobs and jn >= max_jobs:  # jobs past the drawn ones: their path CTAs go to the last drawn row
                     jobs[-1]["path_ctas"] += [c for c in dict.fromkeys(pcs) if c in ids]
                     continue
                 rep = [c for c in dict.fromkeys(pcs) if c in ids][:max_rep]
@@ -243,7 +252,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
                                  "croles": cw.get("roles", []), "ph": ph})
-                jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
+                jobs.append({"job": j["job"], "role": role_label(n, j), "ctas": j["ctas"], "n": j["n"], "s": _r(j["first_start"]),
                              "note": j.get("note", ""),
                              "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps,
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
@@ -464,7 +473,7 @@ tr.warn td{color:var(--warn)}
   <span class="sbox"><input id="q" placeholder="jump to launch (name or kind) - Enter" autocomplete="off" spellcheck="false">
    <span class="n" id="qn"></span><button id="q-prev" title="previous match (shift+Enter)">&#8249;</button><button id="q-next" title="next match (Enter)">&#8250;</button></span>
   <span class="sep"></span>
-  <label title="Maximum overlap rows within each GPU / process / stream">rows/stream &le; <select id="tracks"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option>
+  <label title="Maximum overlap rows per CTA role on each stream">rows/role &le; <select id="tracks"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option>
 <option>32</option></select></label>
   <label><input type="checkbox" id="c-gpus">every GPU's strips</label>
   <label><input type="checkbox" id="c-warps">warp rows</label>
@@ -668,22 +677,27 @@ function room(occ,x0,xmax){let m=xmax;for(const [a,b] of occ){if(a<=x0&&b>x0)ret
 // the first place at or after x0 (before xmax) with room for minw px; else the widest place; [x, width]
 function spot(occ,x0,xmax,minw){const cs=[x0,...occ.map(o=>o[1]).filter(b=>b>x0&&b<xmax)].sort((a,b)=>a-b);let best=[x0,0];
  for(const c of cs){const w=room(occ,c,xmax);if(w>=minw)return [c,w];if(w>best[1])best=[c,w];}return best;}
-function pack(ids,cap){const order=ids.slice().sort((a,b)=>D.nodes[a].s-D.nodes[b].s||a-b),ends=[],rowOf={},maxJ=[];
- for(const i of order){const n=D.nodes[i];let r=ends.findIndex(e=>e<=n.s);
-  if(r<0){if(ends.length<Math.max(1,cap)){r=ends.length;ends.push(-Infinity);maxJ.push(1);}
+function pack(ids,cap,items=D.nodes){
+ const order=ids.slice().sort((a,b)=>items[a].s-items[b].s||a-b),ends=[],rowOf={};
+ for(const i of order){const n=items[i];let r=ends.findIndex(e=>e<=n.s);
+  if(r<0){if(ends.length<Math.max(1,cap)){r=ends.length;ends.push(-Infinity);}
    else{r=0;for(let k=1;k<ends.length;k++)if(ends[k]<ends[r])r=k;}}
-  ends[r]=Math.max(ends[r],n.e);rowOf[i]=r;maxJ[r]=Math.max(maxJ[r],n.jobs.length);}
- return {rowOf,n:ends.length,maxJ};}
+  ends[r]=Math.max(ends[r],n.e);rowOf[i]=r;}
+ return {rowOf,n:ends.length};}
 function launchRows(ids,cap){
- const groups=D.lanes.map(()=>[]),rowOf={},maxJ=[],lanes=[];
- for(const i of ids)groups[D.nodes[i].lane].push(i);
- groups.forEach((group,lane)=>{
-  if(!group.length)return;
-  const pk=pack(group,cap);
-  for(const i of group)rowOf[i]=lanes.length+pk.rowOf[i];
-  for(const h of pk.maxJ){lanes.push(D.lanes[lane]);maxJ.push(h);}
- });
- return {rowOf,n:lanes.length,maxJ,lanes};
+ const groups=new Map(),items=[],rows=[];
+ for(const i of ids){const n=D.nodes[i];
+  for(const j of n.jobs){
+   const key=JSON.stringify([j.role,n.lane]);
+   if(!groups.has(key))groups.set(key,{role:j.role,lane:n.lane,ids:[]});
+   groups.get(key).ids.push(items.length);items.push({i,j,s:j.s,e:j.e});
+  }}
+ for(const group of [...groups.values()].sort((a,b)=>a.role.localeCompare(b.role)||a.lane-b.lane)){
+  const pk=pack(group.ids,cap,items);
+  for(const id of group.ids)items[id].r=rows.length+pk.rowOf[id];
+  for(let r=0;r<pk.n;r++)rows.push(group);
+ }
+ return {items,rows,n:rows.length};
 }
 function laneText(n){const l=D.lanes[n.lane];return l.label+(l.pid==null?"":" · PID "+l.pid);}
 let showGpus=false,showWarps=D.warps.length<=24,ready=false;
@@ -717,7 +731,7 @@ function draw(){
  const hasPath=D.path.length>0;
  if(hasPath){L.path=y;y+=GH;if(!COLL.path){L.rib=y;y+=10+3+14+3+7+8;}}
  L.launches=y;y+=GH;const rowY=[];
- if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){rowY.push(y);y+=NAMEH+PK.maxJ[r]*JOBH+ROWGAP;}if(!PK.n)y+=18;}
+ if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){rowY.push(y);y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
  const lanesTop=L.launches+GH,lanesBottom=y;
  const cn=D.counters,rc=D.rank_counters;
  const sh=l=>FLAT.has(l)?FLATH:(l==="dram_read_pct"?36:STRIPH);
@@ -767,8 +781,8 @@ function draw(){
    ctx.fillStyle=T.amber;for(const [a,b] of D.gaps)if(vis(a,b)){const x=clipL(X(a)),w=Math.max(clipR(X(b))-x,.6);ctx.fillRect(x,ny,w,7);
     hits.push({x,y:ny,w:Math.max(w,1),h:7,z:3,tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}}}
  // ---- launches group
- groupHead(L.launches,W,"launches","Launches",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
-  " · GPU / stream"+(PK.lanes.some(l=>l.device==null||l.stream==null)?" · ? = not recorded":""),!COLL.launches);
+ groupHead(L.launches,W,"launches","Launches · CTA roles",visN.length+" of "+D.nodes.length+" in view · "+PK.n+" row"+(PK.n===1?"":"s")+
+  " · thick: compute · thin: loader"+(PK.rows.some(g=>g.role.endsWith(" *"))?" · * inferred from recorded CTAs":""),!COLL.launches);
  const rowpos={},rowof={},occ=rowY.map(()=>[]);
  if(!COLL.launches){
  // amber bands over the lanes and this GPU's strips
@@ -777,36 +791,39 @@ function draw(){
   ctx.fillRect(x,lanesTop,w,lanesBottom-lanesTop);hits.push({x,y:lanesTop,w,h:lanesBottom-lanesTop,z:0,
   tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+D.shift)+", "+f2(b+D.shift)+"]"});}
  ctx.globalAlpha=1;
- for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const lane=PK.lanes[r];
-  ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(lane.label,12,rowY[r]+12,LEFT-20);
-  if(lane.pid!=null){ctx.fillStyle=T.muted;ctx.font=fnt(10);ctx.fillText("PID "+lane.pid,12,rowY[r]+25); }}
+ for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const g=PK.rows[r],lane=D.lanes[g.lane];
+  ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(fitText(g.role,LEFT-20),12,rowY[r]+12);
+  ctx.fillStyle=T.muted;ctx.font=fnt(10);
+  const sub=lane.device==null&&lane.stream==null?"":lane.label;
+  const label=[sub,lane.pid==null?"":"PID "+lane.pid].filter(Boolean).join(" · ");
+  if(label)ctx.fillText(label,12,rowY[r]+26,LEFT-20);
+  hits.push({x:0,y:rowY[r],w:LEFT,h:NAMEH+JOBH,z:1,tip:g.role+"\n"+(label||"GPU and stream not recorded")});}
  ctx.font=fnt(10);
  // narrow launches (no highlight active) go to 3-px buckets per row, each drawn in its dominant kind color
  const AGG=!chain&&!hl,BK=3,buckets=rowY.map(()=>new Map());
- for(const i of visN){const n=D.nodes[i],r=PK.rowOf[i],y0=rowY[r]+NAMEH;const dim=isDim(i),A=dim?.22:1;
-  ctx.globalAlpha=A;const compact=(n.e-n.s)*pxu<COMPACT;
-  if(compact&&AGG&&n.jobs.length===1&&selNode!==i){const j=n.jobs[0];
+ for(const {i,j,r} of PK.items){const n=D.nodes[i],y0=rowY[r]+NAMEH;const dim=isDim(i),A=dim?.22:1;
+  ctx.globalAlpha=A;const compact=(j.e-j.s)*pxu<COMPACT;
+  if(compact&&AGG&&selNode!==i){
    for(const c of j.path_ctas||[])if(rowpos[i+":"+c]==null){rowpos[i+":"+c]=y0;rowof[i+":"+c]=r;}
    for(const rp of j.reps){rowpos[i+":"+rp.cta]=y0;rowof[i+":"+rp.cta]=r;}
    if(!vis(j.s,j.e))continue;const xa=clipL(X(j.s)),xb=Math.max(clipR(X(j.e)),xa+.6),M=buckets[r];
    for(let b=Math.floor((xa-LEFT)/BK);b<=Math.floor((xb-LEFT-1e-9)/BK);b++){const ov=Math.min(xb,LEFT+(b+1)*BK)-Math.max(xa,LEFT+b*BK);
     if(ov<=0)continue;let m=M.get(b);if(!m){m={};M.set(b,m);}m[n.color]=(m[n.color]||0)+ov;}
    hits.push({x:xa-1,y:y0,w:xb-xa+2,h:THICK+THIN,z:1,node:i,tip:nodeTip(n)+"\njob "+j.job+": CTAs "+j.ctas+" ("+j.n+")"});continue;}
-  n.jobs.forEach((j,k)=>{const y=y0+k*JOBH;for(const c of j.path_ctas||[])if(rowpos[i+":"+c]==null){rowpos[i+":"+c]=y;rowof[i+":"+c]=r;}
+  const y=y0;for(const c of j.path_ctas||[])if(rowpos[i+":"+c]==null){rowpos[i+":"+c]=y;rowof[i+":"+c]=r;}
    if(compact){for(const rp of j.reps){rowpos[i+":"+rp.cta]=y;rowof[i+":"+rp.cta]=r;}
-    if(!vis(j.s,j.e))return;const xa=clipL(X(j.s)),xb=clipR(X(j.e));ctx.fillStyle=n.color;ctx.globalAlpha=A*.9;
+    if(!vis(j.s,j.e))continue;const xa=clipL(X(j.s)),xb=clipR(X(j.e));ctx.fillStyle=n.color;ctx.globalAlpha=A*.9;
     ctx.fillRect(xa,y,Math.max(xb-xa,.8),THICK+THIN+1);ctx.globalAlpha=A;
-    hits.push({x:xa-1,y,w:Math.max(xb-xa,1)+2,h:THICK+THIN,z:1,node:i,tip:nodeTip(n)+"\njob "+j.job+": CTAs "+j.ctas+" ("+j.n+")"});return;}
-   if(vis(j.s,j.e)){
+    hits.push({x:xa-1,y,w:Math.max(xb-xa,1)+2,h:THICK+THIN,z:1,node:i,tip:nodeTip(n)+"\njob "+j.job+": CTAs "+j.ctas+" ("+j.n+")"});}else if(vis(j.s,j.e)){
     if(j.w>j.s){ctx.fillStyle=T.wait;ctx.fillRect(clipL(X(j.s)),y,Math.max(clipR(X(j.w))-clipL(X(j.s)),0),THICK);}
     ctx.fillStyle=n.color;ctx.globalAlpha=A*.3;const xa=clipL(X(j.w));
     ctx.fillRect(xa,y,Math.max(clipR(X(j.e))-xa,.5),THICK+THIN+1);ctx.globalAlpha=A;
-    hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:THICK+THIN,z:1,node:i,tip:n.name+" ("+n.kind+")\n"+
+    hits.push({x:xa,y,w:Math.max(X(j.e)-xa,2),h:THICK+THIN,z:1,node:i,tip:laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+
      "job "+j.job+": CTAs "+j.ctas+" ("+j.n+")"+(j.note?" - "+j.note:"")+"\nfirst start "+f2(j.s)+", first released "+
      f2(j.w)+", last end "+f2(j.e)+" µs\ngrid "+JSON.stringify(n.grid)+", "+n.nt+
      (n.source==="cupti"?"\nOPAQUE: CUPTI interval only (no stamps: waits inside it count as work)":
       n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED: stamped duration moved over the threshold":"")+"\nclick: details"});}
-   for(const rp of j.reps){rowpos[i+":"+rp.cta]=y;rowof[i+":"+rp.cta]=r;if(!vis(rp.s,rp.e))continue;
+   if(!compact)for(const rp of j.reps){rowpos[i+":"+rp.cta]=y;rowof[i+":"+rp.cta]=r;if(!vis(rp.s,rp.e))continue;
     if(rp.w!=null&&rp.w>rp.s){ctx.fillStyle=T.res;ctx.fillRect(clipL(X(rp.s)),y,Math.max(clipR(X(rp.w))-clipL(X(rp.s)),0),THICK);}
     const named=a=>a&&a.some(q=>!["waited","main","end"].includes(q[0]))?a:null;  // opaque lanes keep the kind color
     const cph=named(rp.ph&&rp.ph.compute),lph=named(rp.ph&&rp.ph.loader);
@@ -830,13 +847,12 @@ function draw(){
      hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+
       rp.lroles.join(", ")+") of "+n.name+" CTA "+rp.cta+": "+f2(rp.ls)+" .. "+f2(rp.le)+" µs"});}
     if(n.flag){ctx.strokeStyle=T.perturb;ctx.lineWidth=1.5;ctx.strokeRect(X(rp.s),y-.5,Math.max(X(rp.e)-X(rp.s),1),THICK+1);}
-    hits.push({x:X(rp.s),y,w:Math.max(X(rp.e)-X(rp.s),2),h:THICK,z:2,node:i,tip:rp.cta<0?n.name+": CUPTI interval "+
+    hits.push({x:X(rp.s),y,w:Math.max(X(rp.e)-X(rp.s),2),h:THICK,z:2,node:i,tip:laneText(n)+"\n"+j.role+" · "+(rp.cta<0?n.name+": CUPTI interval "+
      f2(rp.s)+" .. "+f2(rp.e)+" µs ("+n.nt+"; no CTA records)\nclick: details":n.name+" CTA "+rp.cta+" (SM "+rp.sm+")\n"+
      "start "+f2(rp.s)+", released "+f2(rp.w)+", main "+f2(rp.m)+", end "+f2(rp.e)+" µs\nwait "+f2((rp.w||rp.s)-rp.s)+
      " µs, work "+f2(rp.e-(rp.w||rp.s))+" µs"+(rp.ce!=null?"\ncompute lane "+f2(rp.cs)+" .. "+f2(rp.ce)+" ("+
-     rp.croles.join(", ")+")":"")+(cph?"\nphases: "+cph.map(([p,a,b])=>p+" "+f2(b-a)).join(", ")+" µs":"")+"\nclick: details"});}
-  });
-  const hy=y0-1,hh=n.jobs.length*JOBH-JGAP+2,hx=X(n.s)-1,hw=Math.max(X(n.e)-X(n.s),2)+2;ctx.globalAlpha=1;
+     rp.croles.join(", ")+")":"")+(cph?"\nphases: "+cph.map(([p,a,b])=>p+" "+f2(b-a)).join(", ")+" µs":"")+"\nclick: details")});}
+  const hy=y0-1,hh=JOBH-JGAP+2,hx=X(j.s)-1,hw=Math.max(X(j.e)-X(j.s),2)+2;ctx.globalAlpha=1;
   if(hl&&hl.set.has(i)){ctx.strokeStyle=T.sel;ctx.lineWidth=2;ctx.strokeRect(hx,hy,hw,hh);}
   if(selNode===i){ctx.strokeStyle=T.outline;ctx.lineWidth=1.5;ctx.setLineDash([]);ctx.strokeRect(hx-1,hy-1,hw+2,hh+2);}
   ctx.globalAlpha=1;}
@@ -878,9 +894,9 @@ function draw(){
   if(tw+2>Lb.xb-Lb.xa)continue;const x=(Lb.xa+Lb.xb)/2-tw/2;const o=occ[Lb.r];if(room(o,x-1,x+tw+1)<tw+2)continue;
   ctx.globalAlpha=chain&&!chain.segs.has(Lb.k)?.25:1;ctx.fillStyle=RED;ctx.fillText(t,x,rowY[Lb.r]+NAMEH-3);o.push([x-2,x+tw+2]);}
  ctx.globalAlpha=1;ctx.font=fnt(10);
- for(const i of visN.slice().sort((a,b)=>(D.nodes[b].e-D.nodes[b].s)-(D.nodes[a].e-D.nodes[a].s))){const n=D.nodes[i],r=PK.rowOf[i];
-  const jd=n.jobs.length>1?", "+n.jobs.length+" jobs":"";const full=n.name+"  ["+n.nt+jd+"]";
-  const [xa,w0]=spot(occ[r],clipL(X(n.s))+1,clipR(X(n.e)),ctx.measureText(full).width+3);const w=w0-3;if(w<14)continue;
+ for(const {i,j,r} of PK.items.sort((a,b)=>(b.e-b.s)-(a.e-a.s))){const n=D.nodes[i];
+  const full=n.name+"  ["+(n.source==="cupti"?n.nt:j.n+" CTAs")+"]";
+  const [xa,w0]=spot(occ[r],clipL(X(j.s))+1,clipR(X(j.e)),ctx.measureText(full).width+3);const w=w0-3;if(w<14)continue;
   ctx.fillStyle=n.flag?T.perturb:(isDim(i)?T.dimText:T.fg);
   const t=ctx.measureText(full).width<=w?full:fitText(n.name,w);if(!t)continue;
   ctx.fillText(t,xa,rowY[r]+NAMEH-3);occ[r].push([xa,xa+ctx.measureText(t).width+3]);
