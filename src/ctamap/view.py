@@ -274,14 +274,14 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                              "note": j.get("note", ""),
                              "w": _r(j["first_waited"]), "e": _r(j["last_end"]), "reps": reps,
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
-        ns = _r(min((r[2] for r in cs), default=0.0))
-        ne = _r(max((r[5] for r in cs), default=0.0))
+        ns = _r(min((r[2] for r in cs), default=None))
+        ne = _r(max((r[5] for r in cs), default=None))
         coverage = []
         nodes.append({"name": n["name"], "worker": n.get("worker") or n["name"],
                       "lane": lane_of[n["name"]], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
-                      "source": "cupti" if MI.is_cupti_only(n) else n.get("source", "stamp"),
+                      "source": "cupti" if MI.is_cupti_only(n) else n.get("source") or ("stamp" if cs else "unknown"),
                       "comm_split": splits.get(n["name"]), "comm_excluded": comm_coverage["excluded"].get(n["name"]),
                       "comm": MI.is_comm(n), "opaque": MI.is_opaque(n), "hint": MI.kernel_of(n) in hinted,
                       "flag": n["name"] in flagged,
@@ -1104,7 +1104,7 @@ function draw(){
  $("win").textContent="view "+f2(t0+axisShift())+" .. "+f2(t1+axisShift())+" µs ("+f2(t1-t0)+" µs)";
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
-function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+axisShift())+", "+f2(n.e+axisShift())+"], "+n.nt+
+function nodeTip(n){if(n.s==null)return n.name+" · launch timing unavailable";return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+axisShift())+", "+f2(n.e+axisShift())+"], "+n.nt+
  (n.source==="cupti"?"\nOPAQUE: CUPTI interval only":n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED":"")+"\nclick: details";}
 // ---------------------------------------------------------------- time axis (sticky) and overview strip
 let cursorX=null;
@@ -1185,7 +1185,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  let h="<div class='ph'><div class='pt'>"+esc(n.name)+"</div><button class='x' id='p-x' title='close (Esc)'>&times;</button></div>";
  if(focusId<0&&n.jobs.length&&n.source!=="cupti")h+="<button class='btn' id='p-cta'>Open CTA map →</button>";
  h+="<div class='chips'><span class='chip kc' data-kind='"+ki+"' title='kernel kind: click to highlight its launches'><span class='sw' style='background:"+n.color+"'></span>"+esc(n.kind)+"</span>"+
-  "<span class='chip'>"+(n.source==="cupti"?"CUPTI only":n.source==="stamp"?"stamped":"stamped ("+esc(n.source)+")")+"</span>"+
+  "<span class='chip'>"+(n.s==null?"no launch interval":n.source==="cupti"?"CUPTI only":n.source==="stamp"?"stamped":"stamped ("+esc(n.source)+")")+"</span>"+
   (segs.length?"<span class='chip' style='color:"+RED+"'>on the critical path</span>":"<span class='chip'>not on the path</span>")+
   (n.opaque?"<span class='chip' title='no named phases: the map cannot see inside'>opaque</span>":"")+(n.comm?"<span class='chip'>communication</span>":"")+
   (n.flag?"<span class='chip warn'>perturbed</span>":"")+"</div>";
@@ -1193,7 +1193,8 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  if(k!=null&&k>=0){const s=D.path[k];h+="<div class='m' style='border-left:3px solid "+(C[s.k]||RED)+"'><div class='k'>selected path segment "+k+"</div><div class='v'>"+
   esc(s.phase_label||s.k)+" "+fu(s.e-s.s)+" <span class='muted' style='font-weight:400'>µs ["+f2(s.s+axisShift())+", "+f2(s.e+axisShift())+"]"+(s.p>=0&&s.p!==s.n?" · producer "+esc(D.nodes[s.p].name):"")+
   (s.wp?" · producer working "+fu(s.wp)+" µs":"")+"</span></div></div>";}
- h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+axisShift()),"µs")+met("end",f2(n.e+axisShift()),"µs")+
+ if(n.s==null)h+=sec("Launch",esc(laneText(n)),"<p class='muted'>Launch timing unavailable · "+esc(n.nt)+"</p>");
+ else h+=sec("Launch",esc(laneText(n)),"<div class='grid'>"+met("duration",fu(dur),"µs")+met("start",f2(n.s+axisShift()),"µs")+met("end",f2(n.e+axisShift()),"µs")+
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
  h+=sec("Critical path time",segs.length?fu(onp)+" µs · "+pc(onp,D.whole_span)+" of path":"",segs.length?
   "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+pathKinds.map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
@@ -1292,7 +1293,7 @@ function leaveLaunch(){
  focusId=-1;[t0,t1]=priorWindow;$("b-back").hidden=true;closePanel();req();
 }
 $("b-back").onclick=leaveLaunch;
-function zoomTo(i){leaveLaunch();const n=D.nodes[i],pad=Math.max((n.e-n.s)*.15,.5);t0=n.s-pad;t1=n.e+pad;req();}
+function zoomTo(i){leaveLaunch();const n=D.nodes[i];if(n.s==null)return;const pad=Math.max((n.e-n.s)*.15,.5);t0=n.s-pad;t1=n.e+pad;req();}
 // ---------------------------------------------------------------- mouse, wheel, keys
 let drag=null;
 function zoomAt(tc,f){const nw=Math.min(Math.max((t1-t0)*f,1e-3),(tmax()-tmin())*4);t0=tc-(tc-t0)*nw/(t1-t0);t1=t0+nw;req();}

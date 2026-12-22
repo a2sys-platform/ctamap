@@ -405,6 +405,10 @@ def test_audit_path_counts_only_complete_observed_splits():
     coverage = c['path_coverage']
     from ctamap import query, view
     vm = view.view_model(m)
+    # This archive retained the path, but has no launch intervals or CTA records.
+    missing = next(n for n in vm["nodes"] if not n["n"] and n["comm_split"])
+    assert missing["s"] is missing["e"] is None
+    assert "no CTA records" in missing["nt"] and missing["source"] != "cupti"
     rows = query.path_rows(m, query.Filter())
     for row in rows:
         seg = vm['path'][row['i']]

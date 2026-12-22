@@ -99,7 +99,8 @@ def cta_count_text(node: Mapping) -> str:
     """How many CTAs a launch has, for labels: the recorded CTAs, or for a CUPTI-only launch its grid."""
     if is_cupti_only(node) or not node.get("ctas"):
         n = grid_ctas(node)
-        return (f"{n} CTAs" if n else "grid unknown") + ", CUPTI only"
+        source = "CUPTI only" if is_cupti_only(node) else "no CTA records"
+        return (f"{n} CTAs" if n else "grid unknown") + ", " + source
     return f"{len(node['ctas'])} CTAs"
 
 
