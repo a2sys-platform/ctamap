@@ -53,3 +53,16 @@ def test_map_link_uses_exact_capture_origin_process_and_device():
     assert map_window(m, base) == {'gpu': 7, 'pid': 99, 'start': 1.234, 'end': 3.234,
                                           'error_us': .432, 'correlations': []}
     assert map_window({'span_us': 2}, base) is None
+
+
+def test_capture_tracks_whole_samples_by_sorted_invocation(tmp_path):
+    from ctamap.counters import Timeline, save
+    rows = [['op', a, b, i, stream, dev, 0, [1,1,1], [32,1,1]]
+            for i, (a, b, stream, dev) in enumerate([
+                (4000, 6000, 7, 0), (1000, 3000, 7, 0), (1500, 2000, 8, 0), (1000, 1100, 7, 1)])]
+    (tmp_path/'kernels-1.json').write_text(json.dumps({'pid': 1, 'records': rows}))
+    timeline = Timeline(['dram'], ['dram_read_pct'], [1000, 3500], [3000, 5500], [[0], [50]],
+                        interval_ns=2000, meta={'device': 0, 'pass': 'same'})
+    save(timeline, str(tmp_path/'counters-device-0.json'))
+    model = capture_model(tmp_path)
+    assert model['counters'][0]['evidence']['no_full_sample_rows'] == {'1:7': [1], '1:8': [0]}

@@ -28,6 +28,8 @@ def capture_model(run):
         lanes[(r["device"], r["pid"], r["stream"])].append([
             (r["start"] - origin) / 1000, (r["end"] - origin) / 1000, names[r["name"]],
             r["correlation"], r["graph_node"], r["grid"], r["block"]])
+    for lane in lanes.values():
+        lane.sort()
     report_path = run / "profile.json"
     report = json.loads(report_path.read_text()) if report_path.exists() else {"status": "unknown"}
     span = max(((r["end"] - origin) / 1000 for r in rows), default=0)
@@ -44,13 +46,19 @@ def capture_model(run):
             continue
         strips = timeline.strips(origin, span * 1000)
         provenance = evidence(strips)
+        from .overlay import SampleWindows
+        windows = SampleWindows(strips)
+        # Row indices are local to a stream and stay valid when the GPU selector filters lanes.
+        provenance["no_full_sample_rows"] = {
+            f"{pid}:{stream}": [i for i, row in enumerate(lane) if not windows.contains_bin(row[0], row[1])]
+            for (gpu, pid, stream), lane in lanes.items() if gpu == timeline.meta["device"]}
         # These are the original PM timestamps, not an inferred offset or a separate-run warp.
         counters.append({"gpu": timeline.meta.get("device"), "source": path.name,
                          **strips, "evidence": provenance})
         errors.extend(f"GPU {timeline.meta.get('device')}: {message}" for message in provenance["warnings"])
         if len(timeline) and not strips["samples"]:
             errors.append(f"{path.name}: PM timestamps do not overlap the activity window; no offset inferred.")
-    return {"lanes": [{"gpu": k[0], "pid": k[1], "stream": k[2], "rows": sorted(v)}
+    return {"lanes": [{"gpu": k[0], "pid": k[1], "stream": k[2], "rows": v}
                       for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "gpus": len(per_device), "status": report.get("status", "unknown"),
@@ -137,7 +145,13 @@ function draw(){const W=canvas.clientWidth,H=TOP+ROW*D.lanes.length+54*tracks.le
 }
 function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;return hits.findLast(h=>x>=h.x&&x<=h.e&&y>=h.y&&y<h.y+(h.height||ROW));}
 function counterText(h){return `GPU ${h.counter.gpu} · ${h.counter.label}: ${h.counter.value.toFixed(2)}% · sample ${h.row[0].toFixed(3)}–${h.row[1].toFixed(3)} µs · device-wide, not attributable to one CTA`+((h.counter.evidence.warnings||[]).length?' · '+h.counter.evidence.warnings.join(' '):'');}
-function inspect(h){if(!h)return;if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;matchMap(l,r);draw();}
+function pmNote(l,r){
+ const c=allCounters.find(c=>c.gpu===l.gpu);
+ if(!c)return '';
+ const missing=c.evidence.no_full_sample_rows?.[l.pid+':'+l.stream];
+ return missing?.includes(l.rows.indexOf(r))?' · No full PM sample inside this launch (device-wide counters)':'';
+}
+function inspect(h){if(!h)return;if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}${pmNote(l,r)}`;matchMap(l,r);draw();}
 canvas.addEventListener('wheel',e=>{e.preventDefault();const b=canvas.getBoundingClientRect(),fraction=Math.max(0,Math.min(1,(e.clientX-b.left-LEFT)/(b.width-LEFT-20)));zoom(Math.exp(e.deltaY*.002),lo+(hi-lo)*fraction);},{passive:false});
 canvas.addEventListener('pointerdown',e=>{down={x:e.clientX,lo,hi,moved:false};canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{if(down){const dx=e.clientX-down.x;down.moved=down.moved||Math.abs(dx)>3;let delta=dx*(down.hi-down.lo)/(canvas.clientWidth-LEFT-20);change(down.lo-delta,down.hi-delta);tip.style.display='none';return;}const h=at(e);if(!h){tip.style.display='none';return;}tip.textContent=h.counter?counterText(h):`${D.symbols[h.row[2]].short} · ${(h.row[1]-h.row[0]).toFixed(3)} µs`;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-510)+'px';tip.style.top=Math.min(e.clientY+15,innerHeight-50)+'px';});
