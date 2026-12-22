@@ -251,3 +251,17 @@ def test_overlapping_warps_share_bins_but_cannot_join_partial_samples():
     assert rows["tensor_pct"]["full_bin_pct"] == 77.778
     assert rows["dram_read_pct"]["full_bin_count"] == 1
     assert rows["dram_read_pct"]["full_bin_mean"] == 80
+
+
+def test_hbm_wait_rejects_straddling_bins_and_applies_clock_bound():
+    m = synth()
+    m["counters"] = {"labels": ["dram_read_pct", "dram_write_pct"],
+                     "samples": [[309, 321, 1, 2], [520, 525, 1, 2], [525, 531, 2, 3]]}
+    m["counters"]["meta"] = {"alignment": {"stamp_clock": {"consistent": True, "error_bound_ns": 400}}}
+    h = overlay.hbm_idle(m, overlay.Overlay(m))
+    assert h["overlap_low_us"] == 21 and h["full_bin_us"] == h["us"] == 6
+    assert h["path_wait_us"] == 0
+    m["counters"]["samples"].pop()
+    report = summary.summarize(m)
+    assert report["overlay"]["hbm_idle"]["has_full_sample"] is False
+    assert "hbm_idle_on_waits: unknown" in summary.render_text(report)

@@ -89,7 +89,10 @@ work segments on the path), `phases` (per kernel kind with warp records on the p
 `loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median warp,
 `path_work_overlap_us` = summed intersection with each CTA's own path work (lanes can overlap),
 `at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (text `hbm_idle_on_waits`; only the times when
-no compute CTA works or the path waits, with DRAM read below the threshold: `threshold_pct`, `scope`, `us`,
+no compute span is recorded or the path waits. `us` counts low reads and writes in complete samples inside a
+single gap or wait after any stamp margin; `basis=read_only_proxy` means writes are unknown. `full_bin_us` is the
+time supported by such samples, `has_full_sample=false` means unknown, and `overlap_low_us` includes partial bins.
+Other fields: `threshold_pct`, `scope`,
 `pct_of_path`, `no_compute_us`, `path_wait_us`, `intervals`, `largest`: `start`, `end`, `us`, `during`, `before`,
 `after` (path work), `ranks`), `dram_low` (the whole step, whatever ran: `threshold_pct`, `step_us`, `covered_us` (the
 part of the step the samples cover), `read` / `write` / `read_and_write`: `us`, `pct_of_step`; a key is absent when

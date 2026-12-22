@@ -100,6 +100,11 @@ class Strips:
     def __len__(self) -> int:
         return len(self.t0)
 
+    def full_ranges(self, a, b):
+        lo, hi = self.windows.interior(a, b)
+        first = np.searchsorted(self.t0, lo, "left")
+        return first, np.maximum(first, np.searchsorted(self.t1, hi, "right"))
+
     def stats(self, ivs: Sequence[tuple], *, coverage=False) -> Optional[dict]:
         """{label: {"mean", "min"}} over the intervals (µs), or None when no sample covers them. ``mean``: time-weighted
         over all intervals; ``min``: for one interval the lowest sample inside it, for several (launches) the lowest
@@ -114,9 +119,7 @@ class Strips:
         requested = (B - A).sum()
         if coverage:
             # Per-metric coverage from bins wholly inside the clock margin.
-            lo, hi = self.windows.interior(A, B)
-            first = np.searchsorted(self.t0, lo, "left")
-            last = np.maximum(first, np.searchsorted(self.t1, hi, "right"))
+            first, last = self.full_ranges(A, B)
             full = (self.cumw[last] - self.cumw[first]).sum(axis=0)
             # Coverage is per warp interval. Device measurements are shared: count a bin
             # once, and only after testing containment in each individual interval.
@@ -428,13 +431,28 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
     covered = _intersect(eligible, _union(zip(ov.me.t0[valid], ov.me.t1[valid])))
     if eligible and not covered:
         return None
-    idle = _intersect(low, eligible)
-    nc_part, w_part = _intersect(low, nc), _intersect(low, waits)
+    # Never splice adjacent waits into a longer interval to qualify a boundary sample.
+    def contained(intervals):
+        if not intervals:
+            return []
+        a, b = np.asarray(intervals).T
+        first, last = ov.me.full_ranges(a, b)
+        mask = np.zeros_like(valid)
+        for i, j in zip(first, last):
+            mask[i:j] = True
+        mask &= valid
+        return _union(zip(ov.me.t0[mask], ov.me.t1[mask]))
+
+    nc_bins = contained(nc)
+    wait_bins = contained([(a, b) for a, b, _ in waits_by])
+    full = _union(nc_bins + wait_bins)
+    idle = _intersect(low, full)
+    nc_part, w_part = _intersect(low, nc_bins), _intersect(low, wait_bins)
     works = sorted((float(s["start"]), float(s["end"]), s["node"]) for s in m.get("path", []) if s["kind"] == "work")
     rows = []
     for a, b in sorted(idle, key=lambda x: x[0] - x[1])[:top]:
-        why = ["no compute"] if _intersect([[a, b]], nc) else []
-        ws = [s for wa, wb, s in waits_by if wb > a and wa < b]
+        why = ["no compute"] if _intersect([[a, b]], nc_part) else []
+        ws = [s for wa, wb, s in waits_by if wb > a and wa < b and _intersect([[wa, wb]], w_part)]
         for s in ws[:1]:
             prod = (s.get("producer") or ["?"])[0]
             why.append(f"{s['kind']} {prod} -> {s['node']}" if s["kind"] == "handoff" else f"{s['kind']} {s['node']}")
@@ -449,6 +467,7 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
         rows.append(r)
     return {"threshold_pct": thr, "scope": "no-compute or path-wait times only (whole step: dram_low)",
             "eligible_us": round(_len(eligible), 3), "covered_us": round(_len(covered), 3),
+            "has_full_sample": bool(full), "full_bin_us": round(_len(full), 3), "overlap_low_us": round(_len(_intersect(low, eligible)), 3),
             "basis": "read_and_write" if writes else "read_only_proxy",
             "us": round(_len(idle), 3), "pct_of_path": round(100 * _len(idle) / span, 2)
             if span else None, "no_compute_us": round(_len(nc_part), 3), "path_wait_us": round(_len(w_part), 3),
@@ -610,9 +629,14 @@ def render_text(ov: Mapping) -> list:
                 L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", W - 2, r, f"{r['us']:9.2f}"))
     h = ov.get("hbm_idle")
     if h:
+        if h.get("has_full_sample") is False and h.get("eligible_us"):
+            L.append("hbm_idle_on_waits: unknown; no complete device sample inside a gap or individual wait.")
+            return L
         channels = "read and write" if h.get("basis") == "read_and_write" else "read only (writes unknown)"
         L.append(f"hbm_idle_on_waits: {h['us']:.1f} µs ({h['pct_of_path'] or 0:.1f}% of path) with DRAM {channels} < "
                  f"{h['threshold_pct']:g}% while no compute CTA works or the path waits, in {h['intervals']} intervals")
+        if "full_bin_us" in h:
+            L.append(f"  {h['full_bin_us']:.3f} µs in full bins after stamp margin; partial bins excluded.")
         if "covered_us" in h:
             L.append(f"  measured {h['covered_us']:.3f} of {h['eligible_us']:.3f} µs eligible. Low reads alone cannot establish HBM idle.")
         L.append(f"  of it no compute {h['no_compute_us']:.1f} µs, path waits {h['path_wait_us']:.1f} µs (both counted "
