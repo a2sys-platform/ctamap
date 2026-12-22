@@ -15,6 +15,7 @@ shows as one segment gone and one new.
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Mapping, Optional
 
@@ -94,6 +95,11 @@ def _iteration_changes(prior, node):
 
 def _changes(prev, cur, kernel):
     """Report changes in what was measured separately from changes in path time."""
+    def fields(flow, section, *keys):
+        # Ignore timing values, example CTA IDs and declaration order.
+        rows = [{k: r[k] for k in keys if k in r} for r in flow.get(section, [])]
+        return sorted(rows, key=json.dumps)
+
     def evidence(node):
         flow = node.get("phase_flow") or {}
         counts = sorted(flow.get("counts", []), key=lambda r: (r["phase"], r["source"]))
@@ -102,6 +108,12 @@ def _changes(prev, cur, kernel):
                     population=flow.get("population"), warps=flow.get("warps"),
                     dependencies=sorted((d["producer"], d["consumer"])
                                         for d in flow.get("declared_dependencies", [])),
+                    dependency_coverage=fields(flow, "declared_dependencies", "producer", "consumer",
+                                               "observed", "reversed"),
+                    parallel=fields(flow, "parallel", "intervals", "observed_ctas", "recorded_ctas",
+                                    "partial_ctas", "missing_intervals", "reversed_intervals"),
+                    windows=fields(flow, "windows", "issue", "wait_begin", "wait_end", "work_begin",
+                                   "work_end", "movable", "blocked_by_dependency", "observed", "invalid"),
                     counts=counts)
     def key(n):
         return n.get("rank"), n.get("device"), n["name"]
@@ -199,6 +211,8 @@ def render_text(d: Mapping) -> str:
         lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}")
     for row in d.get("measurement_changes", []):
         lines.append(f"{row['node']}: changed measurement fields: " + ", ".join(row["changed"]))
+        if pop := row.get("population"):
+            lines.append(f"  population: {pop['prev']} → {pop['cur']}")
         if it := row.get("warp_iterations"):
             lines.append(f"  iterations changed for {it['changed']}/{it['matched']} matched CTA/warp IDs; "
                          f"records +{it['added_records']} -{it['removed_records']}")

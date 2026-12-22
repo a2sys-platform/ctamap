@@ -53,7 +53,7 @@ def test_diff_distinguishes_measurement_changes_from_timing():
         dict(producer="copy", consumer="wait", observed=10)]
     d = diff.compare(a, b)
     assert d["span_us"]["delta"] == 0
-    assert d["measurement_changes"][0]["changed"] == ["dependencies", "counts"]
+    assert d["measurement_changes"][0]["changed"] == ["dependencies", "dependency_coverage", "counts"]
     assert "changed measurement fields" in diff.render_text(d)
     assert not diff.compare(a, b, kernel="^no_match$")["measurement_changes"]
 
@@ -69,3 +69,26 @@ def test_diff_detects_reassigned_iterations_without_treating_missing_as_zero():
     assert it["added_records"] == it["removed_records"] == 1
     assert it["examples"][-1] == {"cta": 1, "warp": 0, "prev": 0, "cur": None}
     assert "2/2 matched CTA/warp IDs" in diff.render_text(d)
+
+
+def test_diff_reports_overlap_scope_changes_but_ignores_timing_and_order():
+    a, b = small_map(), small_map()
+    for m, duration in [(a, 2), (b, 4)]:
+        m["nodes"][0]["phase_flow"] = dict(
+            population="all recorded warps",
+            declared_dependencies=[dict(producer="issue", consumer="ready", observed=2, reversed=0)],
+            windows=[dict(issue="issue", movable=True, observed=2, median_us={"wait": duration})],
+            parallel=[dict(intervals=[[role, "start", "end"], ["reader", "start", "end"]],
+                           observed_ctas=2, partial_ctas=0, median_overlap_us=duration)
+                      for role in ("writer", "loader")])
+    f = b["nodes"][0]["phase_flow"]
+    f["parallel"].reverse()
+    assert not diff.compare(a, b)["measurement_changes"]
+    f["population"] = "retained map warps only: 1/792 map CTAs"
+    f["parallel"][0]["partial_ctas"] = 1
+    f["windows"][0]["movable"] = False
+    f["declared_dependencies"][0]["reversed"] = 1
+    d = diff.compare(a, b)
+    row, = d["measurement_changes"]
+    assert set(row["changed"]) == {"population", "dependency_coverage", "parallel", "windows"}
+    assert "1/792 map CTAs" in diff.render_text(d)
