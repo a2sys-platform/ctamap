@@ -42,6 +42,11 @@ def _durations(before, after, *, own=False):
     return row
 
 
+def _pair_medians(rows):
+    return {f"median_pair_{unit}": median(r[f"median_delta_{unit}"] for r in rows)
+            for unit in ("pct", "ns")}
+
+
 def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: Optional[Mapping] = None,
                  control_name: str = "control", measured_name: str = "measured",
                  timing_source: Optional[str] = None) -> dict:
@@ -67,12 +72,13 @@ def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: O
                 type(x) is int and x > 0
                 for seq in (a, b) for x in seq):
             raise ValueError(f"pair {key}: need equal counts of positive integer ns intervals")
+        ma, mb = median(a), median(b)
         rows.append({"id": key, "steps": len(a), "control_ns": sum(a), "measured_ns": sum(b),
-                     "median_delta_pct": 100 * (median(b) / median(a) - 1)})
+                     "median_delta_ns": mb - ma, "median_delta_pct": 100 * (mb / ma - 1)})
     total = sum(r["control_ns"] for r in rows)
     measured = sum(r["measured_ns"] for r in rows)
     out = {"control_name": control_name, "measured_name": measured_name,
-           "pairs": rows, "median_pair_pct": median(r["median_delta_pct"] for r in rows),
+           "pairs": rows, **_pair_medians(rows),
            "pooled_pct": 100 * (measured / total - 1)}
     if timing_source is not None:
         out["timing_source"] = timing_source.strip()
@@ -86,7 +92,7 @@ def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: O
                 before = sum(r["control_ns"] for r in group)
                 after = sum(r["measured_ns"] for r in group)
                 out["by_order"][first] = {"n": len(group), "pooled_pct": 100 * (after / before - 1),
-                                          "median_pair_pct": median(r["median_delta_pct"] for r in group)}
+                                          **_pair_medians(group)}
     if len(rows) > 1:
         omitted = [100 * ((measured - r["measured_ns"]) / (total - r["control_ns"]) - 1) for r in rows]
         out["omit_one_pair_pooled_pct"] = [min(omitted), max(omitted)]
@@ -97,12 +103,17 @@ def comparison_lines(pert):
     yield from paired_lines((pert or {}).get("step_comparisons"))
 
 
+def _median_change(row):
+    absolute = f" ({row['median_pair_ns'] / 1000:+.3f} µs)" if "median_pair_ns" in row else ""
+    return f"{row['median_pair_pct']:+.3f}%" + absolute
+
+
 def paired_lines(comparisons):
     for label, row in (comparisons or {}).items():
         bounds = row.get("omit_one_pair_pooled_pct")
         order = row.get("by_order", {})
         names = {k: row.get(k + "_name", k) for k in ("control", "measured")}
-        split = ", ".join(f"{names[k]} first {v['median_pair_pct']:+.3f}% (n={v['n']})"
+        split = ", ".join(f"{names[k]} first {_median_change(v)} (n={v['n']})"
                           + (f" total {v['pooled_pct']:+.3f}%" if "pooled_pct" in v else "")
                           for k, v in order.items())
         if "control_name" in row:
@@ -112,7 +123,7 @@ def paired_lines(comparisons):
         count = sum(r["steps"] for r in row["pairs"])
         before, after = (sum(r[k] for r in row["pairs"]) / count / 1000 for k in ("control_ns", "measured_ns"))
         yield (f"{label} ({len(row['pairs'])} pairs): mean {before:.3f} → {after:.3f} µs, "
-               f"median of pair median changes {row['median_pair_pct']:+.3f}%, "
+               f"median of pair median changes {_median_change(row)}, "
                f"total time {row['pooled_pct']:+.3f}%" +
                (f"; total omitting one pair {bounds[0]:+.3f}% to {bounds[1]:+.3f}% (not a CI)" if bounds else "")
                + (f"; pair medians by order: {split}" if split else "")
