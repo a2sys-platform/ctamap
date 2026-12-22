@@ -105,10 +105,8 @@ Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per
 nothing; the host `Slot(warps=...)` must match), optionally:
 
 - `-DCTAMAP_LEVEL=1|2|3`: compile out the marks above that level.
-- `-DCTAMAP_CTA_ACC=1` (CUDA C++, Level 3): use a private shared byte per thread for ACC, including
-  fused FIRST marks. Only for CTA-local loops. Never use at grid or peer synchronization boundaries;
-  a shared load cannot order global communication. Costs 1 KiB static per CTA. Check occupancy, spills
-  and timing against the default on your kernel. The strict checker still flags shared memory changes.
+- `-DCTAMAP_LOCAL_HEADER=1` (CUDA C++): use a CTA-scoped read of the CTA's reserved global
+  header. No shared memory is allocated. Validate timing before using it with grid or peer synchronization.
 - `-DCTAMAP_EARLY=0`: compute the record address at `CTAMAP_END()` instead of `CTAMAP_START()`. The default (1) keeps
   the warp's end short, which is what counts when the end is on the critical path (PDL consumers, reductions:
   `reduce_kernel` +0.06 µs vs +0.29 µs with 0); 0 starts the kernel's own work sooner and suits short kernels launched
@@ -231,8 +229,8 @@ docstring for the `if STAMP:` pattern. Triton has no warp-level control, so Leve
 Each warp's record stays in one 64-bit register per lane until `CTAMAP_END()` writes its 32 words in one coalesced
 store. The address and identity can be prepared at `CTAMAP_START()` (`CTAMAP_EARLY`). No new CTA barrier is added.
 
-Phase times and accumulated intervals use globaltimer nanoseconds. Every timer depends on a volatile read of the
-reserved zero header word (`Session.zero()` keeps it zero). This prevents a timer from running ahead of a deferred
+Phase times and accumulated intervals use globaltimer nanoseconds. By default every timer depends on a volatile read of its
+CTA’s reserved zero header word (`Session.zero()` keeps it zero). This prevents a timer from running ahead of a deferred
 CTA barrier; a compiler memory clobber alone did not suffice on H100. `PHASE_AFTER` also depends on its arithmetic
 result. Cycle anchors are retained for diagnostics and legacy parsing, not for converting current phase times.
 Across GPUs, use measured clock offsets rather than raw timer subtraction.

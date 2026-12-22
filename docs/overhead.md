@@ -1,13 +1,9 @@
 # Measured overhead
 
-H100, 2026-12-22 ([CTA-local ACC](measurements/h100-20261222.json), `j-c50949cb1b4e`, `25c08b8`).
-With `-DCTAMAP_CTA_ACC=1`, synthetic step overhead including FMA/HBM sampling fell from 8.64% to 6.99%
-(20 iterations) and 6.93% to 4.33% (200), relative to activity only within the same run. All ten pairs
-improved. Kernel-only increases without PM fell from 21.12% to 17.00% and 14.33% to 8.05%.
-All 1,320 warps kept eight accumulations with identical output. Both endpoints followed the delayed
-producer in 6,336 checks. Static shared memory rose 1 KiB (strict check flags it); four CTAs/SM, no spills.
-Use only in CTA-local loops. Replacing *all* ordered reads failed grid timing by up to 32.032 µs
-(`j-dae8162eae05`); the selected version kept grid phase marks within 1.632 µs. No DSV speedup inferred.
+H100, 2026-12-22 (`j-6367feec1c23`, `445f3a1`). With Tensor/HBM sampling at 2 µs, CTA-scoped global
+header reads reduced synthetic step overhead from 10.00% to 7.39% (20 iterations) and 8.44% to
+5.15% (200) vs activity only. Each won 5/5 pairs. Both kept 33,792 bytes of static shared memory
+and four CTAs per SM. The former 1 KiB shared scratch option has been removed.
 
 H100, 2026-12-22 (`j-8b8a5ecb6a8e`, `shared_boundary` in the [raw timing evidence](measurements/h100-20261222.json)).
 For coincident FIRST and ACC boundaries, one ordered read instead of two reduced synthetic step overhead

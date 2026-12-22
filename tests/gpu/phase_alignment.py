@@ -16,11 +16,7 @@ from ctamap.counters import PmSampler, save
 from ctamap.profile_build import attach_sampled_counters, outputs
 from ctamap.build import strip_private
 
-timer_flags = ['CTAMAP_CTA_ACC=1'] if os.environ.get('CTAMAP_CTA_ACC') == '1' else []
-
-
-if os.environ.get("CTAMAP_LOCAL_HEADER") == "1":
-    timer_flags.append("CTAMAP_LOCAL_HEADER=1")
+timer_flags = ['CTAMAP_LOCAL_HEADER=1'] if os.environ.get('CTAMAP_LOCAL_HEADER') == '1' else []
 
 
 def check_delayed_barrier(out):

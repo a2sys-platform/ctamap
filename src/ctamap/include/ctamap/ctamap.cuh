@@ -66,8 +66,8 @@
 #ifndef CTAMAP_WARPS  // warps per CTA that keep a record (warps >= CTAMAP_WARPS record nothing); host must agree
 #define CTAMAP_WARPS 4
 #endif
-#ifndef CTAMAP_CTA_ACC  // 1: private shared byte per thread, 1 KiB static per CTA
-#define CTAMAP_CTA_ACC 0
+#ifndef CTAMAP_LOCAL_HEADER  // narrow the ordering read of the CTA-private global header, never user data
+#define CTAMAP_LOCAL_HEADER 0
 #endif
 #ifndef CTAMAP_EARLY  // 1: START computes the record address and identity word, so the end of the warp only reads two
 #define CTAMAP_EARLY 1  // clocks and stores (best when the end is on the critical path: PDL consumers, reductions);
@@ -120,18 +120,9 @@
 #if defined(CTAMAP) && CTAMAP
 
 namespace ctamap {
-#if CTAMAP_CTA_ACC && CTAMAP_LEVEL >= 3
-// CTA-local ACC boundaries only: never cross grid sync or peer communication.
-// Opt in only when 1 KiB of additional static shared storage fits. Every possible
-// thread owns its byte, including unrecorded warps. No barrier or inter-lane dependency.
-__device__ __forceinline__ volatile unsigned char* timer_byte() {
-  __shared__ unsigned char words[1024];
-  return words + threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
-}
-#endif
 __device__ __forceinline__ unsigned cta() { return blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z); }
 // A deferred CTA barrier may allow CS2R/globaltimer to issue before it releases. Tie the timer to a
-// volatile load from each CTA's reserved zero header word so its issue waits for preceding memory barriers.
+// global load from each CTA's reserved zero header word so its issue waits for preceding memory barriers.
 // The predicate also ties AFTER marks to their arithmetic result. Session.zero() clears every CTA header.
 __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 0) {
   // Spread simultaneous ordered reads across L2 partitions instead of hammering one line.
@@ -149,18 +140,6 @@ __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 
   return t;
 }
 __device__ __forceinline__ long long now(long long* buf) { return ordered_now(buf); }
-__device__ __forceinline__ long long acc_now(long long* buf) {
-#if CTAMAP_CTA_ACC && CTAMAP_LEVEL >= 3
-  const unsigned address = (unsigned)__cvta_generic_to_shared((const void*)timer_byte());
-  long long t;
-  asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.shared.u8 v, [%1]; "
-               "setp.eq.u32 p, v, 0; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
-               : "=l"(t) : "r"(address) : "memory");
-  return t;
-#else
-  return now(buf);
-#endif
-}
 __device__ __forceinline__ long long clk() {
   long long t;
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t));
@@ -251,9 +230,6 @@ __device__ __forceinline__ void place(St& s) {  // record address + identity wor
 }
 __device__ __forceinline__ St begin(long long* buf) {
   St s;
-#if CTAMAP_CTA_ACC && CTAMAP_LEVEL >= 3
-  *timer_byte() = 0;
-#endif
   s.ln = lane();
   s.r = 0;
   s.o = ~0u;
@@ -341,8 +317,8 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
     if (cond) CTAMAP_ACC_END(name);   \
   } while (0)
 // ACC_BEGIN and ACC_END of a name must pair up on every pass (a BEGIN without its END leaves the sum undefined)
-#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::acc_now(ctamap_buf)))
-#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::acc_now(ctamap_buf)))
+#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 #define CTAMAP_END() CTAMAP_ON_(ctamap::finish(ctamap_buf, ctamap_s))
 // communication marks (docs/instrumenting-kernels.md "Communication kernels"): phases sent / wait / received, declared
 // in CTAMAP_PHASES; never inside a spin / poll loop. Level 1 marks (the cross-GPU clock fit and the wait split need
@@ -419,11 +395,11 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 // Both marks use the same ordered clock read; the ACC still covers every iteration.
 #if defined(CTAMAP) && CTAMAP && CTAMAP_LEVEL >= 3
 #define CTAMAP_ACC_BEGIN_FIRST(name, first)                                                        \
-  CTAMAP_ON_(const auto ctamap_t_ = ctamap::acc_now(ctamap_buf);                                   \
+  CTAMAP_ON_(const auto ctamap_t_ = ctamap::now(ctamap_buf);                                   \
              ctamap::keep_first(ctamap_buf, ctamap_s, 1 + ctamap_ph_##first, ctamap_t_);           \
              ctamap::acc_begin(ctamap_s, 1 + ctamap_ph_##name, ctamap_t_))
 #define CTAMAP_ACC_END_FIRST(name, first)                                                          \
-  CTAMAP_ON_(const auto ctamap_t_ = ctamap::acc_now(ctamap_buf);                                   \
+  CTAMAP_ON_(const auto ctamap_t_ = ctamap::now(ctamap_buf);                                   \
              ctamap::acc_end(ctamap_buf, ctamap_s, 1 + ctamap_ph_##name, ctamap_t_);               \
              ctamap::keep_first(ctamap_buf, ctamap_s, 1 + ctamap_ph_##first, ctamap_t_))
 #else
