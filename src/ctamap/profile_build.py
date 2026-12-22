@@ -198,7 +198,6 @@ def outputs(run, key, doc):
 def attach_sampled_counters(run, doc, probes, activity):
     """Put same-capture PM samples on a stamp map using enclosing probe intervals, never correlation."""
     from .clocks import bound_stamp_offset
-    from .counters import load
 
     device, pid = int(probes["device"]), int(probes["pid"])
     rows = sorted((r for r in activity.get(device, [])
@@ -211,6 +210,14 @@ def attach_sampled_counters(run, doc, probes, activity):
         raise ValueError("clock probes have no consistent offset; refusing counter overlay")
     origin = int(doc["_origin_ns"]) + fit["offset_ns"]
     doc["capture_axis"] = {"origin_ns": origin, "device": device, "pid": pid, "stamp_clock": fit}
+    attach_pm_window(run, doc, device, origin, {
+        "method": "enclosing same-capture stamp probes", "verified": False, "stamp_clock": fit,
+        "note": "Stamp bound does not certify PM sampling latency."})
+
+
+def attach_pm_window(run, doc, device, origin, alignment=None):
+    """Shared PM attachment for an activity map or a calibrated stamp map."""
+    from .counters import load
     path = run / f"counters-device-{device}.json"
     if not path.exists():
         return
@@ -221,11 +228,9 @@ def attach_sampled_counters(run, doc, probes, activity):
         raise ValueError("capture PM samples must retain unmodified same-execution timestamps")
     strips = timeline.strips(origin, doc["span_us"] * 1000)
     if not strips["samples"]:
-        raise ValueError("PM samples do not overlap the calibrated stamp map")
-    strips["meta"]["alignment"] = {"method": "enclosing same-capture stamp probes",
-                                   "verified": False, "stamp_clock": fit,
-                                   "pm_clock": timeline.meta.get("alignment"),
-                                   "note": "Stamp bound does not certify PM sampling latency."}
+        raise ValueError("PM samples do not overlap the selected map")
+    if alignment is not None:
+        strips["meta"]["alignment"] = {**alignment, "pm_clock": timeline.meta.get("alignment")}
     doc["counters"] = strips
 
 
@@ -248,7 +253,12 @@ def main(argv):
         key = f"{a.key}.gpu{dev}"
         meta = {"level": 0, "device": dev, "steps_in_window": len(steps), "steps_like_this": same,
                 "kernels": count, "split": how, "edges": "chain in issue order"}
-        outputs(run, key, level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], [])))
+        doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
+        origin = min(r["start"] for r in step)
+        doc["capture_axis"] = {"origin_ns": origin, "device": dev, "pid": step[0]["pid"],
+                               "clock": "CUPTI activity timestamps"}
+        attach_pm_window(run, doc, dev, origin)
+        outputs(run, key, doc)
         built += 1
     for raw in sorted(run.glob("*.raw.json")):
         d = json.loads(raw.read_text())

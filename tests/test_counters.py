@@ -148,3 +148,16 @@ def test_incompatible_pipe_does_not_discard_other_counters(monkeypatch):
     selected = counters.pick_metrics(strips=[('tensor', ['tensor']),
         ('fma', ['wide_pipe']), ('l2', ['l2'])])
     assert selected == [('tensor', 'tensor'), ('l2', 'l2')]
+
+
+def test_level0_counter_window_keeps_raw_clock_and_provenance(tmp_path):
+    from ctamap.profile_build import attach_pm_window
+    base = 1_700_000_000_000_000_000
+    tl = counters.Timeline(['dram'], ['dram_read_pct'], [base+1000], [base+3000], [[72]],
+                           meta={'pass': 'same', 'device': 2,
+                                 'alignment': {'method': 'raw', 'verified': False}})
+    counters.save(tl, str(tmp_path/'counters-device-2.json'))
+    doc = {'span_us': 5}
+    attach_pm_window(tmp_path, doc, 2, base)
+    assert doc['counters']['samples'] == [[1, 3, 72]]
+    assert doc['counters']['meta']['alignment'] == tl.meta['alignment']
