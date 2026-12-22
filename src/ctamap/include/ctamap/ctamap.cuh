@@ -235,7 +235,13 @@ __device__ __forceinline__ St begin(long long* buf) {
   s.o = ~0u;
   s.on = CTAMAP_GUARD ? warp() < (unsigned)CTAMAP_WARPS : true;
   const long long c = clk();
+#if CTAMAP_ENTRY_CLOCK
+  // Only valid at kernel entry before any user work or deferred barriers.
+  long long g;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g) :: "memory");
+#else
   const long long g = now(buf);
+#endif
   s.r = sel(s.r, s.ln, 1, c);
   s.r = sel(s.r, s.ln, CTAMAP_LANE_GT_START, g);
 #if CTAMAP_EARLY
