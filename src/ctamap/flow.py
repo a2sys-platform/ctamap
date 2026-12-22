@@ -125,7 +125,8 @@ def measure(slot, ctas):
     hist = defaultdict(Counter)
     samples = [dict(valid=[], invalid=0) for _ in spec.get("windows", [])]
     edges = [dict(observed=0, reversed=0) for _ in spec.get("requires", [])]
-    parallel = [[] for _ in spec.get("parallel", [])]
+    parallel = [dict(intervals=pair, recorded_ctas=0, partial_ctas=0, missing_intervals=0,
+                     reversed_intervals=0, values=[]) for pair in spec.get("parallel", [])]
     blocked = [_blocked(spec, w) for w in spec.get("windows", [])]
     warps = 0
     for cta in ctas:
@@ -165,11 +166,25 @@ def measure(slot, ctas):
                 candidate = min(end - begin, max(0, b - max(a, end)))
                 sample["valid"].append((covered, end - begin, candidate, cta.cta, warp.warp,
                                         issue, begin, end, a, b))
-        for values, pair in zip(parallel, spec.get("parallel", [])):
-            left, right = (_union([(t[a], t[b]) for t in intervals[role]
-                                   if a in t and b in t and t[a] <= t[b]]) for role, a, b in pair)
-            if left and right:
-                values.append((cta.cta, _intersect(left, right)))
+        for row in parallel:
+            row["recorded_ctas"] += 1
+            sides = []
+            partial = False
+            for role, a, b in row["intervals"]:
+                spans = []
+                for t in intervals[role]:
+                    if a not in t or b not in t:
+                        row["missing_intervals"] += 1
+                    elif t[a] > t[b]:
+                        row["reversed_intervals"] += 1
+                    else:
+                        spans.append((t[a], t[b]))
+                partial |= len(spans) != len(intervals[role])
+                sides.append(spans)
+            # Equal stamps are a measured zero, even though union drops empty spans.
+            if all(sides):
+                row["partial_ctas"] += partial
+                row["values"].append((cta.cta, _intersect(*map(_union, sides))))
     if not warps or not (spec or hist):
         return None
     windows = []
@@ -191,16 +206,15 @@ def measure(slot, ctas):
                 k: round(t / 1000, 3) for k, t in zip(
                     ("issue", "wait_begin", "wait_end", "work_begin", "work_end"), x[5:])})
         windows.append(row)
-    simultaneous = []
-    for pair, values in zip(spec.get("parallel", []), parallel):
-        row = dict(intervals=pair, observed_ctas=len(values))
+    for row in parallel:
+        values = row.pop("values")
+        row["observed_ctas"] = len(values)
         if values:
             row["median_overlap_us"] = round(median(_len(iv) for _, iv in values) / 1000, 3)
             c, spans = max(values, key=lambda v: _len(v[1]))
             row["max_overlap_cta"] = c
             row["overlap_us"] = [[round(t / 1000, 3) for t in iv] for iv in spans]
-        simultaneous.append(row)
-    return {"population": "all recorded warps", "warps": warps, "parallel": simultaneous,
+    return {"population": "all recorded warps", "warps": warps, "parallel": parallel,
             "scope": "Recorded warps. Series and dependencies declared by kernel. Parallel = observed interval "
                      "intersection per CTA. phase_presence is a stamp flag, not a repetition count. "
                      "Candidate cap assumes declared movable work; not a speedup. "
@@ -219,11 +233,16 @@ def evidence_lines(report):
                f"{edge.get('reversed', 'unknown')} reversed")
     for r in report.get("parallel", ()):
         label = " ∩ ".join(":".join(x) for x in r["intervals"])
+        if "recorded_ctas" in r:
+            label += (f" ({r['observed_ctas']}/{r['recorded_ctas']} CTAs observed, {r['partial_ctas']} partial; "
+                      f"{r['missing_intervals']} missing, {r['reversed_intervals']} reversed warp intervals)")
+        else:
+            label += f" ({r['observed_ctas']} CTAs observed)"
         if not r["observed_ctas"]:
             yield f"{label}: overlap not recorded"
             continue
         spans = ", ".join(f"{a}–{b} µs" for a, b in r["overlap_us"]) or "none"
-        yield (f"{label}: {r['median_overlap_us']} µs median observed overlap ({r['observed_ctas']} CTAs); "
+        yield (f"{label}: {r['median_overlap_us']} µs median observed overlap; "
                f"CTA {r['max_overlap_cta']} max: {spans}")
     for r in report.get("windows", ()):
         label = (f"{r['issue']} → {r['wait_begin']} → {r['wait_end']}, "

@@ -71,3 +71,26 @@ def test_presence_only_is_not_a_loop_count():
     result = summary.summarize(m)
     assert result["map"]["phase_coverage"]["nodes_with_any_counts"] == 0
     assert "2 marked, 3 unmarked warps" in summary.render_text(result)
+
+
+def test_overlap_keeps_zero_and_distinguishes_incomplete_observations():
+    pair = [["reader", "pre", "ready"], ["writer", "pre", "ready"]]
+    slot = Slot("op", phases=PHASES, roles=("reader", "writer"), flow={"parallel": [pair]})
+
+    def cta(i, *intervals):
+        rows = tuple(WarpStamp(w, min(w, 1), (0, 0, None, 9000, 0, a, b, None, None))
+                     for w, (a, b) in enumerate(intervals))
+        return CtaStamp(0, i, 0, 0, 0, None, 9000, rows)
+
+    read = (1000, 7000)
+    rows = [cta(0, read, (2000, 6000), (5000, None)), cta(1, read, (3000, 3000)),
+            cta(2, read, (5000, 2000)), cta(3, read)]
+    f = flow.measure(slot, iter(rows))
+    r = f["parallel"][0]
+    assert r["median_overlap_us"] == 2 and r["max_overlap_cta"] == 0
+    assert r["observed_ctas"] == 2 and r["recorded_ctas"] == 4 and r["partial_ctas"] == 1
+    assert r["missing_intervals"] == r["reversed_intervals"] == 1
+    assert "2/4 CTAs" in next(flow.evidence_lines(f))
+    missing = flow.measure(slot, rows[2:])
+    assert "median_overlap_us" not in missing["parallel"][0]
+    assert "overlap not recorded" in next(flow.evidence_lines(missing))
