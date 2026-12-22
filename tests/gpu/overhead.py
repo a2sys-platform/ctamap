@@ -30,10 +30,6 @@ CTAS, TILES, TR, K = 264, 8, 16, 256
 
 def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int:
     src = open(EX).read()
-    from ctamap.nvrtc import INCLUDE
-    header = open(os.path.join(INCLUDE, "ctamap", "ctamap.cuh")).read()
-    assert "ld.global.ca.u32 v" in header
-    prior = src.replace("#include <ctamap/ctamap.cuh>", header.replace("ld.global.ca.u32 v", "ld.volatile.global.u32 v"))
     shared = src.replace("CTAMAP_ACC_END(load);\n      CTAMAP_PHASE_FIRST(first_full);", "END_FIRST();").replace(
         "CTAMAP_PHASE_FIRST(first_full);\n      CTAMAP_ACC_BEGIN(compute);", "BEGIN_FIRST();")
     assert "CTAMAP_PHASE_FIRST(first_full)" not in shared
@@ -67,7 +63,6 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L2": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=2"]),
            "L3": Kernel.build(src, "pc_kernel", True, 5),
            "L3-shared": Kernel.build(shared, "pc_kernel", True, 5),
-           "L3-prior": Kernel.build(prior, "pc_kernel", True, 5),
            "L3-firstguard": Kernel.build(first_guard, "pc_kernel", True, 5),
            "L3-before": Kernel.build(legacy_first, "pc_kernel", True, 5),
            "L3-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_TIMER=1"]),
@@ -109,7 +104,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     first_errors = {}
     # Separate correctness builds add a first-pass reference immediately after FIRST.
     # Timed builds above retain exactly the original number of records.
-    for name, source in (("L3", src), ("L3-prior", prior), ("L3-shared", shared), ("L3-firstguard", first_guard), ("L3-before", legacy_first)):
+    for name, source in (("L3", src), ("L3-shared", shared), ("L3-firstguard", first_guard), ("L3-before", legacy_first)):
         marked = source.replace("first_full, mainloop);", "first_full, mainloop, first_reference);")
         call = "CTAMAP_PHASE_IF(first_full, t == 0);" if name == "L3-firstguard" else "CTAMAP_PHASE_FIRST(first_full);"
         marked = marked.replace(call, call + " CTAMAP_PHASE_IF(first_reference, t == 0);")
@@ -127,7 +122,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
         errors = [warp.t[8] - warp.t[6] for cta in reference.ctas[0] for warp in cta.warps]
         assert len(errors) == CTAS * 5 and min(errors) >= 0 and max(errors) < 2000, (name, min(errors), max(errors))
         first_errors[name] = max(errors)
-    for pv in ("normal", "L3", "L3-prior", "L3-shared", "L3-firstguard", "L3-before"):
+    for pv in ("normal", "L3", "L3-shared", "L3-firstguard", "L3-before"):
         x.copy_(original_x)
         buf.zero_()
         step(pv)
@@ -198,7 +193,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     if os.environ.get("CTAMAP_PM_OVERHEAD") == "1":
         from ctamap.counters import PmSampler
         sampler = PmSampler(0, interval_ns=2000, focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
-        pm_variants = ("normal", "L3-coarse", "L3-noacc", "L3", "L3-prior", "L3-shared", "L3-firstguard", "L3-before")
+        pm_variants = ("normal", "L3-coarse", "L3-noacc", "L3", "L3-shared", "L3-firstguard", "L3-before")
         samples = {f"{pv}|pm={enabled}": [] for pv in pm_variants for enabled in (False, True)}
         captures = []
         try:
