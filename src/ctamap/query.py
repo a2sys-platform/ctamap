@@ -471,11 +471,14 @@ def _ftext(f: Mapping) -> str:
 # ------------------------------------------------------------------------------------------- path
 
 
-def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, around: Optional[str] = None) -> list:
+def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, around: Optional[str] = None,
+              *, coverage=None) -> list:
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     P = m.get("path", [])
     from .commq import comm_query
-    excluded = comm_query(m, top=0)["path_coverage"]["excluded"]
+    if coverage is None:
+        coverage = comm_query(m, top=0)["path_coverage"]
+    excluded = coverage["excluded"]
     lo, hi = 0, len(P)
     if around and flt.node_filters():
         raise ValueError("--around lists the path around one node: drop --kernel / --name / --layer (--seg and "
@@ -508,7 +511,10 @@ def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, arou
 
 def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, around=None, sort: Optional[str] = None,
                top: int = 60) -> dict:
-    rows = path_rows(m, flt, seg, around)
+    from .commq import comm_query
+    comm = comm_query(m, top=0)
+    coverage = comm["path_coverage"]
+    rows = path_rows(m, flt, seg, around, coverage=coverage)
     span = float(m.get("span_us") or 0.0)
     tot = {k: _r(sum(r["us"] for r in rows if r["kind"] == k)) for k in SEG_KINDS}
     out = {"schema": "ctamap.path/1", "map": map_head(m), "filter": flt.to_json(), "segment_kinds": list(seg or []),
@@ -516,6 +522,13 @@ def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, arou
            "totals": {**tot, "on_span_us": _r(sum(r["us"] for r in rows)),
                       "pct_of_span": _r(100 * sum(r["us"] for r in rows) / span, 2) if span else None,
                       "producer_working_us": _r(sum(r["producer_working_us"] for r in rows)), "segments": len(rows)}}
+    if coverage["candidates"] or m.get("comm") is not None or "skew" in (seg or []):
+        out["map_comm_coverage"] = coverage
+        if comm.get("warning"):
+            out["note"] += "; " + comm["warning"]
+        elif coverage["excluded"]:
+            out["note"] += (f"; whole map: {coverage['complete']}/{coverage['candidates']} complete "
+                            "communication splits; raw path retains incomplete launches")
     if by:
         gkeys = {"us": "on_span_us", "n": "segments", "name": "key", "work": "work", "handoff": "handoff",
                  "prodw": "producer_working"}
@@ -555,6 +568,8 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
     for r in rows:
         d = g.setdefault(keyf(r), {"key": keyf(r), "segments": 0, "launches": set(), **{k: 0.0 for k in SEG_KINDS},
                                    "producer_working": 0.0})
+        if r.get("comm_excluded"):
+            d.setdefault("comm_excluded", set()).add(r["node"])
         d["segments"] += 1
         d["launches"].add(r["node"])
         d[r["kind"]] += r["us"]
@@ -563,7 +578,7 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
     for d in g.values():
         on = sum(d[k] for k in SEG_KINDS)
         n = len(d["launches"])
-        out.append({"key": d["key"], "segments": d["segments"], "launches": n,
+        out.append({"key": d["key"], "comm_excluded_launches": len(d.get("comm_excluded", ())), "segments": d["segments"], "launches": n,
                     **{k: _r(d[k]) for k in SEG_KINDS}, "producer_working": _r(d["producer_working"]),
                     "on_span_us": _r(on), "per_launch_us": _r(on / n) if n else None})
     return out
@@ -586,6 +601,8 @@ def render_path(d: Mapping) -> str:
     if d.get("groups") is not None:
         gs = d["groups"]
         W = _w([str(g["key"]) for g in gs], 8, 60)
+        if any(g.get("comm_excluded_launches") for g in gs):
+            L.append("incomplete = launches without a complete communication breakdown (included in raw path time)")
         L.append(f"by {d['by']} ({d['n_groups']} groups):")
         L.append(f"  {d['by']:<{W}} {'segs':>5} {'launch':>6} {'on_span':>9} {'%span':>6} {'work':>9} {'handoff':>8} "
                  f"{'skew':>7} {'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
@@ -593,6 +610,8 @@ def render_path(d: Mapping) -> str:
             L.append(f"  {_cut(g['key'], W):<{W}} {g['segments']:>5} {g['launches']:>6} {g['on_span_us']:>9.1f} "
                      f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['skew']:>7.1f} {g['slot']:>7.1f} "
                      f"{g['launch']:>7.1f} {g['producer_working']:>8.1f} {_f(g['per_launch_us'], '8.2f', 8)}")
+            if g.get("comm_excluded_launches"):
+                L[-1] += f"  incomplete={g['comm_excluded_launches']}"
         L += _more(d["n_groups"], len(gs))
         return "\n".join(L)
     rows = d["rows"]

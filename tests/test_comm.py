@@ -373,6 +373,9 @@ def test_audit_prefill_empty_comm_envelope_is_unknown_not_zero():
                  'clock': {'latency_ns': None, 'pairs': None, 'events': None}, 'split_segments': 0}
     m['path'] = [s for s in m['path'] if s['kind'] != 'skew' and not s.get('transit')]
     assert commq.comm_query(m)['has_comm_marks'] is False
+    from ctamap import query
+    d = query.path_query(m, query.Filter(), by="pair", seg=["skew"])
+    assert "unknown" in d["note"] and not d["groups"]
     evidence = summary.summarize(m)['communication']
     assert 'unknown' in evidence['interpretation']
     assert 'boundary_cost_us' not in evidence
@@ -416,6 +419,10 @@ def test_audit_path_counts_only_complete_observed_splits():
         assert seg.get('comm_excluded') == row.get('comm_excluded') == reason
         if reason:
             assert 'unknown: ' + reason in seg['phase_label'] == row['phase_label']
+    grouped = query.path_query(m, query.Filter(), by="node", top=0)
+    assert grouped["map_comm_coverage"] == coverage
+    assert sum(g["comm_excluded_launches"] for g in grouped["groups"]) == 21
+    assert "62/83" in query.render_path(grouped) and "incomplete=1" in query.render_path(grouped)
     assert coverage['candidates'] == 83
     assert Counter(coverage['excluded'].values()) == {'inverted': 16, 'unsplit': 5}
     assert c['path_us']['launches_on_path'] == 62
