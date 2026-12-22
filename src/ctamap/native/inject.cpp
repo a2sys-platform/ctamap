@@ -54,11 +54,16 @@ struct State {
 State* state = nullptr;
 void append_quoted(std::string& out, const char* text) {
   out += '"';
-  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text ? text : ""); *p; ++p) {
-    if (*p == '"' || *p == '\\') out += '\\';
-    if (*p < 32) { char b[7]; snprintf(b, sizeof(b), "\\u%04x", *p); out += b; }
-    else out += char(*p);
+  const char* first = text ? text : "";
+  for (const char* p = first; *p; ++p) {
+    unsigned char c = *p;
+    if (c >= 32 && c != '"' && c != '\\') continue;
+    out.append(first, p - first);
+    if (c < 32) { char b[7]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+    else { out += '\\'; out += char(c); }
+    first = p + 1;
   }
+  out.append(first);
   out += '"';
 }
 std::string quote(const char* text) {
