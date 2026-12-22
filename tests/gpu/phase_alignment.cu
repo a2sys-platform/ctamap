@@ -17,8 +17,21 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
   CTAMAP_START(); CTAMAP_ROLE(worker); CTAMAP_WAITED();
   auto grid = cooperative_groups::this_grid();
   float a=threadIdx.x+1, b=a+1, c=a+2, d=a+3;
+#ifdef CTAMAP_TEST_TENSOR
+  // Use one device-wide deadline, not a fixed iteration count: otherwise the
+  // tail of slow warps looks like PM lag. Reuse bounds[0] before its first write.
+  if (!grid.thread_rank()) bounds[0] = timer() + 50000;
+  grid.sync();
+  const auto epoch = bounds[0];
+#endif
   for (int phase=0; phase<4; ++phase) {
     grid.sync();
+#ifdef CTAMAP_TEST_TENSOR
+    const auto begin = epoch + phase * 150000;
+    const auto end = begin + 100000;
+    while (timer() < begin) {}
+    __syncwarp();
+#endif
     if (phase == 0) {
       CTAMAP_PHASE_FIRST(sync0);
     } else {
@@ -34,10 +47,13 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
       // Packed FP16 operands, FP32 accumulators. Consume all outputs in timer_after.
       unsigned h = 0x24002400;
       #pragma unroll 1
-      for (int i=0; i<8000; ++i) {
+      while (__shfl_sync(0xffffffff, timer(), 0) < end) {
+        #pragma unroll
+        for (int i=0; i<16; ++i) {
         asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
                      "{%0,%1,%2,%3}, {%4,%4,%4,%4}, {%4,%4}, {%0,%1,%2,%3};"
                      : "+f"(a), "+f"(b), "+f"(c), "+f"(d) : "r"(h));
+        }
       }
 #else
       #pragma unroll 1
@@ -47,11 +63,21 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
       }
 #endif
     } else {
+#ifdef CTAMAP_TEST_TENSOR
+      int i = blockIdx.x*blockDim.x+threadIdx.x;
+      while (__shfl_sync(0xffffffff, timer(), 0) < end) {
+        float v;
+        asm volatile("ld.global.cg.f32 %0, [%1];" : "=f"(v) : "l"(x+i));
+        asm volatile("st.global.wb.f32 [%0], %1;" :: "l"(y+i), "f"(v));
+        i = (i + gridDim.x*blockDim.x) % n;
+      }
+#else
       for (int repeat=0; repeat<4; ++repeat)
         for (int i=blockIdx.x*blockDim.x+threadIdx.x; i<n; i+=gridDim.x*blockDim.x) {
           float v; asm volatile("ld.global.cg.f32 %0, [%1];" : "=f"(v) : "l"(x+i));
           asm volatile("st.global.wb.f32 [%0], %1;" :: "l"(y+i), "f"(v));
         }
+#endif
     }
     if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2+1]=timer_after(a+b+c+d);
     if (phase==0) CTAMAP_PHASE_AFTER(compute0, a+b+c+d);
