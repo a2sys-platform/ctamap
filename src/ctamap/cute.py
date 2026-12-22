@@ -90,22 +90,27 @@ class Stamp:
         v = Int32(x)
         return v.ir_value() if hasattr(v, "ir_value") else v
 
+    @staticmethod
+    def _timer(reg: str) -> str:
+        # Volatile load + dependent timer cannot run ahead of a deferred CTA barrier.
+        return ("ld.volatile.global.u32 t, [$1]; setp.ne.u32 q, t, 2143289345; "
+                "@q mov.u64 " + reg + ", %globaltimer; @!q mov.u64 " + reg + ", 0; ")
+
     def _mark(self, gS, name: str, pred=None, index=None) -> None:
         k = self.phases.index(name)
         body = self._prologue()
         if pred is not None:
             body += "setp.ne.u32 q, $2, 0; and.pred p, p, q; "
         if index is not None:  # runtime phase index: slot 1 + k + index (dropped past slot 28, as in CUDA C++)
-            body += ("mov.u64 v, %globaltimer; cvt.u64.u32 c64, w; mul.lo.u64 a, c64, " + str(WW * 8) + "; add.u64 a, a, o; "
+            body += (self._timer("v") + "cvt.u64.u32 c64, w; mul.lo.u64 a, c64, " + str(WW * 8) + "; add.u64 a, a, o; "
                      "add.u64 a, a, " + str((HDR + 1 + k) * 8) + "; cvt.u64.u32 c64, $2; "
                      "setp.lt.u32 q, $2, " + str(28 - k) + "; and.pred p, p, q; shl.b64 c64, c64, 3; "
                      "add.u64 a, a, c64; @p st.global.u64 [a], v; ")
             self._asm(body, self._base(gS), self._pred(index))
             return
-        timer = "%clock64" if name in GT_LANE else "%globaltimer"
-        body += "mov.u64 v, " + timer + "; " + self._wstore(1 + k, "v")
+        body += ("mov.u64 v, %clock64; " if name in GT_LANE else self._timer("v")) + self._wstore(1 + k, "v")
         if name in GT_LANE:
-            body += "mov.u64 g, %globaltimer; " + self._wstore(GT_LANE[name], "g")
+            body += self._timer("g") + self._wstore(GT_LANE[name], "g")
         if name == "end":  # identity: word 0 bytes 2..3 %smid, bytes 4..7 cta id mod 2^16 | magic << 16 (role: 0..1)
             body += ("mov.u32 sm, %smid; " + self._wstore(0, "sm", "u16", 2)
                      + "cvt.u32.u64 t, id; and.b32 t, t, 65535; or.b32 t, t, " + str(WARP_MAGIC << 16) + "; "
