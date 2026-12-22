@@ -11,6 +11,7 @@ from pathlib import Path
 from . import mapjson
 from .profile_build import records, short
 from .view import render_html, _color
+from .counters import load as load_counters, evidence
 
 
 def capture_model(run):
@@ -29,16 +30,32 @@ def capture_model(run):
             r["correlation"], r["graph_node"], r["grid"], r["block"]])
     report_path = run / "profile.json"
     report = json.loads(report_path.read_text()) if report_path.exists() else {"status": "unknown"}
+    span = max(((r["end"] - origin) / 1000 for r in rows), default=0)
+    counters = []
+    errors = list(report.get("collection_errors", []))
+    for key in ("error", "build_error"):
+        if report.get(key):
+            errors.append(report[key])
+    for path in sorted(run.glob("counters-device-*.json")):
+        timeline = load_counters(str(path))
+        strips = timeline.strips(origin, span * 1000)
+        provenance = evidence(strips)
+        # These are the original PM timestamps, not an inferred offset or a separate-run warp.
+        counters.append({"gpu": timeline.meta.get("device"), "source": path.name,
+                         **strips, "evidence": provenance})
+        errors.extend(f"GPU {timeline.meta.get('device')}: {message}" for message in provenance["warnings"])
+        if len(timeline) and not strips["samples"]:
+            errors.append(f"{path.name}: PM timestamps do not overlap the activity window; no offset inferred.")
     return {"lanes": [{"gpu": k[0], "pid": k[1], "stream": k[2], "rows": sorted(v)}
                       for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
-            "span": max(((r["end"] - origin) / 1000 for r in rows), default=0),
+            "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "gpus": len(per_device), "status": report.get("status", "unknown"),
-            "errors": report.get("collection_errors", []) + ([report["build_error"]] if report.get("build_error") else [])}
+            "errors": errors}
 
 
-def render_capture(run, title="ctamap capture"):
+def render_capture(run, title="ctamap capture", model=None):
     run = Path(run)
-    model = capture_model(run)
+    model = dict(capture_model(run) if model is None else model)
     maps = []
     for path in sorted(run.glob("*.map.json.gz")):
         m = mapjson.load(str(path))
@@ -63,6 +80,7 @@ button{cursor:pointer}button:hover{background:#2b3c50}button:focus-visible,input
 <script>
 const D=__DATA__, canvas=document.querySelector('#timeline'), ctx=canvas.getContext('2d'), tip=document.querySelector('#tip');
 const $=s=>document.querySelector(s), LEFT=190, ROW=34, TOP=35;
+const tracks=D.counters.flatMap(c=>c.labels.map((label,index)=>({c,label,index})));
 let lo=0,hi=Math.max(D.span,1),query='',selected=null,down=null,hits=[];
 $('#stats').textContent=`${D.gpus} GPUs · ${D.lanes.length} streams · ${D.kernels.toLocaleString()} launches`;
 $('#status').textContent=D.status;
@@ -73,17 +91,26 @@ function color(r){return D.symbols[r[2]].color;}
 function fit(){lo=0;hi=Math.max(D.span,1);draw();}
 function change(a,b){const full=Math.max(D.span,1),width=Math.min(full,Math.max(.05,b-a));lo=Math.max(0,Math.min(full-width,a));hi=lo+width;draw();}
 function zoom(f,anchor=(lo+hi)/2){change(anchor+(lo-anchor)*f,anchor+(hi-anchor)*f);}
-function draw(){const W=canvas.clientWidth,H=TOP+ROW*D.lanes.length+8,dpr=devicePixelRatio||1;canvas.width=W*dpr;canvas.height=H*dpr;canvas.style.height=H+'px';ctx.scale(dpr,dpr);ctx.fillStyle='#141b24';ctx.fillRect(0,0,W,H);const width=W-LEFT-20,scale=width/(hi-lo),x=t=>LEFT+(t-lo)*scale;hits=[];ctx.font='11px ui-monospace,monospace';
+function draw(){const W=canvas.clientWidth,H=TOP+ROW*D.lanes.length+54*tracks.length+8,dpr=devicePixelRatio||1;canvas.width=W*dpr;canvas.height=H*dpr;canvas.style.height=H+'px';ctx.scale(dpr,dpr);ctx.fillStyle='#141b24';ctx.fillRect(0,0,W,H);const width=W-LEFT-20,scale=width/(hi-lo),x=t=>LEFT+(t-lo)*scale;hits=[];ctx.font='11px ui-monospace,monospace';
  for(let t=0;t<=8;t++){let at=lo+(hi-lo)*t/8,px=x(at);ctx.strokeStyle='#293443';ctx.beginPath();ctx.moveTo(px,TOP);ctx.lineTo(px,H);ctx.stroke();ctx.fillStyle='#9aa9ba';ctx.fillText(at.toFixed(hi-lo<10?2:1),Math.min(px,W-65),20);}
  D.lanes.forEach((lane,i)=>{const y=TOP+i*ROW;ctx.fillStyle=i%2?'#17212c':'#141b24';ctx.fillRect(0,y,LEFT,ROW);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${lane.gpu}  stream ${lane.stream}`,12,y+13);ctx.fillStyle='#8394a8';ctx.fillText(`process ${lane.pid}`,12,y+27);ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,ROW);ctx.clip();
  for(let j=firstAfter(lane.ends,lo);j<lane.rows.length;j++){let r=lane.rows[j];if(r[0]>hi)break;let sx=x(r[0]),ex=x(r[1]),match=!query||D.symbols[r[2]].name.toLowerCase().includes(query);ctx.globalAlpha=match?1:.14;ctx.fillStyle=color(r);ctx.fillRect(sx,y+5,Math.max(1,ex-sx),22);if(selected&&selected.lane===i&&selected.row===r){ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(sx,y+4,Math.max(2,ex-sx),24);}if(ex-sx>65){ctx.fillStyle='#07111e';ctx.save();ctx.beginPath();ctx.rect(sx+3,y+5,ex-sx-6,22);ctx.clip();ctx.fillText(D.symbols[r[2]].short,sx+4,y+20);ctx.restore();}if(match)hits.push({x:sx,e:Math.max(sx+2,ex),y, lane:i,row:r});}ctx.restore();ctx.globalAlpha=1;});
+ tracks.forEach(({c,label,index},i)=>{const y=TOP+ROW*D.lanes.length+54*i;
+ ctx.fillStyle='#141b24';ctx.fillRect(0,y,LEFT,54);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${c.gpu} ${label}`,12,y+15);
+ ctx.fillStyle='#9aa9ba';ctx.fillText(`0–100% · ${(c.interval_ns||0)/1000} µs/sample`,12,y+31);
+ ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,50);ctx.clip();ctx.fillStyle=label.startsWith('dram')?'#56b9e9':'#d89eea';
+ for(const r of c.samples){if(r[1]<lo||r[0]>hi)continue;const value=r[index+2];if(value==null||!Number.isFinite(value))continue;
+ const height=Math.max(0,Math.min(100,value))*.4;ctx.fillRect(x(r[0]),y+46-height,Math.max(.5,x(r[1])-x(r[0])),height);
+ hits.push({x:x(r[0]),e:Math.max(x(r[0])+2,x(r[1])),y,height:50,row:r,counter:{gpu:c.gpu,label,value,evidence:c.evidence}});}
+ ctx.restore();});
  $('#range').textContent=`${lo.toFixed(1)}–${hi.toFixed(1)} µs`;
 }
-function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;return hits.findLast(h=>x>=h.x&&x<=h.e&&y>=h.y&&y<h.y+ROW);}
-function inspect(h){if(!h)return;selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;draw();}
+function at(e){const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;return hits.findLast(h=>x>=h.x&&x<=h.e&&y>=h.y&&y<h.y+(h.height||ROW));}
+function counterText(h){return `GPU ${h.counter.gpu} · ${h.counter.label}: ${h.counter.value.toFixed(2)}% · sample ${h.row[0].toFixed(3)}–${h.row[1].toFixed(3)} µs · device-wide, not attributable to one CTA`+((h.counter.evidence.warnings||[]).length?' · '+h.counter.evidence.warnings.join(' '):'');}
+function inspect(h){if(!h)return;if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;draw();}
 canvas.addEventListener('wheel',e=>{e.preventDefault();const b=canvas.getBoundingClientRect(),fraction=Math.max(0,Math.min(1,(e.clientX-b.left-LEFT)/(b.width-LEFT-20)));zoom(Math.exp(e.deltaY*.002),lo+(hi-lo)*fraction);},{passive:false});
 canvas.addEventListener('pointerdown',e=>{down={x:e.clientX,lo,hi,moved:false};canvas.setPointerCapture(e.pointerId);});
-canvas.addEventListener('pointermove',e=>{if(down){const dx=e.clientX-down.x;down.moved=down.moved||Math.abs(dx)>3;let delta=dx*(down.hi-down.lo)/(canvas.clientWidth-LEFT-20);change(down.lo-delta,down.hi-delta);tip.style.display='none';return;}const h=at(e);if(!h){tip.style.display='none';return;}tip.textContent=`${D.symbols[h.row[2]].short} · ${(h.row[1]-h.row[0]).toFixed(3)} µs`;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-510)+'px';tip.style.top=Math.min(e.clientY+15,innerHeight-50)+'px';});
+canvas.addEventListener('pointermove',e=>{if(down){const dx=e.clientX-down.x;down.moved=down.moved||Math.abs(dx)>3;let delta=dx*(down.hi-down.lo)/(canvas.clientWidth-LEFT-20);change(down.lo-delta,down.hi-delta);tip.style.display='none';return;}const h=at(e);if(!h){tip.style.display='none';return;}tip.textContent=h.counter?counterText(h):`${D.symbols[h.row[2]].short} · ${(h.row[1]-h.row[0]).toFixed(3)} µs`;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-510)+'px';tip.style.top=Math.min(e.clientY+15,innerHeight-50)+'px';});
 canvas.addEventListener('pointerup',e=>{if(down&&!down.moved)inspect(at(e));down=null;});canvas.addEventListener('pointerleave',()=>tip.style.display='none');
 canvas.addEventListener('dblclick',e=>{const h=at(e);if(h){inspect(h);let pad=Math.max(.1,(h.row[1]-h.row[0])*.4);change(h.row[0]-pad,h.row[1]+pad);}});
 $('#search').addEventListener('input',e=>{query=e.target.value.toLowerCase();draw();});$('#search').addEventListener('keydown',e=>{if(e.key==='Enter'){for(let i=0;i<D.lanes.length;i++){const r=D.lanes[i].rows.find(r=>D.symbols[r[2]].name.toLowerCase().includes(query));if(r){inspect({lane:i,row:r});const pad=Math.max(1,(r[1]-r[0])*2);change(r[0]-pad,r[1]+pad);break;}}}});

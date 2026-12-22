@@ -19,3 +19,27 @@ def test_capture_preserves_parallel_streams_and_absolute_offsets(tmp_path):
     assert "No step map was built" in page and "<iframe" in page
     assert main(["view", str(tmp_path)]) == 0
     assert (tmp_path / "index.html").is_file()
+
+
+def test_pm_tracks_use_raw_timestamps_and_keep_alignment_uncertainty(tmp_path):
+    from ctamap.counters import Timeline, save
+    base = 1_700_000_000_000_000_000
+    (tmp_path/'kernels-1.json').write_text(json.dumps({'pid': 1, 'records': [
+        ['compute', base, base+10000, 1, 2, 0, 0, [1,1,1], [32,1,1]]]}))
+    timeline = Timeline(['dram'], ['dram_read_pct'], [base+2000], [base+4000], [[71]],
+                        interval_ns=2000, meta={'device': 0, 'pass': 'same',
+                          'alignment': {'method': 'unmodified timestamps', 'verified': False, 'error_ns': None}})
+    save(timeline, str(tmp_path/'counters-device-0.json'))
+    model = capture_model(tmp_path)
+    assert model['counters'][0]['samples'] == [[2.0, 4.0, 71]]
+    assert model['counters'][0]['evidence']['pass'] == 'same'
+    assert any('not been validated' in error for error in model['errors'])
+    page = render_capture(tmp_path, model=model)
+    assert 'const tracks=D.counters.flatMap' in page
+    assert 'maps' not in model  # rendering does not mutate the JSON model
+    timeline.t0 = [base-1000000]
+    timeline.t1 = [base-998000]
+    save(timeline, str(tmp_path/'counters-device-0.json'))
+    model = capture_model(tmp_path)
+    assert model['counters'][0]['samples'] == []
+    assert any('no offset inferred' in error for error in model['errors'])

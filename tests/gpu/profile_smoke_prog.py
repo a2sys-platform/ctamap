@@ -47,7 +47,7 @@ if __name__ == "__main__":
         ap.error("--gpus exceeds the available CUDA devices")
     ctx = mp.get_context("spawn")
     workers = 2 if a.gpus == 1 else a.gpus - 1
-    ready = ctx.Barrier(a.gpus) if a.gpus > 1 else None
+    ready = ctx.Barrier(workers + 1)
     ps = [ctx.Process(target=work, args=(r, a.seconds, a.gpus, ready)) for r in range(workers)]
     for p in ps:
         p.start()
