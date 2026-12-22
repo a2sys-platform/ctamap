@@ -261,7 +261,11 @@ def main(argv):
     errors = []
     edges_by_pid = graph_edges(run)
     activity = records(run)
-    for dev, rows in sorted(activity.items()):
+    for dev, raw in sorted(activity.items()):
+        # Keep calibration launches for clock matching and the raw timeline only.
+        rows = [r for r in raw if not re.fullmatch(r"ctamap_clock_probe(?:_w[0-9]+)?", r["name"])]
+        if len(raw) != len(rows):
+            table.append(f"GPU {dev}: excluded {len(raw) - len(rows)} clock probes from step statistics")
         how, steps = steps_of(rows, a.gap_us * 1000)
         table += window_table(dev, rows, how, steps)
         if not steps:
