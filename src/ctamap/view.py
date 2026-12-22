@@ -28,7 +28,7 @@ from bisect import bisect_right
 from typing import Mapping, Optional
 
 from . import info as MI
-from .overlay import phase_spans
+from .overlay import SampleWindows, phase_spans
 from .perturb import flagged_kinds
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
@@ -233,6 +233,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         ctr = dict(ctr)
         ctr["samples"] = sorted(ctr["samples"], key=lambda r: r[0])
         starts = [r[0] for r in ctr["samples"]]
+    pm = SampleWindows(ctr) if starts else None
     lanes, lane_of = launch_lanes(m, whole)
     nodes = []
     for i, n in enumerate(m["nodes"]):
@@ -258,9 +259,14 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                     ln = MI.lanes(n, c)
                     cw = ln.get("compute") or {}
                     ld = ln.get("loader") or {}
+                    phases = phase_spans(n, c)
                     ph = {lane: [[p, _r(a), _r(b)] for p, a, b in d["spans"]]
-                          for lane, d in phase_spans(n, c).items()}
-                    reps.append({"cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
+                          for lane, d in phases.items()}
+                    missing = {lane: [p for p, a, b in d["spans"]
+                                      if p != "waited" and b > a and not pm.contains_bin(a, b)]
+                               for lane, d in phases.items()} if pm else {}
+                    reps.append({"no_full_sample": missing,
+                                 "cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
                                  "croles": cw.get("roles", []), "ph": ph})
@@ -961,7 +967,7 @@ function draw(){
        ctx.fillText(tx,xa+1.5,y+THICK-3);}ctx.font=fnt(10);
       hits.push({x:xa,y,w:Math.max(xb-xa,1),h:THICK,z:2.5,node:i,tip:n.name+" CTA "+rp.cta+" compute warps ("+
        rp.croles.join(", ")+")\nphase "+p+": "+f2(b-a)+" µs ["+f2(a)+", "+f2(b)+"] (median over the lane's warps; "+
-       "from the previous mark to its own)"});}}
+       "from the previous mark to its own)"+partialPM(rp,"compute",p)});}}
     else{const cs=rp.cs!=null?rp.cs:(rp.w!=null?rp.w:rp.s),ce=rp.ce!=null?rp.ce:rp.e;
      const sp=(rp.m!=null&&rp.m>=cs&&rp.m<=ce)?rp.m:ce;ctx.fillStyle=n.color;
      if(sp>cs)ctx.fillRect(clipL(X(cs)),y,Math.max(clipR(X(sp))-clipL(X(cs)),.5),THICK);
@@ -970,7 +976,7 @@ function draw(){
     if(lph&&lph.length){for(const [p,a,b] of lph){if(!vis(a,b)||p==="waited")continue;const xa=clipL(X(a)),xb=clipR(X(b));
       if(xb<=xa)continue;ctx.fillStyle=phCol(p);ctx.fillRect(xa,y+THICK+1.5,Math.max(xb-xa,.5),THIN);}
      hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+rp.lroles.join(", ")+
-      ") of "+n.name+" CTA "+rp.cta+"\n"+lph.map(([p,a,b])=>p+" "+f2(b-a)+" µs").join(", ")});}
+      ") of "+n.name+" CTA "+rp.cta+"\n"+lph.map(([p,a,b])=>p+" "+f2(b-a)+" µs"+partialPM(rp,"loader",p)).join(", ")});}
     else if(rp.ls!=null){ctx.fillStyle=T.loader;ctx.fillRect(clipL(X(rp.ls)),y+THICK+1.5,Math.max(clipR(X(rp.le))-clipL(X(rp.ls)),.5),THIN);
      hits.push({x:X(rp.ls),y:y+THICK,w:Math.max(X(rp.le)-X(rp.ls),2),h:THIN+1,z:2,tip:"loader warps ("+
       rp.lroles.join(", ")+") of "+n.name+" CTA "+rp.cta+": "+f2(rp.ls)+" .. "+f2(rp.le)+" µs"});}
@@ -1095,6 +1101,9 @@ function draw(){
  $("win").textContent="view "+f2(t0+axisShift())+" .. "+f2(t1+axisShift())+" µs ("+f2(t1-t0)+" µs)";
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
+function partialPM(rp,lane,p){
+ return rp.no_full_sample?.[lane]?.includes(p)?" · no full PM sample":"";
+}
 function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+f2(n.s+axisShift())+", "+f2(n.e+axisShift())+"], "+n.nt+
  (n.source==="cupti"?"\nOPAQUE: CUPTI interval only":n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED":"")+"\nclick: details";}
 // ---------------------------------------------------------------- time axis (sticky) and overview strip
@@ -1188,12 +1197,14 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  // phases of the CTAs on the path (or the representative CTA)
  let ph="";for(const j of n.jobs)for(const rp of j.reps){const cph=(rp.ph&&rp.ph.compute)||[],lph=(rp.ph&&rp.ph.loader)||[];
   const rows=[];if(rp.cta>=0&&rp.w!=null)rows.push(["wait (start → released)",rp.w-rp.s,T.res]);
-  for(const [p,a,b] of cph)if(p!=="waited")rows.push(["compute · "+esc(p),b-a,phCol(p)]);
-  for(const [p,a,b] of lph)if(p!=="waited")rows.push(["loader · "+esc(p),b-a,phCol(p)]);
+  for(const [p,a,b] of cph)if(p!=="waited")rows.push(["compute · "+esc(p)+(partialPM(rp,"compute",p)?" *":""),b-a,phCol(p)]);
+  for(const [p,a,b] of lph)if(p!=="waited")rows.push(["loader · "+esc(p)+(partialPM(rp,"loader",p)?" *":""),b-a,phCol(p)]);
   if(!cph.length&&rp.cta>=0)rows.push(["work (released → end)",rp.e-(rp.w!=null?rp.w:rp.s),n.color]);
   if(rp.cta<0)rows.push(["kernel interval (CUPTI)",rp.e-rp.s,n.color]);
   ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm)+
    " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}
+ if(n.jobs.some(j=>j.reps.some(r=>Object.values(r.no_full_sample||{}).some(v=>v.length))))
+  ph+="<p class='muted'>* No full device sample inside the phase after any stamp-clock margin. Adjacent work may contribute.</p>";
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
  if(n.flow){
   const f=n.flow, lines=[];

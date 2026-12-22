@@ -25,6 +25,8 @@ neighbours too. The overlay is device-wide: a counter during a phase is what the
 """
 from __future__ import annotations
 
+from bisect import bisect_left
+from math import isfinite
 from statistics import median
 from typing import Iterable, Mapping, Optional, Sequence
 
@@ -41,6 +43,30 @@ RANK_TEXT = ("dram_read_pct", "sm_active_pct")
 
 def short(label: str) -> str:
     return SHORT.get(label, label.replace("_pct", ""))
+
+
+class SampleWindows:
+    """Whole PM bins inside a phase, allowing for the reported stamp offset uncertainty only."""
+
+    def __init__(self, counters):
+        meta = counters.get("meta") or {}
+        alignment = counters.get("alignment", meta.get("alignment"))
+        stamp = alignment.get("stamp_clock") if isinstance(alignment, Mapping) else None
+        bound = stamp.get("error_bound_ns") if isinstance(stamp, Mapping) and stamp.get("consistent") else None
+        self.bound_ns = bound if type(bound) in (float, int) and isfinite(bound) and bound >= 0 else None
+        width = len(counters.get("labels", []))
+        bins = sorted((r[0], r[1]) for r in counters.get("samples", [])
+                      if r[0] is not None and r[1] is not None and r[1] > r[0]
+                      and any(v is not None and isfinite(v) for v in r[2:2 + width]))
+        self.starts = [a for a, _ in bins]
+        self.ends = [b for _, b in bins]
+        for i in range(len(bins) - 2, -1, -1):
+            self.ends[i] = min(self.ends[i], self.ends[i + 1])
+
+    def contains_bin(self, start, end):
+        margin = (self.bound_ns or 0) / 1000
+        i = bisect_left(self.starts, start + margin - 1e-9)
+        return i < len(self.ends) and self.ends[i] <= end - margin + 1e-9
 
 
 class Strips:
@@ -64,6 +90,7 @@ class Strips:
         self.cumw = np.vstack([np.zeros((1, k)), np.cumsum(self.ok * w, axis=0)])
         self.vmin = np.where(self.ok, self.v, np.inf)
         self.interval_ns = c.get("interval_ns")
+        self.windows = SampleWindows(c)
 
     def __len__(self) -> int:
         return len(self.t0)
@@ -143,6 +170,8 @@ class Overlay:
         (per-GPU means; only with rank_counters)}."""
         ivs = [(a, b) for a, b in ivs if a is not None and b is not None and b > a]
         out = {"counters": (self.me.stats(ivs, coverage=True) if self.me else None) or {}}
+        if self.me and ivs:
+            out["intervals_without_full_sample"] = sum(not self.me.windows.contains_bin(a, b) for a, b in ivs)
         if self.interval_ns:
             out["subsample_intervals"] = sum(0 < (b - a) * 1000 < self.interval_ns for a, b in ivs)
         if len(self.ranks) > 1:
@@ -160,6 +189,7 @@ class Overlay:
     def meta(self) -> dict:
         return {"labels": self.labels, "short": {lab: short(lab) for lab in self.labels},
                 "interval_ns": self.interval_ns, "gpus": len(self.ranks) or (1 if self.me else 0),
+                "sample_margin_ns": self.me.windows.bound_ns if self.me else None,
                 "rank": self.rank, "device": self.device, **self.evidence}
 
 
@@ -436,7 +466,8 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
             phased.append(r["kind"])
     return {**ov.meta(), "low_threshold_pct": hbm_low, "top_segments": seg_rows, "by_kind": kind_rows,
             "phase_scope": "us is mean per recorded CTA; path_work_overlap_us sums overlap with that CTA's path work. "
-                           "Lanes may overlap. Device samples cover full phases; they do not measure stall causes.",
+                           "Lanes may overlap. Means include partial device-wide bins. A full sample needs at least one "
+                           "valid metric and both edges inside the phase after any stamp margin. No PM lag correction.",
             "phases": kind_phases(m, ov, phased), "hbm_idle": hbm_idle(m, ov, hbm_low, top=max(3, min(top, 8))),
             "dram_low": dram_low(m, ov, hbm_low)}
 
@@ -476,12 +507,20 @@ def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") 
     if ov.get("gpus", 0) > 1:
         r = o.get("ranks") or {}
         rk = "  |     " + "".join(f"  {_rk(r.get(lab)):>7}" for lab in RANK_TEXT if lab in ov["labels"])
+    if o.get("intervals_without_full_sample"):
+        first = "*" + first
     if o.get("subsample_intervals"):
         first = "~" + first
     if any(v.get("coverage_pct", 100) < 100 for v in c.values()) or len(c) < len(ov["labels"]):
         first = "?" + first
     name = first if len(first) <= width else first[:width - 2] + ".."
     return f"  {name:<{width}}{extra}{cells}{rk}"
+
+
+SAMPLE_LEGEND = (
+    "  ~ includes intervals shorter than one sample. ? incomplete metric coverage. Means use measured time only.",
+    "  * at least one interval lacks a full counter sample after any stamp-clock margin.",
+)
 
 
 def render_text(ov: Mapping) -> list:
@@ -492,7 +531,7 @@ def render_text(ov: Mapping) -> list:
             "  min = lowest sample inside the interval, or the lowest per-interval mean when the item spans several"
             + (f"; GPUs = range of the {gp} GPUs' means over the same interval" if gp > 1 else "")]
     L = list(head)
-    L.append("  ~ includes intervals shorter than one sample. ? incomplete metric coverage. Means use measured time only.")
+    L.extend(SAMPLE_LEGEND)
     thr = ov.get("low_threshold_pct", HBM_LOW_PCT)
     lowcol = "dram_read_low_pct" in (ov["top_segments"][0] if ov["top_segments"] else {}) and "dram_read_pct" in \
         ov["labels"]
@@ -631,6 +670,8 @@ def render_launch(d: Mapping) -> str:
          f"phases: {', '.join(d['phases'])}; roles: {', '.join(d['roles']) or '-'}"]
     if not ov.get("labels"):
         L.append("counters: none in this map")
+    else:
+        L.extend(SAMPLE_LEGEND)
     W = _width([s["segment"] for s in d["segments"]] + ["whole launch (first start..last end)"], 30, 64)
     L.append("segments of this launch on the path (+ counters during them):")
     L.append(table_header(ov, "segment", W, f"{'µs':>9}"))
