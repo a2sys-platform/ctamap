@@ -182,11 +182,17 @@ def _cta(v) -> str:
 
 
 def caveat(m: Mapping, window=None, unit="launches") -> str:
-    st = (m.get("perturbation") or {}).get("step") or {}
-    u = st.get("unstamped_us")
+    pert = m.get("perturbation") or {}
+    st = pert.get("step") or {}
+    u, v = st.get("unstamped_us"), st.get("stamped_us")
+    timing = (f"step unstamped {u} µs, stamped {v} µs" if u is not None and v is not None
+              else "no complete unstamped/stamped step comparison")
+    if st.get("sample_issue"):
+        timing = f"step samples not comparable: {st['sample_issue']}"
     return ("stamped build: the map explains, the unstamped step time decides"
-            + (f" (step unstamped {u} µs, stamped {st.get('stamped_us')} µs)" if u is not None
-               else " (this map carries no unstamped measurement)")
+            + f" ({timing})"
+            + ("; see summary perturbation.step_comparisons for matched repeats and sensitivity"
+               if pert.get("step_comparisons") else "")
             + (f"; window selects overlapping {unit}, without clipping their measurements" if window else ""))
 
 

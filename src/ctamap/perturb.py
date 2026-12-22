@@ -42,10 +42,13 @@ def _durations(before, after, *, own=False):
     return row
 
 
-def paired_steps(control_ns: Mapping, measured_ns: Mapping) -> dict:
+def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: Optional[Mapping] = None) -> dict:
     """Matched repeats keyed by caller-supplied pair ID, each with positive step intervals in ns."""
     if not control_ns or control_ns.keys() != measured_ns.keys():
         raise ValueError("step comparisons require the same nonempty pair IDs")
+    if measured_first is not None and (measured_first.keys() != control_ns.keys()
+                                       or any(type(v) is not bool for v in measured_first.values())):
+        raise ValueError("execution order requires one boolean per pair ID")
     rows = []
     for key, a in control_ns.items():
         b = measured_ns[key]
@@ -59,6 +62,14 @@ def paired_steps(control_ns: Mapping, measured_ns: Mapping) -> dict:
     measured = sum(r["measured_ns"] for r in rows)
     out = {"pairs": rows, "median_pair_pct": median(r["median_delta_pct"] for r in rows),
            "pooled_pct": 100 * (measured / total - 1)}
+    if measured_first is not None:
+        out["by_order"] = {}
+        for r in rows:
+            r["first"] = "measured" if measured_first[r["id"]] else "control"
+        for first in ("control", "measured"):
+            changes = [r["median_delta_pct"] for r in rows if r["first"] == first]
+            if changes:
+                out["by_order"][first] = {"n": len(changes), "median_pair_pct": median(changes)}
     if len(rows) > 1:
         omitted = [100 * ((measured - r["measured_ns"]) / (total - r["control_ns"]) - 1) for r in rows]
         out["omit_one_pair_pooled_pct"] = [min(omitted), max(omitted)]
@@ -68,9 +79,13 @@ def paired_steps(control_ns: Mapping, measured_ns: Mapping) -> dict:
 def comparison_lines(pert):
     for label, row in ((pert or {}).get("step_comparisons") or {}).items():
         bounds = row.get("omit_one_pair_pooled_pct")
+        order = row.get("by_order", {})
+        split = ", ".join(f"{k} first {v['median_pair_pct']:+.3f}% (n={v['n']})" for k, v in order.items())
         yield (f"{label} ({len(row['pairs'])} pairs): median of pair median changes {row['median_pair_pct']:+.3f}%, "
                f"total time {row['pooled_pct']:+.3f}%" +
-               (f"; total omitting one pair {bounds[0]:+.3f}% to {bounds[1]:+.3f}% (not a CI)" if bounds else ""))
+               (f"; total omitting one pair {bounds[0]:+.3f}% to {bounds[1]:+.3f}% (not a CI)" if bounds else "")
+               + (f"; pair medians by order: {split}" if split else "")
+               + ("; only one order observed" if len(order) == 1 else ""))
 
 
 def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequence[float]],

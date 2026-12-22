@@ -340,3 +340,25 @@ def test_step_comparison_preserves_outlier_and_matches_by_id():
     for bad in [dict(a=[1]), dict(measured, b=[20]), dict(measured, b=[20, 0, 20])]:
         with pytest.raises(ValueError):
             perturb.paired_steps(control, bad)
+
+
+def test_execution_order_uses_pair_ids_and_does_not_invent_a_reverse_group():
+    from ctamap import perturb, query
+
+    a = {"one": [100], "two": [100]}
+    b = {"two": [90], "one": [110]}
+    row = perturb.paired_steps(a, b, measured_first={"two": True, "one": False})
+    assert row["by_order"]["control"]["median_pair_pct"] == pytest.approx(10)
+    assert row["by_order"]["measured"]["median_pair_pct"] == pytest.approx(-10)
+    one = perturb.paired_steps(a, b, measured_first=dict.fromkeys(a, False))
+    assert set(one["by_order"]) == {"control"}
+    assert "by_order" not in perturb.paired_steps(a, b)
+    for order in [{"one": True}, {"one": False, "two": "False"}]:
+        with pytest.raises(ValueError):
+            perturb.paired_steps(a, b, measured_first=order)
+    m = small_map()
+    p = m["perturbation"] = perturb.compare({}, {}, [100], [])
+    p["step_comparisons"] = {"PM": one}
+    assert "only one order observed" in view.view_model(m)["comparison_lines"][0]
+    note = query.caveat(m)
+    assert "None µs" not in note and "missing pass" in note and "step_comparisons" in note

@@ -60,7 +60,7 @@ Perturbation:
 |---|---|
 | `threshold_pct` | flag threshold (5) |
 | `step` | `unstamped_us` (the decision number), `stamped_us`, `delta_us`, `delta_pct`, `n` (valid counts before/after). As for kernels, `sample_issue` explains omitted deltas for incomplete or unequal samples. Deltas compare medians, not individual launch pairs. |
-| `step_comparisons` | Optional label → `perturb.paired_steps(control_ns, measured_ns)`. Supply matching repeat IDs → equal-length lists of positive integer step durations (ns). Reports median change of within-pair medians, change of summed durations, and the latter’s range omitting one pair at a time (sensitivity, not a confidence interval). |
+| `step_comparisons` | Optional label → `perturb.paired_steps(control_ns, measured_ns)`. Supply matching repeat IDs → equal-length lists of positive integer step durations (ns). Optional `measured_first` maps those IDs to booleans for per-order counts and medians. Reports median change of within-pair medians, change of summed durations, and the latter’s range omitting one pair at a time (sensitivity, not a confidence interval). |
 | `kernels` | name -> `stamped`, `unstamped_us`, `stamped_us`, `delta_pct`, `own_unstamped_us`, `own_stamped_us`, `own_delta_pct`, `flag`, `codegen` (`regs`, `local_bytes`, `static_smem`, `occupancy` as [normal, stamped], `occupancy_changed`, ...) |
 | `flagged` | kernels over the threshold or with changed occupancy |
 | `unstamped_noise_pct` | median |delta| of the kernels that ran their normal build in both passes |
