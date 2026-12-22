@@ -315,7 +315,9 @@ if(Number.isFinite(D.pm_worker_startup_ns)&&D.pm_worker_startup_ns>=0)
 if(parentStages.length){
   const stages=parentStages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ');
   if(workerRows.length)workerRows.unshift('PM worker runs concurrently. Do not add its durations to the CLI stages.');
-  workerRows.unshift('CLI stages (includes target runtime; excludes capture page rendering): '+stages);
+  const total=parentStages.reduce((sum,[,ns])=>sum+ns,0);
+  const scope=parentStages.some(([k])=>k==='capture_export')?'includes capture export':'excludes capture export';
+  workerRows.unshift(`CLI stages ${(total/1e6).toFixed(3)} ms (includes target runtime; ${scope}): `+stages);
 }
 if(workerRows.length){
   $('#worker').hidden=false;
