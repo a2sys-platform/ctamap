@@ -9,10 +9,9 @@ map viewer (Figure 13, App. H) that the viewer, ``summary`` and ``diff`` show.
   kernel is flagged as readily as a long step's; ``min_us`` adds an absolute floor, 0 by default). CUPTI-only kernels
   (Level 0, ``cupti: true``) are opaque too: their bar is the kernel's interval, waits included. Inform only: never
   a failure.
-- ``compute_gaps(m)``: the times when no compute CTA on the GPU works (µSmith's amber bands: "no compute warp on the
-  GPU is working"): the complement of the union of every non-communication node's CTA work intervals
-  [``waited``, ``end``] (the per-CTA record; per-warp records exist only for the CTAs on the path), within the
-  walked span. Communication kernels (all-reduce / all-gather) do not count as compute.
+- ``compute_gaps(m)``: gaps in recorded non-communication work [waited, end] within the walked span.
+  Complete globaltimer maps exclude loader warps; otherwise use CTA envelopes. These may contain internal
+  waits, and missing stamps can leave gaps. See ``compute_scope(m)`` for coverage.
 - ``cta_jobs(node)``: the CTAs of a node grouped by the job they do (their warps' role set; kernels that set no
   ``CTAMAP_ROLE`` are one job), with the CTA index ranges and counts (Figure 13's rows).
 - ``lanes(node, cta)``: per CTA the compute-warp interval (thick lane) and the loader-warp interval (thin lane,

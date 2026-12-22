@@ -304,7 +304,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
                Patch(fc="white", ec=WAITC["handoff"], hatch="////", lw=0.6, label="handoff"),
                Patch(fc="white", ec=WAITC["skew"], hatch="////", lw=0.6, label="skew (late GPU)"),
                Patch(fc="white", ec=WAITC["slot"], hatch="////", lw=0.6, label="SM slot"),
-               Patch(fc="#ffbf00", alpha=0.25, label="no compute CTA working"),
+               Patch(fc="#ffbf00", alpha=0.25, label="no recorded compute span"),
                Line2D([], [], color="#59a14f", lw=5, label="phases (path CTAs, named by the mark that ends them)")]
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(L, 1 - 0.62 / fig_h), ncol=5, fontsize=7,
                frameon=False, handlelength=2.2, columnspacing=1.4)

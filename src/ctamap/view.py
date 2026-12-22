@@ -5,7 +5,7 @@ and kernel); rows by CTA role set, with GPU and stream as secondary labels; per 
 *job* (CTAs whose warps have the same roles: Figure 13's rows); the job's light band spans its CTAs, the thick lane is
 the compute warps and the thin lane the loader warps of the CTA on the critical path, colored by phase where warp records
 exist; the critical path in red with µs per segment; waits hatched (gray: producer still working, orange: handoff,
-purple: SM slot, dark: launch); amber bands where no compute CTA on the GPU works; counter strips right under the lanes
+purple: SM slot, dark: launch); amber bands where no recorded compute span; counter strips right under the lanes
 (DRAM read first, y scale 0-100 %); every GPU's strips (collapsible); warp rows of the CTAs on the path; per-rank table;
 perturbation flags. Labels never overlap: path µs first, then launch names in the room left, truncated or dropped (hover
 shows all). Launches narrower than a few pixels are drawn as one kind-colored block (the whole step stays readable).
