@@ -178,16 +178,21 @@ class ClockProbe:
     accepted by Session.save_raw(extra={'clock_probes': ...}). Probes perturb the workload;
     place them before/after the kernel under study, not inside its measured interval.
     """
-    def __init__(self, count=32, device='cuda'):
+    def __init__(self, count=32, device='cuda', *, window=None):
         import torch
         if count <= 0:
             raise ValueError('clock probe count must be positive')
+        # CUPTI identifies probes by process, GPU and kernel name. Give independent
+        # windows distinct symbols so even a missing record cannot shift later matches.
+        if window is not None and (type(window) is not int or window < 0):
+            raise ValueError('clock probe window must be a nonnegative integer')
+        name = 'ctamap_clock_probe' + ('' if window is None else f'_w{window}')
         self.stamps = torch.zeros(count, dtype=torch.int64, device=device)
         self.kernel = Kernel.build(r'''extern "C" __global__ void ctamap_clock_probe(unsigned long long* out) {
             unsigned long long t;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
             if (threadIdx.x == 0) *out = t;
-        }''', 'ctamap_clock_probe')
+        }'''.replace('ctamap_clock_probe', name), name)
 
     def enqueue(self, stream, start=0, count=None):
         count = self.stamps.numel()-start if count is None else count

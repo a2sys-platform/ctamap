@@ -20,7 +20,7 @@ def wait(path, seconds=90):
         time.sleep(.002)
 
 
-def main(device=0, ready=None):
+def main(device=0, ready=None, paired=False):
     run = Path(os.environ['CTAMAP_RUN_DIR'])
     torch.cuda.set_device(device)
     source = (Path(__file__).parents[2]/'examples/01_producer_consumer/kernels.cu').read_text()
@@ -30,7 +30,7 @@ def main(device=0, ready=None):
     normal = Kernel.build(source, 'pc_kernel')
     session = Session([Slot('pc', grid=(264,), warps=5,
                             phases=('load', 'compute', 'first_full', 'mainloop'), roles=('loader', 'consumer'))])
-    probe = ClockProbe(32)
+    probes = [ClockProbe(32, window=i) for i in range(2)] if paired else [ClockProbe(32)]
     rows = 264*8*16
     x = torch.randn(rows*256, device='cuda')
     weights = torch.randn(256, device='cuda')
@@ -54,14 +54,31 @@ def main(device=0, ready=None):
         ready.wait(timeout=120)
     if device == 0:
         (run/'ready').touch()
+    if paired:
+        (run/'arm').touch()
     wait(run/f'armed-{os.getpid()}')
-    probe.enqueue(stream, 0, 16)
-    step(True)
-    probe.enqueue(stream, 16, 16)
-    torch.cuda.synchronize()
-    name = 'focused.raw.json' if ready is None else f'focused.gpu{device}.raw.json'
-    session.save_raw(str(run/name), extra={
-        'clock_probes': probe.collect(), 'meta': {'device': device, 'target': 'pc_kernel', 'level': 3}})
+    for index, probe in enumerate(probes):
+        if paired:
+            path = run/f'pm-{index}'
+            wait(path/'pm-ready')
+            (path/'arm').touch()
+            wait(path/'pm-started')
+        probe.enqueue(stream, 0, 16)
+        step(True)
+        probe.enqueue(stream, 16, 16)
+        torch.cuda.synchronize()
+        if paired:
+            (path/'disarm').touch()
+            if index + 1 == len(probes):
+                (run/'disarm').touch()
+        name = 'focused.raw.json' if ready is None else f'focused.gpu{device}.raw.json'
+        if index + 1 < len(probes):
+            name = f'window{index}.raw.json'
+        session.save_raw(str(run/name), extra={
+            'clock_probes': probe.collect(), 'meta': {'device': device, 'target': 'pc_kernel', 'level': 3}})
+        if index + 1 < len(probes):
+            session.zero()
+            torch.cuda.synchronize()
     wait(run/'disarm')
     wait(run/f'done-{os.getpid()}')
     print('SELECTIVE_STAMP_WORKLOAD_PASS')
@@ -70,11 +87,14 @@ def main(device=0, ready=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--gpus', type=int, default=1)
+    parser.add_argument('--paired', action='store_true')
     args = parser.parse_args()
+    if args.paired and args.gpus != 1:
+        parser.error('--paired requires one GPU')
     if not 1 <= args.gpus <= torch.cuda.device_count():
         parser.error('--gpus exceeds available CUDA devices')
     if args.gpus == 1:
-        main()
+        main(paired=args.paired)
     else:
         ctx = mp.get_context('spawn')
         ready = ctx.Barrier(args.gpus)

@@ -527,6 +527,11 @@ def main(argv=None) -> int:
                    help="CUDA device indices for simultaneous device-wide PM sampling")
     p.add_argument("--counter-focus", choices=("tensor", "fma"), default="tensor",
                    help="prioritize tensor or full FMA pipe counters alongside HBM in one execution")
+    p.add_argument("--counter-windows", type=int, default=1,
+                   help="reuse PM sessions: --manual --wait, arm/disarm pm-0 through pm-(N-1) inside the run window")
+    p.add_argument("--counter-image-samples", type=int,
+                   help="PM decode capacity per device for short captures; leave headroom above window/period. "
+                        "Smaller images reduce setup cost; saturated captures fail.")
     p.add_argument("--counter-interval-ns", type=int, default=20000,
                    help="PM sampling period in ns; raw clocks retained until alignment is verified")
     p.add_argument("--collector", choices=("python", "native"), default="native",
@@ -542,7 +547,8 @@ def main(argv=None) -> int:
         from .profile import run_profile
 
         return run_profile(cmd, a.out, a.delay_s, a.window_ms, a.arm_when, a.manual, a.wait, a.collect_timeout_s,
-                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns, a.counter_focus)
+                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns, a.counter_focus,
+                           counter_image_samples=a.counter_image_samples, counter_windows=a.counter_windows)
     return a.fn(a)
 
 

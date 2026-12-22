@@ -15,9 +15,12 @@
 #include <cupti_profiler_target.h>
 #include <cupti_target.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -43,13 +46,16 @@ struct Sampler {
   std::string chip;
   std::vector<std::string> names;
   std::vector<const char*> cnames;
-  std::vector<uint8_t> avail, config, data;
+  std::vector<uint8_t> avail, config;
+  std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, &std::free};
+  size_t data_size = 0;
   CUpti_Profiler_Host_Object* host = nullptr;
   CUpti_PmSampling_Object* pm = nullptr;
   std::vector<uint64_t> t0, t1;
   std::vector<double> values;  // samples x metrics
   int overflow = 0;
-  bool open = false;
+  bool needs_reset = false;
+  uint64_t chunks = 0, reset_ns = 0, decode_ns = 0, evaluate_ns = 0;
 };
 std::vector<Sampler*> g_s;
 bool g_profiler_init = false;
@@ -112,22 +118,22 @@ Sampler* get(int h) {
 
 int evaluate_completed(Sampler* s) {
   CUpti_PmSampling_GetCounterDataInfo_Params ip = {CUpti_PmSampling_GetCounterDataInfo_Params_STRUCT_SIZE};
-  ip.pCounterDataImage = s->data.data();
-  ip.counterDataImageSize = s->data.size();
+  ip.pCounterDataImage = s->data.get();
+  ip.counterDataImageSize = s->data_size;
   CK(cuptiPmSamplingGetCounterDataInfo(&ip));
   const size_t m = s->cnames.size();
   std::vector<double> v(m);
   for (size_t i = 0; i < ip.numCompletedSamples; ++i) {
     CUpti_PmSampling_CounterData_GetSampleInfo_Params sp = {CUpti_PmSampling_CounterData_GetSampleInfo_Params_STRUCT_SIZE};
     sp.pPmSamplingObject = s->pm;
-    sp.pCounterDataImage = s->data.data();
-    sp.counterDataImageSize = s->data.size();
+    sp.pCounterDataImage = s->data.get();
+    sp.counterDataImageSize = s->data_size;
     sp.sampleIndex = i;
     CK(cuptiPmSamplingCounterDataGetSampleInfo(&sp));
     CUpti_Profiler_Host_EvaluateToGpuValues_Params ep = {CUpti_Profiler_Host_EvaluateToGpuValues_Params_STRUCT_SIZE};
     ep.pHostObject = s->host;
-    ep.pCounterDataImage = s->data.data();
-    ep.counterDataImageSize = s->data.size();
+    ep.pCounterDataImage = s->data.get();
+    ep.counterDataImageSize = s->data_size;
     ep.ppMetricNames = s->cnames.data();
     ep.numMetrics = m;
     ep.rangeIndex = i;
@@ -137,10 +143,14 @@ int evaluate_completed(Sampler* s) {
     s->t1.push_back(sp.endTimestamp);
     s->values.insert(s->values.end(), v.begin(), v.end());
   }
+  return 0;
+}
+
+int reset_image(Sampler* s) {
   CUpti_PmSampling_CounterDataImage_Initialize_Params rp = {CUpti_PmSampling_CounterDataImage_Initialize_Params_STRUCT_SIZE};
   rp.pPmSamplingObject = s->pm;
-  rp.counterDataSize = s->data.size();
-  rp.pCounterData = s->data.data();
+  rp.counterDataSize = s->data_size;
+  rp.pCounterData = s->data.get();
   CK(cuptiPmSamplingCounterDataImageInitialize(&rp));
   return 0;
 }
@@ -209,8 +219,8 @@ int pms_sub_metrics(int device, const char* metric, char* buf, size_t n) {
   return write_out(os.str(), buf, n);
 }
 
-// open a sampler: metrics comma-separated full names; interval in ns (GPU time trigger)
-int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer, size_t max_samples) {
+static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer,
+                   size_t max_samples, const Sampler* probe) {
   std::lock_guard<std::mutex> lk(g_mu);
   Sampler* s = new Sampler();
   s->device = device;
@@ -226,7 +236,12 @@ int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_bu
     delete s;
     return -1;
   };
-  if (chip_and_avail(device, s->chip, s->avail) < 0) return fail();
+  if (probe) {
+    s->chip = probe->chip;
+    s->avail = probe->avail;
+  } else if (chip_and_avail(device, s->chip, s->avail) < 0) {
+    return fail();
+  }
   if (host_init(s->chip, s->avail, &s->host) < 0) return fail();
   {
     CUpti_Profiler_Host_ConfigAddMetrics_Params ap = {CUpti_Profiler_Host_ConfigAddMetrics_Params_STRUCT_SIZE};
@@ -254,6 +269,12 @@ int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_bu
       g_err = "metrics need " + std::to_string(np.numOfPasses) + " passes; PM sampling takes one";
       return fail();
     }
+  }
+  // Probe compatibility without reserving PM hardware or allocating a counter image.
+  if (probe) {
+    host_fini(s->host);
+    delete s;
+    return 0;
   }
   {
     CUpti_PmSampling_Enable_Params ep = {CUpti_PmSampling_Enable_Params_STRUCT_SIZE};
@@ -297,16 +318,36 @@ int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_bu
     zp.pMetricNames = s->cnames.data();
     zp.maxSamples = max_samples;
     if (cuptiPmSamplingGetCounterDataSize(&zp) != CUPTI_SUCCESS) { g_err = "counter data size"; return fail_pm(); }
-    s->data.assign(zp.counterDataSize, 0);
-    CUpti_PmSampling_CounterDataImage_Initialize_Params ip = {CUpti_PmSampling_CounterDataImage_Initialize_Params_STRUCT_SIZE};
-    ip.pPmSamplingObject = s->pm;
-    ip.counterDataSize = s->data.size();
-    ip.pCounterData = s->data.data();
-    if (cuptiPmSamplingCounterDataImageInitialize(&ip) != CUPTI_SUCCESS) { g_err = "counter data init"; return fail_pm(); }
+    // Keep zero initialization without a separate write pass over fresh pages.
+    s->data_size = zp.counterDataSize;
+    s->data.reset(static_cast<uint8_t*>(std::calloc(s->data_size, 1)));
+    if (!s->data) { g_err = "counter image allocation failed"; return fail_pm(); }
+    if (reset_image(s) < 0) return fail_pm();
   }
-  s->open = true;
   g_s.push_back(s);
   return (int)g_s.size() - 1;
+}
+
+// A selection owns one availability snapshot. Each candidate still gets
+// an independent host config; opening the real session queries the device again.
+Sampler* pms_probe_begin(int device) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto* probe = new Sampler();
+  probe->device = device;
+  if (chip_and_avail(device, probe->chip, probe->avail) == 0) return probe;
+  delete probe;
+  return nullptr;
+}
+
+int pms_probe_config(const Sampler* probe, const char* metrics) {
+  return prepare(probe->device, metrics, 0, 0, 0, probe);
+}
+
+void pms_probe_end(Sampler* probe) { delete probe; }
+
+// open a sampler: metrics comma-separated full names; interval in ns (GPU time trigger)
+int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer, size_t max_samples) {
+  return prepare(device, metrics, interval_ns, hw_buffer, max_samples, nullptr);
 }
 
 int pms_start(int h) {
@@ -317,6 +358,7 @@ int pms_start(int h) {
   s->t1.clear();
   s->values.clear();
   s->overflow = 0;
+  s->chunks = s->reset_ns = s->decode_ns = s->evaluate_ns = 0;
   CUpti_PmSampling_Start_Params p = {CUpti_PmSampling_Start_Params_STRUCT_SIZE};
   p.pPmSamplingObject = s->pm;
   CK(cuptiPmSamplingStart(&p));
@@ -340,16 +382,44 @@ int pms_decode(int h) {
   Sampler* s = get(h);
   if (!s) return -1;
   for (int guard = 0; guard < 100000; ++guard) {
+    // Reuse the image on another drain or full chunk, not after the final read.
+    using Clock = std::chrono::steady_clock;
+    using Ns = std::chrono::nanoseconds;
+    const auto start = Clock::now();
+    const bool reset = s->needs_reset;
+    if (reset && reset_image(s) < 0) return -1;
+    const auto ready = reset ? Clock::now() : start;
+    s->reset_ns += std::chrono::duration_cast<Ns>(ready - start).count();
     CUpti_PmSampling_DecodeData_Params dp = {CUpti_PmSampling_DecodeData_Params_STRUCT_SIZE};
     dp.pPmSamplingObject = s->pm;
-    dp.pCounterDataImage = s->data.data();
-    dp.counterDataImageSize = s->data.size();
+    dp.pCounterDataImage = s->data.get();
+    dp.counterDataImageSize = s->data_size;
+    s->needs_reset = true;
     CK(cuptiPmSamplingDecodeData(&dp));
+    const auto decoded = Clock::now();
+    s->decode_ns += std::chrono::duration_cast<Ns>(decoded - ready).count();
     s->overflow |= dp.overflow;
     if (evaluate_completed(s) < 0) return -1;
-    if (dp.decodeStopReason != CUPTI_PM_SAMPLING_DECODE_STOP_REASON_COUNTER_DATA_FULL) break;
+    s->evaluate_ns += std::chrono::duration_cast<Ns>(Clock::now() - decoded).count();
+    ++s->chunks;
+    if (dp.decodeStopReason != CUPTI_PM_SAMPLING_DECODE_STOP_REASON_COUNTER_DATA_FULL)
+      return (int)s->t0.size();
   }
-  return (int)s->t0.size();
+  g_err = "PM decode did not finish; refusing truncated samples";
+  return -1;
+}
+
+// Host costs accumulated across all drains since start, not GPU work.
+int pms_decode_stats(int h, uint64_t* out) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  Sampler* s = get(h);
+  if (!s) return -1;
+  out[0] = s->chunks;
+  out[1] = s->data_size;
+  out[2] = s->reset_ns;
+  out[3] = s->decode_ns;
+  out[4] = s->evaluate_ns;
+  return 0;
 }
 
 int pms_overflow(int h) {

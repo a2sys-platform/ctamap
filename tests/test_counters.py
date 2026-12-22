@@ -1,4 +1,8 @@
 """Counter evidence must survive selection and conversion to viewer data."""
+import json
+
+import pytest
+
 from ctamap import counters
 
 
@@ -20,6 +24,97 @@ def test_missing_and_incompatible_metrics_remain_explained(monkeypatch):
     assert diagnostics['requested_labels'] == ['compute', 'hbm', 'l2']
     assert diagnostics['missing_metrics']['hbm']['candidates'][0]['reason'] == 'metric unavailable'
     assert diagnostics['missing_metrics']['l2']['detail'] == 'requires two passes'
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_host_selection_opens_only_final_set_unless_device_rejects(monkeypatch, reject):
+    from types import SimpleNamespace
+
+    opened = []
+    def open_session(device, names, interval, size, capacity):
+        opened.append(names)
+        return -1 if reject and b"fast" in names else 0
+
+    probes = []
+    native = SimpleNamespace(pms_probe_begin=lambda device: 123, pms_probe_end=probes.append,
+                             pms_probe_config=lambda handle, names: 0, pms_open=open_session,
+                             pms_close=lambda handle: None)
+    monkeypatch.setattr(counters._Lib, "_inst", SimpleNamespace(L=native, err=lambda: "incompatible config"))
+    monkeypatch.setattr(counters, "STRIPS", [("a", ["fast", "safe"]), ("b", ["read"]), ("c", ["write"])])
+    ticks = iter([0, 4, 10, 18, 31, 43])
+    monkeypatch.setattr(counters, "perf_counter_ns", lambda: next(ticks))
+    sampler = counters.PmSampler()
+    assert probes == [123]
+    assert sampler.selection["sampler_setup_ns"] == {
+        "library": 4, "selection": 19 if reject else 6, "open": 20 if reject else 8}
+    if reject:
+        assert sampler.selection["config_retry"] == "incompatible config"
+        assert opened[-1] == b"safe,read,write"
+    else:
+        assert opened == [b"fast,read,write"]
+    assert [label for label, _ in sampler.metrics] == ["a", "b", "c"]
+    sampler.close()
+
+
+def test_reload_saturated_image_even_when_driver_reported_no_overflow():
+    tl = counters.Timeline(["m"], ["read"], [10], [20], [[0]])
+    tl.meta["native_decode"] = dict(image_samples=2, raw_samples=2, chunks=2)
+    loaded = counters.Timeline.from_json(tl.to_json())
+    assert loaded.overflow and len(loaded) == 1
+    assert any("capacity" in msg for msg in counters.evidence(loaded.to_json())["warnings"])
+    tl.meta["native_decode"]["periodic"] = True
+    assert not counters.Timeline.from_json(tl.to_json()).overflow
+
+
+def test_reused_sampler_isolates_windows_and_charges_setup_once(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = iter([100, 200, 300, 400, 500, 600])
+    windows = iter([[(110, 120, 7)], [(190, 310, 9), (320, 330, 0)], []])
+
+    def read(handle, starts, ends, values, count):
+        rows = next(windows)
+        for i, (a, b, v) in enumerate(rows):
+            starts[i], ends[i], values[i] = a, b, v
+        return len(rows)
+
+    counts = iter([1, 2, 1])
+    native = SimpleNamespace(pms_open=lambda *args: 0, pms_timestamp=lambda: next(clock),
+                             pms_start=lambda h: 0, pms_stop=lambda h: 0, pms_decode=lambda h: 0,
+                             pms_read=read, pms_count=lambda h: next(counts), pms_overflow=lambda h: 0,
+                             pms_decode_stats=lambda h, stats: 0, pms_close=lambda h: None)
+    monkeypatch.setattr(counters._Lib, "_inst", SimpleNamespace(L=native, err=lambda: "short read"))
+    sampler = counters.PmSampler(metrics=[("test", "m")], max_samples=2)
+    sampler.start()
+    first = sampler.stop()
+    sampler.start()
+    second = sampler.stop()
+    assert first.values == [[7]] and second.values == [[0]]
+    assert not first.overflow
+    assert second.overflow and second.meta["image_capacity_reached"]
+    assert first.meta["acquisition_index"] == 1 and "sampler_setup_ns" in first.meta
+    assert second.meta["acquisition_index"] == 2 and "sampler_setup_ns" not in second.meta
+    assert second.meta["excluded_samples"][0]["start_ns"] == 190
+    sampler.start()
+    with pytest.raises(RuntimeError, match="expected 1 PM samples, read 0"):
+        sampler.stop()
+    sampler.close()
+
+
+def test_batch_probe_preserves_priority_and_retries_incompatible_tail(monkeypatch):
+    calls = []
+    def probe(metrics, device):
+        calls.append(tuple(metrics))
+        if 'x' in metrics and 'a' in metrics:
+            return 'incompatible'
+    monkeypatch.setattr(counters, 'accepts', probe)
+    strips = [(k, [k]) for k in 'abcdef']
+    assert counters.pick_metrics(strips=strips) == [(k, k) for k in 'abcdef']
+    assert len(calls) == 2
+    strips[4] = ('e', ['x', 'e'])
+    assert counters.pick_metrics(strips=strips) == [(k, k) for k in 'abcdef']
+    strips[1] = ('b', [])
+    assert counters.pick_metrics(strips=strips) == [(k, k) for k in 'acdef']
 
 
 def test_viewer_strips_preserve_overflow_and_measurement_provenance():
@@ -67,7 +162,23 @@ def test_separate_pass_warp_retains_overflow_and_does_not_claim_accuracy():
     assert result['missing_metrics'] == timeline.meta['missing_metrics']
 
 
-def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch):
+@pytest.mark.parametrize("n", [0, 4096, 4097])
+def test_saved_samples_match_in_memory_json_across_batches(tmp_path, n):
+    starts = [10**18 + 2000 * i for i in range(n)]
+    rows = [[1.25, None] for _ in starts]
+    if rows:
+        rows[-1] = [float("nan"), float("inf")]
+    timeline = counters.Timeline(["a", "b"], ["tensor", "read"], starts,
+                                 [t + 2000 for t in starts], rows, 2000, -0.5, True,
+                                 {"note": 'µs "quoted"\n', "device": 0})
+    path = tmp_path / "samples.json"
+    counters.save(timeline, path)
+    assert json.loads(path.read_text()) == timeline.to_json()
+    assert counters.load(path).to_json() == timeline.to_json()
+
+
+@pytest.mark.parametrize("release_code,reuse", [(0, False), (201, False), (0, True), (201, True), (0, "abort")])
+def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch, release_code, reuse):
     from types import SimpleNamespace
     from ctamap import counter_capture
     events = []
@@ -81,6 +192,11 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
         nonlocal current
         current = context.value - 1
         return 0
+    def release(device):
+        assert not (tmp_path/'pm-done').exists()
+        events.append(f'release {device}')
+        return release_code if device == 0 else 0
+    driver.cuDevicePrimaryCtxRelease = release
     driver.cuDevicePrimaryCtxRetain = retain
     driver.cuCtxSetCurrent = select
     monkeypatch.setattr(counter_capture.ctypes, 'CDLL', lambda name: driver)
@@ -98,9 +214,16 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
             events.append('start')
         def stop_sampling(self):
             assert current == self.device
+            window = first if events.count('start') == 2 else tmp_path
+            assert not (window/'pm-stopped').exists()
             events.append('stop')
         def read_samples(self):
             assert current == self.device
+            window = first if events.count('start') == 2 else tmp_path
+            stopped = json.loads((window/'pm-stopped').read_text())
+            assert stopped['devices'] == [0, 1] and stopped['stopped_monotonic_ns'] in ticks[:-1]
+            assert events.count('start') == events.count('stop')
+            assert not (window/'pm-saved').exists() and not (window/'pm-done').exists()
             events.append('decode')
             return counters.Timeline(['m'], ['dram_read_pct'], [1200], [1400], [[55]])
         def close(self):
@@ -109,13 +232,65 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     monkeypatch.setattr(counter_capture, 'PmSampler', Sampler)
     (tmp_path/'pm-start').touch()
     (tmp_path/'disarm').touch()
-    assert counter_capture.collect(tmp_path, [0, 1], 2000) == 0
+    ticks = []
+    def clock():
+        ticks.append(len(ticks) * 123)
+        return ticks[-1]
+    monkeypatch.setattr(counter_capture.time, 'monotonic_ns', clock)
+    first = tmp_path / 'first' if reuse else tmp_path
+    if reuse:
+        first.mkdir()
+        (first/'pm-start').touch()
+        (first/'disarm').touch()
+    if reuse == "abort":
+        (tmp_path/'pm-start').unlink()
+    result = counter_capture.collect(first, [0, 1], 2000, following=(tmp_path,) if reuse else ())
+    if reuse:
+        assert not (first/'pm-done').exists()
+        initial = json.loads((first/'pm-saved').read_text())
+        assert initial['worker_wall_ns']['cleanup'] == 0
+        assert all((first/name).exists() for name in initial['files'])
+    assert events[-2:] == ['release 0', 'release 1']
+    if reuse == "abort":
+        assert result == 1 and not (tmp_path/'pm-done').exists()
+        assert "ended before" in json.loads((tmp_path/'pm-error').read_text())['error']
+        assert events.count('start') == 2 and events.count('close') == 2
+        return
+    if release_code:
+        assert result == 1 and not (tmp_path/'pm-done').exists()
+        assert 'release device 0' in json.loads((tmp_path/'pm-error').read_text())['error']
+        return
+    assert result == 0
+    times = json.loads((tmp_path/'pm-done').read_text())['worker_wall_ns']
+    if reuse:
+        assert sum(times.values()) + sum(initial['worker_wall_ns'].values()) == ticks[-1] - ticks[0] - 123
+    else:
+        assert sum(times.values()) == ticks[-1] - ticks[0]
+    assert times['wait_for_trigger'] == 123
+    assert times['decode'] == times['save'] == 246
+    assert times['postprocess'] > 0
+    assert min(times.values()) >= 0
     timeline = counters.load(str(tmp_path/'counters-device-0.json'))
     assert timeline.t0 == [1200] and timeline.t1 == [1400]
     assert timeline.meta['pass'] == 'same'
     assert timeline.meta['alignment']['verified'] is False
-    assert events == ['start', 'start', 'stop', 'stop', 'decode', 'decode', 'close', 'close']
+    a, b = timeline.meta['decode_from_stop_ns']
+    c, d = counters.load(str(tmp_path/'counters-device-1.json')).meta['decode_from_stop_ns']
+    assert 0 <= a < b <= c < d and (b - a) + (d - c) == times['decode']
+    capture = ['start', 'start', 'stop', 'stop', 'decode', 'decode']
+    assert events[:-2] == capture * (2 if reuse else 1) + ['close', 'close']
     assert (tmp_path/'counters-device-1.json').exists()
+
+
+def test_acquisition_preserves_sparse_samples_and_raw_rejection_indices():
+    t = 150_000_000_000
+    tl = counters.Timeline(["m"], ["read"], [0, 1, 100, t, t+5], [1, 20, 110, t+1, t+4],
+                           [[None], [90], [35], [70], [25]])
+    tl.trim_to_acquisition(100, t+10)
+    assert tl.t0 == [100, t] and tl.values == [[35], [70]]
+    assert tl.meta["dropped_samples"] == 2
+    assert [r["index"] for r in tl.meta["invalid_samples"]] == [0, 4]
+    assert [r["index"] for r in tl.meta["excluded_samples"]] == [1]
 
 
 def test_stale_first_pm_sample_is_excluded_not_clipped_or_hidden():
@@ -257,3 +432,70 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+def test_pm_windows_refuse_aliases_and_saved_results(tmp_path):
+    from ctamap.counter_capture import collect
+    second = tmp_path/'second'
+    second.mkdir()
+    with pytest.raises(ValueError, match='distinct'):
+        collect(tmp_path, [0], 2000, following=(second/'..',))
+    saved = second/'pm-saved'
+    saved.write_text('prior capture')
+    with pytest.raises(ValueError, match='fresh'):
+        collect(tmp_path, [0], 2000, following=(second,))
+    assert saved.read_text() == 'prior capture'
+
+
+@pytest.mark.parametrize("bad", ["overlap", "order", "receipt", "edge", "shape"])
+def test_pm_windows_reject_invalid_data_before_publishing(tmp_path, bad):
+    import json
+    from ctamap.counter_capture import combine_windows
+    name = 'counters-device-0.json'
+    windows = [tmp_path/'first', tmp_path/'second']
+    for i, path in enumerate(windows):
+        path.mkdir()
+        t = 1000 + i * 3000
+        meta = dict(device=0, acquisition_index=i+1, acquisition_begin_ns=t-100, acquisition_end_ns=t+2200)
+        meta['pass'] = 'same'
+        if i and bad == 'order':
+            meta['acquisition_index'] = 1
+        if i and bad == 'edge':
+            meta['acquisition_begin_ns'] = t-900  # captures overlap even though samples do not
+        values = [[1]] if i and bad == 'shape' else [[1], [2]]
+        starts = [t, t+999 if i and bad == 'overlap' else t+1000]
+        counters.save(counters.Timeline(['m'], ['M'], starts, [t+1000, t+2000], values, meta=meta), str(path/name))
+        receipt = dict(files=[name], errors=[], complete=not (i and bad == 'receipt'))
+        (path/('pm-done' if i else 'pm-saved')).write_text(json.dumps(receipt))
+    with pytest.raises(ValueError, match="PM"):
+        combine_windows(tmp_path, windows, [0])
+    assert not (tmp_path/name).exists()
+
+
+def test_same_process_clock_probes_do_not_cross_windows(tmp_path, monkeypatch):
+    import os
+    import sys
+    from types import SimpleNamespace
+    from ctamap.nvrtc import ClockProbe, Kernel
+    from ctamap.profile_build import attach_sampled_counters
+
+    stamps = SimpleNamespace(device=SimpleNamespace(index=0), cpu=lambda: SimpleNamespace(tolist=lambda: [100]))
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(int64=int, zeros=lambda *a, **kw: stamps))
+
+    def build(source, name):
+        assert f'void {name}(' in source
+        return SimpleNamespace(name=name)
+
+    monkeypatch.setattr(Kernel, 'build', staticmethod(build))
+    probes = [ClockProbe(1, window=i).collect() for i in range(2)]
+    rows = [dict(pid=os.getpid(), name=p['kernel'], start=100+i*5000, end=120+i*5000)
+            for i, p in enumerate(probes)]
+    timeline = counters.Timeline(['m'], ['M'], [200, 5200], [300, 5300], [[1], [2]],
+                                 meta={'pass': 'same', 'device': 0})
+    counters.save(timeline, str(tmp_path/'counters-device-0.json'))
+    for i, p in enumerate(probes):
+        doc = {'_origin_ns': 190, 'span_us': .1}
+        attach_sampled_counters(tmp_path, doc, p, {0: rows})
+        assert doc['counters']['samples'] == [[0, .1, i+1]]
+        with pytest.raises(ValueError, match='activity records'):
+            attach_sampled_counters(tmp_path, {}, p, {0: [rows[1-i]]})

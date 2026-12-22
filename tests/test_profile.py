@@ -82,6 +82,11 @@ def test_build_failure_is_recorded_with_raw_evidence(tmp_path, monkeypatch):
     report = json.loads((run / "profile.json").read_text())
     assert report["status"] == "failed"
     assert "missing stream dependencies" in report["build_error"]
+    assert report["parent_wall_ns"]["map_build"] > 0
+    assert report["parent_wall_ns"]["capture_export"] > 0
+    capture = json.loads((run / "capture.json").read_text())
+    assert capture["status"] == "failed"
+    assert report["build_error"] in capture["errors"]
     assert (run / "command.log").exists()
 
 
@@ -137,8 +142,8 @@ def test_deadline_bounds_every_wait(tmp_path, monkeypatch, mode):
     assert (run / "disarm").exists()
 
 
-@pytest.mark.parametrize("partial", [False, True])
-def test_counter_worker_is_ready_before_command_and_starts_before_arm(tmp_path, monkeypatch, partial):
+@pytest.mark.parametrize("failure", [None, "before", "after"])
+def test_counter_worker_is_ready_before_command_and_starts_before_arm(tmp_path, monkeypatch, failure):
     from ctamap import native_inject
     monkeypatch.setattr(native_inject, 'child_env', lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
     worker = tmp_path / 'pm.py'
@@ -147,14 +152,17 @@ r=pathlib.Path(sys.argv[1])
 (r/'pm-ready').write_text('{}')
 while not (r/'pm-start').exists(): time.sleep(.005)
 assert not (r/'arm').exists()
-(r/'pm-started').write_text('{}')
+(r/'pm-started').write_text(json.dumps({'started_monotonic_ns':time.monotonic_ns()}))
 while not (r/'disarm').exists(): time.sleep(.005)
-(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))
+(r/'counters-device-0.json').write_text('{}')
+(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[], 'worker_wall_ns':{'decode':65536}}))
 ''')
-    if partial:
+    if failure == "after":
+        worker.write_text(worker.read_text() + "time.sleep(.15)\nsys.exit(3)\n")
+    elif failure == "before":
         worker.write_text(worker.read_text().replace(
-            "(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))",
-            "(r/'counters-device-0.json').write_text('{}')\nwhile not list(r.glob('done-*')): time.sleep(.005)\nsys.exit(3)"))
+            "(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[], 'worker_wall_ns':{'decode':65536}}))",
+            "while not list(r.glob('done-*')): time.sleep(.005)\nsys.exit(3)"))
     engine = tmp_path / 'engine.py'
     engine.write_text('''import os, pathlib, time
 r=pathlib.Path(os.environ['CTAMAP_RUN_DIR'])
@@ -170,25 +178,33 @@ time.sleep(.1)
     original = subprocess.Popen
     def launch(argv, **kwargs):
         if argv[1:3] == ['-m', 'ctamap.counter_capture']:
-            assert argv[-1] == 'fma'
+            assert argv[-2:] == ['fma', '40000']
             argv = [sys.executable, str(worker), *argv[3:]]
         return original(argv, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', launch)
     run = tmp_path / 'run'
     assert P.run_profile([sys.executable, str(engine)], str(run), arm_when=str(run/'engine-ready'), window_ms=30,
-                         collect_timeout_s=2, max_s=5, build=False, counter_devices=[0], counter_focus="fma") == (1 if partial else 0)
+                         collect_timeout_s=2, max_s=5, build=False, counter_devices=[0], counter_focus="fma", counter_image_samples=40000) == (1 if failure else 0)
     result = json.loads((run/'profile.json').read_text())
     assert result['counters']['files'] == ['counters-device-0.json']
     assert result['counter_devices'] == [0]
     assert result['counter_focus'] == 'fma'
+    assert result['counter_image_samples'] == 40000
+    assert 0 <= result['pm_start_to_arm_ns'] < result['parent_wall_ns']['command_to_disarm_or_exit']
     assert result['hook']['seen'] == result['hook']['done'] and result['hook']['done']
     assert not result['collection_errors']
-    if partial:
+    if failure:
         assert result['status'] == 'failed' and not result['counters']['complete']
         assert 'counter worker exited 3' in result['error']
+        if failure == "after":
+            assert result['counters']['errors'] == [result['error']]
+            assert result['counters']['worker_wall_ns'] == {'decode': 65536}
 
 
 def test_invalid_counter_devices_never_start_workload(tmp_path):
+    for devices, size in [([], 40000), ([0], 0), ([0], 2**32)]:
+        assert P.run_profile(['must-not-run'], str(tmp_path/'run'), counter_devices=devices,
+                             counter_image_samples=size) == 2
     assert P.run_profile(['must-not-run'], str(tmp_path/'run'), counter_devices=[0, 0]) == 2
     assert not (tmp_path/'run').exists()
 
@@ -217,3 +233,72 @@ def test_stop_permission_error_requires_confirmed_child_exit(monkeypatch, exited
         with pytest.raises(PermissionError):
             P.stop(Child())
     assert len(calls) == 1  # no alternative signal or retry against a denied group
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_manual_pm_windows_share_worker_and_keep_clock_gaps(tmp_path, monkeypatch, failure):
+    from ctamap import counters, native_inject
+    def prepare(run):
+        assert worker_launched
+        (tmp_path/'env-ready').touch()
+        return dict(os.environ, CTAMAP_RUN_DIR=run)
+
+    worker_launched = False
+    monkeypatch.setattr(native_inject, 'child_env', prepare)
+    worker = tmp_path/'worker.py'
+    worker.write_text("""import json, pathlib, sys, time
+for i, folder in enumerate([sys.argv[1], sys.argv[7]]):
+    d = pathlib.Path(folder)
+    while not (d.parent.parent/'env-ready').exists(): time.sleep(.002)
+    (d/'pm-ready').write_text(json.dumps(dict(setup_start_monotonic_ns=time.monotonic_ns())))
+    while not (d/'arm').exists(): time.sleep(.002)
+    if i and sys.argv[8]=='True':
+        (d/'pm-error').write_text(json.dumps(dict(error='second failed')))
+        sys.exit(1)
+    (d/'pm-started').touch()
+    while not (d/'disarm').exists(): time.sleep(.002)
+    t = 1000 + i*5000
+    name = 'counters-device-0.json'
+    (d/name).write_text(json.dumps(dict(metrics=['m'],labels=['sm'],values=[[i]],t0=[t],t1=[t+1000],
+                                       meta={'pass':'same','device':0,'acquisition_index':i+1,
+                                             'acquisition_begin_ns':t-100,'acquisition_end_ns':t+1100})))
+    (d/('pm-done' if i else 'pm-saved')).write_text(json.dumps(dict(files=[name],errors=[])))
+""")
+    engine = tmp_path/'engine.py'
+    engine.write_text("""import os, pathlib, time
+r = pathlib.Path(os.environ['CTAMAP_RUN_DIR'])
+(r/'seen-1').touch()
+(r/'arm').touch()
+for i in range(2):
+    d = r/f'pm-{i}'
+    while not (d/'pm-ready').exists(): time.sleep(.002)
+    (d/'arm').touch()
+    while not (d/'pm-started').exists(): time.sleep(.002)
+    (d/'disarm').touch()
+(r/'disarm').touch()
+(r/'done-1').write_text('{}')
+""")
+    original = subprocess.Popen
+    def launch(argv, **kwargs):
+        if argv[1:3] == ['-m', 'ctamap.counter_capture']:
+            nonlocal worker_launched
+            worker_launched = True
+            argv = [sys.executable, str(worker), *argv[3:], str(failure)]
+        return original(argv, **kwargs)
+    monkeypatch.setattr(subprocess, 'Popen', launch)
+    run = tmp_path/'run'
+    rc = P.run_profile([sys.executable, str(engine)], str(run), manual=True, wait=True, max_s=5,
+                       build=False, counter_devices=[0], counter_windows=2)
+    report = json.loads((run/'profile.json').read_text())
+    assert (run/'pm-0'/'pm-saved').exists()
+    if failure:
+        assert rc == 1 and 'second failed' in report['error']
+        assert report['counters']['complete'] is False
+    else:
+        assert rc == 0 and len(report['counters']['windows']) == 2
+        stages = report['parent_wall_ns']
+        assert 0 < report['pm_worker_startup_ns'] <= sum(stages.values())
+        assert all(stages[k] > 0 for k in ('collector_env', 'pm_ready_wait', 'pm_drain', 'pm_combine', 'command_exit'))
+        assert 'map_build' not in stages
+        t = counters.load_capture(run/'counters-device-0.json', 0)
+        assert t.strips(1000, 6000)['samples'] == [[0, 1, 0], [5, 6, 1]]

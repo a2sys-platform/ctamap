@@ -43,25 +43,43 @@ assert samples['meta']['alignment']['verified'] is False
 print('STANDALONE_PM_COLLECTION_PASS (alignment not yet certified)')
 PY
 fi
-if [[ ${CTAMAP_TEST_PM_STAMPS:-0} == 1 ]]; then
+if [[ ${CTAMAP_TEST_PM_STAMPS:-0} =~ ^(1|paired)$ ]]; then
+  window=(--arm-when "$OUT/stamped/ready" --window-ms 80)
+  workload=("$PY" "$REPO/tests/gpu/stamped_profile.py")
+  if [[ $CTAMAP_TEST_PM_STAMPS == paired ]]; then
+    window=(--manual --counter-windows 2 --counter-image-samples 12000)
+    workload+=(--paired)
+  fi
   "$PY" -m ctamap.cli profile --counter-devices 0 --counter-focus fma --counter-interval-ns 2000 \
-    --arm-when "$OUT/stamped/ready" --window-ms 80 --collect-timeout-s 30 --max-s 180 \
-    --wait --out "$OUT/stamped" -- "$PY" "$REPO/tests/gpu/stamped_profile.py"
-  "$PY" - "$OUT/stamped" <<'PY'
+    "${window[@]}" --collect-timeout-s 30 --max-s 180 --wait --out "$OUT/stamped" -- "${workload[@]}"
+  "$PY" - "$OUT/stamped" "$CTAMAP_TEST_PM_STAMPS" <<'PY'
 import gzip, json, sys
 from pathlib import Path
 run = Path(sys.argv[1])
 report = json.loads((run/'profile.json').read_text())
 assert report['status'] == 'complete', report
-m = json.load(gzip.open(run/'focused.map.json.gz'))
-assert len(m['nodes']) == 1 and m['nodes'][0]['warps'], m['nodes']
-assert m['counters']['samples'] and not m['counters']['overflow']
-fit = m['capture_axis']['stamp_clock']
-assert fit['consistent'] and fit['error_bound_ns'] < 2000, fit
-assert m['counters']['meta']['pass'] == 'same'
-assert 'fma_pct' in m['counters']['labels'], m['counters']
-fma = m['counters']['labels'].index('fma_pct')+2
-assert max(row[fma] for row in m['counters']['samples']) > 10, 'FMA workload missing FMA activity'
+paired = sys.argv[2] == "paired"
+names = ["window0", "focused"] if paired else ["focused"]
+seen = set()
+for index, name in enumerate(names):
+    m = json.load(gzip.open(run/f"{name}.map.json.gz"))
+    assert len(m['nodes']) == 1 and m['nodes'][0]['warps'], m['nodes']
+    assert m['counters']['samples'] and not m['counters']['overflow']
+    fit = m['capture_axis']['stamp_clock']
+    assert fit['consistent'] and fit['error_bound_ns'] < 2000, fit
+    assert m['counters']['meta']['pass'] == 'same'
+    assert 'fma_pct' in m['counters']['labels'], m['counters']
+    fma = m['counters']['labels'].index('fma_pct')+2
+    assert max(row[fma] for row in m['counters']['samples']) > 10, 'FMA workload missing FMA activity'
+    if paired:
+        axis = m["capture_axis"]
+        window = m["counters"]["meta"]["windows"][index]
+        inv = axis["invocation"]
+        assert window["acquisition_begin_ns"] <= inv["start"] < inv["end"] <= window["acquisition_end_ns"]
+        assert axis["target"] == "pc_kernel" and fit["samples"] == 32
+        corr, = axis["correlations"]
+        assert corr not in seen
+        seen.add(corr)
 print('INSTALLED_SELECTIVE_WARPS_AND_PM_PASS', json.dumps(fit))
 PY
 fi

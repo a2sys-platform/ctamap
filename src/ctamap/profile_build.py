@@ -21,7 +21,6 @@ import json
 from pathlib import Path
 import re
 import statistics
-import subprocess
 import sys
 
 from ctamap import mapjson
@@ -183,16 +182,18 @@ def window_table(dev, rows, how, steps):
 def outputs(run, key, doc):
     target = run / f"{key}.map.json.gz"
     mapjson.save(doc, str(target))
-    ctamap = [sys.executable, "-m", "ctamap.cli"]
+    from . import perfetto
+    from .view import render_html
     from .summary import render_text, summarize
 
     report = summarize(doc)
     text = render_text(report)
     (run / f"{key}.summary.json").write_text(json.dumps(report, indent=2) + "\n")
     (run / f"{key}.summary.txt").write_text(text + "\n")
-    subprocess.run([*ctamap, "view", str(target), "-o", str(run / f"{key}.html")], check=True, capture_output=True)
-    subprocess.run([*ctamap, "export", str(target), "--perfetto", str(run / f"{key}.perfetto.json")], check=True,
-                   capture_output=True)
+    # Both exports consume the same normalized JSON as standalone view/export.
+    saved = mapjson.load(str(target))
+    (run / f"{key}.html").write_text(render_html(saved, title=target.name), encoding="utf-8")
+    perfetto.save(saved, str(run / f"{key}.perfetto.json"))
     print(f"== {key}: {target.name}\n{text}")
 
 
@@ -261,15 +262,25 @@ def main(argv):
     errors = []
     edges_by_pid = graph_edges(run)
     activity = records(run)
-    for dev, rows in sorted(activity.items()):
+    for dev, raw in sorted(activity.items()):
+        # Keep calibration launches for clock matching and the raw timeline only.
+        rows = [r for r in raw if not re.fullmatch(r"ctamap_clock_probe(?:_w[0-9]+)?", r["name"])]
+        if len(raw) != len(rows):
+            table.append(f"GPU {dev}: excluded {len(raw) - len(rows)} clock probes from step statistics")
         how, steps = steps_of(rows, a.gap_us * 1000)
         table += window_table(dev, rows, how, steps)
         if not steps:
             continue
         step, count, same = pick(steps)
         key = f"{a.key}.gpu{dev}"
-        meta = {"level": 0, "device": dev, "steps_in_window": len(steps), "steps_like_this": same,
-                "kernels": count, "split": how, "edges": "chain in issue order"}
+        names = [row["name"] for row in step]
+        matches = sum(len(group) == count and [r["name"] for r in group] == names for group in steps)
+        meta = {"level": 0, "device": dev, "split": how,
+                "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
+                "steps_in_window": len(steps), "same_kernel_name_order": matches,
+                "selection": "most frequent kernel count (first in tie), upper median span",
+                "steps_like_this": same, "steps_like_this_basis": "kernel count only",
+                "kernels": count, "edges": "chain in issue order"}
         try:
             doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
         except ValueError as exc:
