@@ -154,13 +154,14 @@ while not (r/'disarm').exists(): time.sleep(.005)
     if partial:
         worker.write_text(worker.read_text().replace(
             "(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))",
-            "(r/'counters-device-0.json').write_text('{}'); time.sleep(.1); sys.exit(3)"))
+            "(r/'counters-device-0.json').write_text('{}')\nwhile not list(r.glob('done-*')): time.sleep(.005)\nsys.exit(3)"))
     engine = tmp_path / 'engine.py'
     engine.write_text('''import os, pathlib, time
 r=pathlib.Path(os.environ['CTAMAP_RUN_DIR'])
 assert (r/'pm-ready').exists()
 pid=str(os.getpid())
 (r/('seen-'+pid)).write_text('{}')
+(r/'engine-ready').write_text('{}')
 while not (r/'disarm').exists(): time.sleep(.005)
 assert (r/'pm-started').exists()
 (r/('done-'+pid)).write_text('{}')
@@ -174,7 +175,7 @@ time.sleep(.1)
         return original(argv, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', launch)
     run = tmp_path / 'run'
-    assert P.run_profile([sys.executable, str(engine)], str(run), delay_s=.1, window_ms=30,
+    assert P.run_profile([sys.executable, str(engine)], str(run), arm_when=str(run/'engine-ready'), window_ms=30,
                          collect_timeout_s=2, max_s=5, build=False, counter_devices=[0], counter_focus="fma") == (1 if partial else 0)
     result = json.loads((run/'profile.json').read_text())
     assert result['counters']['files'] == ['counters-device-0.json']
@@ -190,3 +191,29 @@ time.sleep(.1)
 def test_invalid_counter_devices_never_start_workload(tmp_path):
     assert P.run_profile(['must-not-run'], str(tmp_path/'run'), counter_devices=[0, 0]) == 2
     assert not (tmp_path/'run').exists()
+
+
+@pytest.mark.parametrize("exited", [True, False])
+def test_stop_permission_error_requires_confirmed_child_exit(monkeypatch, exited):
+    class Child:
+        pid = 12345
+        returncode = None
+        def poll(self):
+            return None
+        def wait(self, timeout):
+            assert 0 <= timeout <= .1
+            if not exited:
+                raise subprocess.TimeoutExpired("child", timeout)
+            self.returncode = 0
+            return 0
+    calls = []
+    def denied(pid, sig):
+        calls.append((pid, sig))
+        raise PermissionError("group unavailable")
+    monkeypatch.setattr(P.os, "killpg", denied)
+    if exited:
+        assert P.stop(Child()) == 0
+    else:
+        with pytest.raises(PermissionError):
+            P.stop(Child())
+    assert len(calls) == 1  # no alternative signal or retry against a denied group

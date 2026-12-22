@@ -95,6 +95,13 @@ def stop(proc, grace_s: float = 30.0) -> int:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
         return proc.wait()
+    except PermissionError as denied:
+        # The child may have exited during signal delivery; confirm that before accepting the error.
+        # Only accept a confirmed exit; never bypass a denial for a still-running process.
+        try:
+            return proc.wait(timeout=min(grace_s, 0.1))
+        except subprocess.TimeoutExpired:
+            raise denied from None
     try:
         return proc.wait(timeout=grace_s)
     except subprocess.TimeoutExpired:
