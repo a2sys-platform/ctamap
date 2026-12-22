@@ -119,6 +119,25 @@ class Timeline:
                 "values": self.values, "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
                 "overflow": self.overflow, "meta": self.meta}
 
+    def trim_to_acquisition(self, begin_ns: int, end_ns: int) -> None:
+        """Exclude samples crossing known acquisition bounds, retaining their original data as evidence.
+
+        CUPTI can return a first sample spanning the idle gap since the previous acquisition.
+        Clipping its interval would falsely attribute the whole sample's counter value to this run.
+        """
+        rejected, keep = [], []
+        for i, (a, b, values) in enumerate(zip(self.t0, self.t1, self.values)):
+            if begin_ns <= a < b <= end_ns:
+                keep.append(i)
+            else:
+                rejected.append({"index": i, "start_ns": a, "end_ns": b, "values": values,
+                                 "reason": "outside acquisition bounds"})
+        self.meta.update(acquisition_begin_ns=begin_ns, acquisition_end_ns=end_ns,
+                         excluded_samples=rejected)
+        self.t0 = [self.t0[i] for i in keep]
+        self.t1 = [self.t1[i] for i in keep]
+        self.values = [self.values[i] for i in keep]
+
     @classmethod
     def from_json(cls, d: Mapping) -> "Timeline":
         return cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
@@ -446,6 +465,7 @@ class PmSampler:
         ``stop`` took 5448 samples of an 11 ms window at 2 µs: keep sampled windows short (one step)."""
         import threading
 
+        self._begin_ns = self.timestamp()
         if self.lib.L.pms_start(self.h) < 0:
             raise RuntimeError(self.lib.err())
         self._stop_evt = threading.Event()
@@ -462,6 +482,11 @@ class PmSampler:
 
     def stop(self) -> Timeline:
         """Stop, decode everything recorded, return the samples (call after the GPU work synchronized)."""
+        self.stop_sampling()
+        return self.read_samples()
+
+    def stop_sampling(self) -> None:
+        """End hardware acquisition without decoding, so all GPUs can stop before any slow decode."""
         L = self.lib.L
         if getattr(self, "_thread", None) is not None:
             self._stop_evt.set()
@@ -470,7 +495,14 @@ class PmSampler:
         if getattr(self, "_drain_err", None):
             L.pms_stop(self.h)
             raise RuntimeError(f"decode while sampling: {self._drain_err}")
-        if L.pms_stop(self.h) < 0 or L.pms_decode(self.h) < 0:
+        if L.pms_stop(self.h) < 0:
+            raise RuntimeError(self.lib.err())
+        self._end_ns = self.timestamp()
+
+    def read_samples(self) -> Timeline:
+        """Decode a stopped session. Most callers should use stop()."""
+        L = self.lib.L
+        if L.pms_decode(self.h) < 0:
             raise RuntimeError(self.lib.err())
         n = L.pms_count(self.h)
         if n < 0:
@@ -487,6 +519,7 @@ class PmSampler:
                       overflow=bool(L.pms_overflow(self.h)),
                       meta={"device": self.device, "scope": "device", **self.selection})
         tl.clean()
+        tl.trim_to_acquisition(self._begin_ns, self._end_ns)
         return tl
 
     def timestamp(self) -> int:

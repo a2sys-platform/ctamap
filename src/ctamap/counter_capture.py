@@ -53,9 +53,12 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
         while not (run / 'disarm').exists():
             time.sleep(.002)
         files, errors = [], []
+        stopped = []
         for sampler, begin in active:
-            timeline = sampler.stop()
-            end = sampler.timestamp()
+            sampler.stop_sampling()
+            stopped.append((sampler, begin, sampler.timestamp()))
+        for sampler, begin, end in stopped:
+            timeline = sampler.read_samples()
             timeline.meta.update({'pass': 'same', 'begin_ns': begin, 'end_ns': end,
                                   'clock': 'CUPTI PM sample timestamps',
                                   'alignment': {'method': 'unmodified timestamps', 'verified': False,

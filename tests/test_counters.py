@@ -83,17 +83,34 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
             return 10000
         def start(self):
             events.append('start')
-        def stop(self):
+        def stop_sampling(self):
             events.append('stop')
+        def read_samples(self):
+            events.append('decode')
             return counters.Timeline(['m'], ['dram_read_pct'], [1200], [1400], [[55]])
         def close(self):
             events.append('close')
     monkeypatch.setattr(counter_capture, 'PmSampler', Sampler)
     (tmp_path/'pm-start').touch()
     (tmp_path/'disarm').touch()
-    assert counter_capture.collect(tmp_path, [0], 2000) == 0
+    assert counter_capture.collect(tmp_path, [0, 1], 2000) == 0
     timeline = counters.load(str(tmp_path/'counters-device-0.json'))
     assert timeline.t0 == [1200] and timeline.t1 == [1400]
     assert timeline.meta['pass'] == 'same'
     assert timeline.meta['alignment']['verified'] is False
-    assert events == ['start', 'stop', 'close']
+    assert events == ['start', 'start', 'stop', 'stop', 'decode', 'decode', 'close', 'close']
+    assert (tmp_path/'counters-device-1.json').exists()
+
+
+def test_stale_first_pm_sample_is_excluded_not_clipped_or_hidden():
+    # Observed H100/CUPTI13: first sample starts at the previous capture's end,
+    # spans a 2.2-second decode gap, then ordinary 2us samples follow.
+    timeline = counters.Timeline(['m'], ['tensor_pct'], [1000, 2200002000, 2200004000],
+                                [2200002000, 2200004000, 2200006000], [[99], [20], [40]])
+    timeline.trim_to_acquisition(2200000000, 2200010000)
+    assert timeline.t0 == [2200002000, 2200004000]
+    assert timeline.mean_in(0, 10000, base_ns=2200000000) == [30]
+    rejected = timeline.meta['excluded_samples']
+    assert rejected == [{'index': 0, 'start_ns': 1000, 'end_ns': 2200002000, 'values': [99],
+                         'reason': 'outside acquisition bounds'}]
+    assert counters.Timeline.from_json(timeline.to_json()).meta['excluded_samples'] == rejected
