@@ -21,7 +21,6 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
     grid.sync();
     if (phase == 0) {
       CTAMAP_PHASE_FIRST(sync0);
-      CTAMAP_PHASE_FIRST(sync0);  // repeated call must retain the first post-barrier boundary
     } else {
       CTAMAP_PHASE_AT(sync0, phase*2);
     }
@@ -29,6 +28,7 @@ extern "C" __global__ void phase_alignment(float* x, float* y, int n,
     // included in the gap between the stamp and its independent reference.
     const auto reference_start = timer();
     if (threadIdx.x%32==0) bounds[(blockIdx.x*8+threadIdx.x/32)*8+phase*2]=reference_start;
+    if (phase == 0) CTAMAP_PHASE_FIRST(sync0);  // verify retention without delaying its reference
     if (!(phase&1)) {
       #pragma unroll 1
       for (int i=0; i<30000; ++i) {
