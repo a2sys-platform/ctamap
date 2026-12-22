@@ -85,4 +85,8 @@ def strips_on_map(tl, warp: Mapping, src_base_ns: int, span_ns: float, pm_offset
             continue
         rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + [round(x, 2) for x in v])
     return {"labels": list(tl.labels), "metrics": list(tl.metrics), "interval_ns": tl.interval_ns,
-            "offset_ns": pm_offset_ns, "pass": "separate", "samples": rows}
+            "offset_ns": pm_offset_ns, "pass": "separate", "samples": rows,
+            "overflow": tl.overflow, "meta": dict(tl.meta),
+            "alignment": {"method": "piecewise kernel-boundary warp", "warp": dict(warp),
+                          "pm_offset_ns": pm_offset_ns, "error_ns": None,
+                          "note": "Matched boundaries do not establish within-kernel alignment accuracy."}}

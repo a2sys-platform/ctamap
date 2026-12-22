@@ -160,6 +160,8 @@ def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     first = [x for x in ("dram_read_pct", "dram_write_pct", "sm_active_pct", "tensor_pct") if x in labs]
     order = [labs.index(x) for x in first] + [i for i, x in enumerate(labs) if x not in first]
     out = dict(c)
+    from .counters import evidence
+    out["evidence"] = evidence(c)
     out["labels"] = [labs[i] for i in order]
     if c.get("metrics") and len(c["metrics"]) == len(labs):
         out["metrics"] = [c["metrics"][i] for i in order]
@@ -524,6 +526,11 @@ function summary(){
 function notesHTML(){
  const t=D.totals,parts=["work","handoff","skew","slot","launch"].filter(k=>t[k]!=null).map(k=>k+" "+f1(t[k]));
  let h="<h4>Legend</h4><canvas id='leg'></canvas><h4>This map</h4>";
+ if(D.counters){h+="<h4>Counter evidence</h4><p>Device-wide samples; SM active is not compute throughput. "+
+  "Tensor-pipe activity does not cover every compute unit.</p>";
+  const ev=D.counters.evidence||{};
+  for(const message of ev.warnings||[])h+="<p class='warn'>"+esc(message)+"</p>";
+  if(ev.alignment)h+="<p>Alignment: "+esc(JSON.stringify(ev.alignment))+"</p>";}
  h+="<p>"+Object.entries(D.meta).map(([k,v])=>esc(k)+": "+esc(v)).join(", ")+"</p>";
  h+="<p>"+(D.window?"Window of "+f1(D.span)+" µs; totals and tables are the whole step's. ":"")+
   "Walked path <b>"+f1(D.whole_span)+" µs</b> = "+parts.join(" + ")+" µs"+

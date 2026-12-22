@@ -31,3 +31,37 @@ def test_viewer_strips_preserve_overflow_and_measurement_provenance():
     assert strips['samples'] == [[0.0, 1.0, 30]]
     assert strips['overflow'] is True
     assert strips['meta'] == timeline.meta
+
+
+def test_summary_overlay_and_view_share_counter_provenance():
+    from common import small_map
+    from ctamap import overlay, summary, view
+
+    m = small_map()
+    m['counters'] = {'labels': ['sm_active_pct'], 'samples': [[0, 10, 40]],
+                     'interval_ns': 2000, 'overflow': True,
+                     'meta': {'missing_metrics': {'tensor_pct': {'reason': 'unavailable'}}}}
+    expected = counters.evidence(m['counters'])
+    assert expected['pass'] == 'unknown'
+    assert len(expected['warnings']) == 4
+    for result in (summary.summarize(m)['counters'], overlay.Overlay(m).meta(),
+                   view.view_model(m)['counters']['evidence']):
+        assert all(result[k] == v for k, v in expected.items())
+    assert 'Counter evidence' in view.render_html(m)
+    m['counters']['pass'] = 'separate'
+    m['counters']['meta']['alignment'] = {'method': 'kernel-warp', 'error_ns': None}
+    assert counters.evidence(m['counters'])['pass'] == 'separate'
+    assert 'separate execution' in counters.evidence(m['counters'])['warnings'][0]
+
+
+def test_separate_pass_warp_retains_overflow_and_does_not_claim_accuracy():
+    from ctamap import align
+    timeline = counters.Timeline(['metric'], ['compute'], [1000], [2000], [[30]],
+                                overflow=True, meta={'missing_metrics': {'hbm': 'unavailable'}})
+    warp = align.kernel_warp({'a': (0, 1000)}, {'a': (0, 2000)})
+    strips = align.strips_on_map(timeline, warp, 1000, 2000)
+    result = counters.evidence(strips)
+    assert result['pass'] == 'separate' and result['overflow']
+    assert result['alignment']['error_ns'] is None
+    assert result['alignment']['warp']['stretch'] == 2
+    assert result['missing_metrics'] == timeline.meta['missing_metrics']

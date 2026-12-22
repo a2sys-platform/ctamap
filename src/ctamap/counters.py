@@ -58,6 +58,27 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # ------------------------------------------------------------------------------------------- timeline (CPU)
 
 
+def evidence(c: Mapping) -> dict:
+    """Shared provenance for summaries and viewers; missing provenance is not same-pass proof."""
+    meta = c.get("meta") or {}
+    capture_pass = c.get("pass", meta.get("pass", "unknown"))
+    alignment = c.get("alignment", meta.get("alignment"))
+    missing = meta.get("missing_metrics") or {}
+    warnings = []
+    if capture_pass != "same":
+        warnings.append("Counters are from a separate execution." if capture_pass == "separate"
+                        else "Counter execution provenance is unverified.")
+    if not alignment:
+        warnings.append("Counter alignment method and error are unreported.")
+    if c.get("overflow"):
+        warnings.append("Counter buffer overflow: samples are incomplete.")
+    if missing:
+        warnings.append("Unavailable counters: " + ", ".join(missing))
+    return {"pass": capture_pass, "scope": meta.get("scope", "device"),
+            "alignment": alignment, "overflow": bool(c.get("overflow")),
+            "missing_metrics": missing, "warnings": warnings}
+
+
 @dataclass
 class Timeline:
     """Samples of one device: per sample [t0, t1) ns on the sampler's clock and one value per metric."""

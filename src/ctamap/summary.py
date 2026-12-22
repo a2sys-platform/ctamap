@@ -110,6 +110,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     flagged = sorted(flagged_kinds(m)) if pert else []
     flagged_us = sum(r["us"] for r in on_span if _seg_kind(r["segment"])[2] in flagged)
     cnt = m.get("counters") or {}
+    from .counters import evidence
     cmean = {}
     if cnt.get("samples"):
         for i, lab in enumerate(cnt.get("labels", [])):
@@ -151,7 +152,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
         "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "interval_ns": cnt.get("interval_ns"),
-                      "pass": cnt.get("pass", "same")} if cnt else None),
+                      **evidence(cnt)} if cnt else None),
         "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
@@ -252,6 +253,7 @@ def render_text(s: Mapping) -> str:
     if cn:
         L.append("counters_mean_pct: " + ", ".join(f"{k} {v}" for k, v in cn["step_mean_pct"].items())
                  + f" (pass: {cn['pass']})")
+        L.extend("counter evidence: " + message for message in cn.get("warnings", []))
     if s.get("overlay"):
         L += overlay.render_text(s["overlay"])
     return "\n".join(L)
