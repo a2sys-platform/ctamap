@@ -137,6 +137,16 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     os.makedirs(run, exist_ok=True)
     report = {"schema": "ctamap.profile/1", "command": list(cmd), "run": run, "delay_s": delay_s,
               "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
+    # Disjoint parent intervals. Worker durations overlap these; never add them.
+    report["parent_wall_ns"] = {}
+    checkpoint = time.monotonic_ns()
+
+    def elapsed(stage):
+        nonlocal checkpoint
+        now = time.monotonic_ns()
+        report["parent_wall_ns"][stage] = now - checkpoint
+        checkpoint = now
+
     log = open(os.path.join(run, "command.log"), "ab")
     proc = None
     pm_proc = None
@@ -229,6 +239,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                  ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus, *capacity],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             pm_wait("pm-ready", 120, windows[0])
+        elapsed("prepare")
         command_start = time.monotonic()
         proc = subprocess.Popen(list(cmd), env=injected_env(run), stdout=None if wait else log,
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
@@ -256,23 +267,28 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                     if counter_windows == 1 and os.path.exists(os.path.join(run, "arm")):
                         pm_wait("pm-started", 30, windows[0])
                 pause(0.02)
+        elapsed("command_to_disarm_or_exit")
         if pm_proc is not None:
             for folder in windows:
                 (folder / "disarm").touch()
             pm_wait("pm-done", collect_timeout_s, windows[-1])
+            elapsed("pm_drain")
             if counter_windows > 1:
                 from .counter_capture import combine_windows
                 report["counters"] = combine_windows(Path(run), windows, counter_devices)
+                elapsed("pm_combine")
             if report["counters"]["errors"]:
                 raise RuntimeError("; ".join(report["counters"]["errors"]))
         budget = remaining()
         report["hook"] = wait_collected(
             run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
+        elapsed("collector_wait")
         budget = remaining()
         if wait:
             report["exit"] = proc.wait(timeout=budget)
         else:
             report["exit"] = stop(proc)
+        elapsed("command_exit")
     except (TimeoutError, subprocess.TimeoutExpired):
         report["timed_out"] = True
         report["error"] = "profile exceeded --max-s"
@@ -309,6 +325,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                                              if n.startswith("counters-device-") and n.endswith(".json")),
                               "errors": ["PM completion receipt missing"], "complete": False}
     report["collection_errors"] = collection_errors(run, hook)
+    elapsed("cleanup" if "command_exit" in report["parent_wall_ns"] else "interrupted_and_cleanup")
     rc = 0
     if build:
         from . import profile_build
@@ -322,6 +339,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             rc = 1
             report["build_error"] = f"{type(exc).__name__}: {exc}"
             print(f"ctamap profile: {report['build_error']}", file=sys.stderr)
+        elapsed("map_build")
         report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
     if report.get("error") or report["collection_errors"] or (wait and report.get("exit")):
         rc = rc or 1

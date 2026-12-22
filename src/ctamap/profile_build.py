@@ -21,7 +21,6 @@ import json
 from pathlib import Path
 import re
 import statistics
-import subprocess
 import sys
 
 from ctamap import mapjson
@@ -183,16 +182,18 @@ def window_table(dev, rows, how, steps):
 def outputs(run, key, doc):
     target = run / f"{key}.map.json.gz"
     mapjson.save(doc, str(target))
-    ctamap = [sys.executable, "-m", "ctamap.cli"]
+    from . import perfetto
+    from .view import render_html
     from .summary import render_text, summarize
 
     report = summarize(doc)
     text = render_text(report)
     (run / f"{key}.summary.json").write_text(json.dumps(report, indent=2) + "\n")
     (run / f"{key}.summary.txt").write_text(text + "\n")
-    subprocess.run([*ctamap, "view", str(target), "-o", str(run / f"{key}.html")], check=True, capture_output=True)
-    subprocess.run([*ctamap, "export", str(target), "--perfetto", str(run / f"{key}.perfetto.json")], check=True,
-                   capture_output=True)
+    # Both exports consume the same normalized JSON as standalone view/export.
+    saved = mapjson.load(str(target))
+    (run / f"{key}.html").write_text(render_html(saved, title=target.name), encoding="utf-8")
+    perfetto.save(saved, str(run / f"{key}.perfetto.json"))
     print(f"== {key}: {target.name}\n{text}")
 
 

@@ -82,6 +82,7 @@ def test_build_failure_is_recorded_with_raw_evidence(tmp_path, monkeypatch):
     report = json.loads((run / "profile.json").read_text())
     assert report["status"] == "failed"
     assert "missing stream dependencies" in report["build_error"]
+    assert report["parent_wall_ns"]["map_build"] > 0
     assert (run / "command.log").exists()
 
 
@@ -281,5 +282,8 @@ for i in range(2):
         assert report['counters']['complete'] is False
     else:
         assert rc == 0 and len(report['counters']['windows']) == 2
+        stages = report['parent_wall_ns']
+        assert all(stages[k] > 0 for k in ('pm_drain', 'pm_combine', 'command_exit'))
+        assert 'map_build' not in stages
         t = counters.load_capture(run/'counters-device-0.json', 0)
         assert t.strips(1000, 6000)['samples'] == [[0, 1, 0], [5, 6, 1]]
