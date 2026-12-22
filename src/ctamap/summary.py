@@ -9,6 +9,7 @@ a schema version.
 from __future__ import annotations
 
 import re
+from statistics import median
 from typing import Mapping, Optional
 
 from . import info, overlay
@@ -70,16 +71,26 @@ def segment_matcher(m: Mapping, kernel: Optional[str]):
     return ok
 
 
-def _boundaries(m, rows):
+def _boundaries(m, rows, gaps):
     """Join measured handoffs by launch name, never by adjacency in a stream."""
     kinds = {n["name"]: n.get("kind", n["name"]) for n in m["nodes"]}
     by_name = {r["name"]: r for r in rows}
-    exits = {}
+    exits, windows, tails = {}, {}, {}
+    nodes = {n["name"]: n for n in m["nodes"]}
     for seg in m.get("path", []):
         src = (seg.get("producer") or [None])[0]
-        if seg["kind"] == "handoff" and src in by_name and seg["node"] not in by_name:
-            exits.setdefault(src, []).append((kinds.get(seg["node"], seg["node"]),
-                                              max(0., seg["end"] - seg["start"])))
+        dst = seg["node"]
+        if seg["kind"] == "handoff" and not seg.get("transit") and src in by_name and dst not in by_name:
+            exits.setdefault(src, []).append((kinds.get(dst, dst), seg))
+            name = src
+        elif dst in by_name and (seg.get("part") in ("send", "after_receive") or
+                                  (seg["kind"] == "handoff" and not seg.get("transit"))):
+            name = dst
+        else:
+            continue
+        windows.setdefault(name, []).append((seg["start"], seg["end"]))
+    # No CTA timestamps (e.g. path-only export) is not evidence of GPU inactivity.
+    observed = any(n.get("ctas") and not info.is_comm(n) for n in m["nodes"])
     groups = {}
     fields = ("handoff_in", "send", "after", "skew", "transit")
     for name, r in by_name.items():
@@ -90,12 +101,27 @@ def _boundaries(m, rows):
         g = groups.setdefault(key, dict(producer=producer, collective=r["kind"], consumers=list(consumers),
                                         launches=0, handoff_out=0., **dict.fromkeys(fields, 0.)))
         g["launches"] += 1
+        source = nodes.get(r.get("producer"))
+        if source and not info.is_cupti_only(source):
+            ends = [c[5] for c in source.get("ctas", []) if c[5] is not None]
+            if ends:
+                tails.setdefault(key, []).append(max(ends) - median(ends))
         for field in fields:
             g[field] += r[field]
-        g["handoff_out"] += sum(t for _, t in targets)
-    for g in groups.values():
+        g["handoff_out"] += sum(s["end"] - s["start"] for _, s in targets)
+        g["consumer_resident_before_completion"] = g.get("consumer_resident_before_completion", 0) + int(
+            any(s.get("wait_producer", 0) > 0 for _, s in targets))
+        if observed:
+            g["no_compute"] = g.get("no_compute", 0.) + overlay._len(
+                overlay._intersect(overlay._union(windows.get(name, [])), gaps))
+    for key, g in groups.items():
+        if key in tails:
+            g["producer_cta_tail_median"] = round(median(tails[key]), 3)
+            g["producer_tail_samples"] = len(tails[key])
         for field in (*fields, "handoff_out"):
             g[field] = round(g[field], 3)
+        if "no_compute" in g:
+            g["no_compute"] = round(g["no_compute"], 3)
         g["boundary"] = round(sum(g[k] for k in ("handoff_in", "send", "after", "handoff_out")), 3)
     return sorted(groups.values(), key=lambda g: -g["boundary"])
 
@@ -213,19 +239,28 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     }
     from .commq import comm_query
     communication = comm_query(m, top=0)
-    if communication["has_comm_marks"]:
+    if communication["rows"]:
         totals = communication["totals"]
-        boundaries = _boundaries(m, communication["rows"])
+        boundaries = _boundaries(m, communication["rows"], gaps["gaps"])
         handoff_out = sum(g["handoff_out"] for g in boundaries)
         out["communication"] = {
+            "path_coverage": communication["path_coverage"],
             "path_us": totals, "handoff_out_us": round(handoff_out, 3),
             "boundary_cost_us": round(totals["send"] + totals["after"] + totals["handoff_in"] + handoff_out, 3),
             "boundaries_us": boundaries,
             "interpretation": "Boundary = send + after + producer and consumer handoffs, not a guaranteed speedup. "
                               "Skew and transit are separate. Missing endpoints mean no recorded handoff.",
-            "aggregation": communication["aggregation"],
+            "aggregation": {**communication["aggregation"],
+                            "producer_cta_tail_median": "Median across launches of last minus median recorded "
+                            "producer CTA end (us). Not additive. CTA completion does not prove tile readiness.",
+                            "boundary_scope": "Complete path splits only. no_compute intersects boundary intervals "
+                            "with gaps in recorded non-communication CTA work, not hardware idle time. "
+                            "consumer_resident_before_completion counts launches with a consumer already resident; "
+                            "residency does not establish input readiness."},
             "clock": communication["clock"],
         }
+    elif communication["has_comm_marks"]:
+        out["communication"] = {"path_coverage": communication["path_coverage"], "interpretation": communication["warning"]}
     else:
         out["communication"] = {"interpretation": "No sent/received marks: rank skew versus transport is unknown."}
     out["overlay"] = overlay.summary_block(m, on_span, by_kind[:top], top, hbm_low) if cnt else None  # added last
@@ -263,6 +298,10 @@ def render_text(s: Mapping) -> str:
     L.append(f"decision: {s['decision_rule']}")
     comm = s.get("communication", {})
     if "boundary_cost_us" in comm:
+        cov = comm.get("path_coverage")
+        if cov and cov["excluded"]:
+            L.append(f"communication coverage: {cov['complete']}/{cov['candidates']} complete launch splits; "
+                     "others excluded from totals")
         t = comm["path_us"]
         L.append(f"communication: boundary cost {comm['boundary_cost_us']} µs = send {t['send']} + after "
                  f"{t['after']} + handoff_in {t['handoff_in']} + handoff_out {comm['handoff_out_us']}; "

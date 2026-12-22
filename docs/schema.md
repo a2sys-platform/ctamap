@@ -209,7 +209,11 @@ Also read: `cta1` (the 16-word header only; Triton) and `stamp2` (the legacy per
 boundary cost, not a removable-time promise. `boundaries_us` groups it by recorded producer, collective and consumer kinds; missing endpoints denote missing handoffs. Skew and transit remain separate. Without marks the
 block states that the split is unknown. `aggregation` distinguishes the selected critical CTA/warp population
 from all-event medians, and identifies rank lateness and latency as inferences from the stamped run.
-`ctamap.comm/1.aggregation` exposes those same qualifications. Existing `floor_*` numeric keys are retained for
+`ctamap.comm/1.aggregation` exposes those same qualifications. `path_coverage` counts complete launches and lists excluded
+splits. Boundary `no_compute` is overlap with recorded compute gaps, not hardware idleness;
+`consumer_resident_before_completion` counts launches, and `producer_cta_tail_median` measures the
+typical gap between median and last producer CTA completion, not a guarantee of data readiness.
+Existing `floor_*` numeric keys are retained for
 readers, but their meaning is an estimate or observed minimum, not a proven physical floor.
 
 ## Command capture output

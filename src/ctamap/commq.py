@@ -42,10 +42,14 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
     has_marks = any(f.get("skew_us") is not None and f.get("handoff_us") is not None
                     for f in facts.values()) or any(s.get("transit") or s.get("part") == "after_receive"
                                                    for s in path)
-    rows: dict = {}
-    for i, s in enumerate(path):
+    # A launch-level fit does not guarantee that the walked CTA has both marks.
+    candidates = set(facts)
+    candidates.update(s["node"] for s in path if s.get("transit") or s["kind"] == "skew"
+                      or s.get("part") in ("send", "after_receive"))
+    rows, parts, excluded = {}, {}, {}
+    for s in path:
         nm = s["node"]
-        if nm not in facts and not (s.get("transit") or s["kind"] == "skew"):
+        if nm not in candidates:
             continue
         nd = nodes.get(nm) or {}
         if flt is not None and not flt.node(nd or {"name": nm}):
@@ -54,6 +58,8 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
                                  "send": 0.0, "skew": 0.0, "transit": 0.0, "after": 0.0, "handoff_in": 0.0,
                                  "prodw": 0.0, "late": None, "on_path": True})
         dur = float(s["end"]) - float(s["start"])
+        if dur < 0:
+            excluded[nm] = "inverted"
         if s["kind"] == "skew":
             d["skew"] += dur
             d["late"] = s.get("producer_rank")
@@ -66,10 +72,19 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
             d["prodw"] += float(s.get("wait_producer") or 0.0)
             d["producer"] = (s.get("producer") or [None])[0]
         elif s["kind"] == "work":
-            d["after" if s.get("part") == "after_receive" else "send"] += dur
+            part = s.get("part")
+            if part not in ("send", "after_receive"):
+                excluded.setdefault(nm, "unsplit")
+                continue
+            parts.setdefault(nm, {}).setdefault(s.get("cta"), set()).add(part)
+            d["after" if part == "after_receive" else "send"] += dur
             d["prodw"] += float(s.get("wait_producer") or 0.0)
     out_rows = []
     for nm, d in rows.items():
+        if nm not in parts or any(len(pair) != 2 for pair in parts[nm].values()):
+            excluded.setdefault(nm, "unsplit")
+        if nm in excluded:
+            continue
         f = facts.get(nm, {})
         fl = f.get("floor") or {}
         out_rows.append({**{k: (_r(v) if isinstance(v, float) else v) for k, v in d.items()},
@@ -89,16 +104,19 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
            "clock": {k: clk.get(k) for k in ("latency_ns", "residual_mad_ns", "pairs", "last_rank_agree",
                                               "clockfree_min_wait_ns", "latency_from_prior") if k in clk},
            "has_comm_marks": has_marks, "totals": tot, "by": by}
+    out["path_coverage"] = {"candidates": len(rows), "complete": len(out_rows),
+                            "excluded": excluded}
     out["aggregation"] = {
         "totals_and_medians": "selected critical-path CTA/warp for each launch on this GPU",
         "row_med_us": "all recorded CTA/warp events of that launch; a different population",
         "late_rank": "inferred in the stamped run; not evidence of unstamped rank imbalance",
         "floor_fields": "fitted latency and observed clock-free minimum; not proven physical limits",
     }
-    if not has_marks:
+    if not has_marks or not out_rows:
         out["totals"] = {key: None for key in tot}
         out["rows"], out["n_rows"] = [], 0
-        out["warning"] = "No sent/received marks: communication phase totals and rank skew are unknown."
+        out["warning"] = ("No complete communication path splits; phase totals are unknown." if has_marks else
+                          "No sent/received marks: communication phase totals and rank skew are unknown.")
         return out
     if by:
         keyf = {"op": lambda r: r["op"], "kind": lambda r: r["kind"], "layer": lambda r: str(r["layer"]),
@@ -144,6 +162,11 @@ def render(d: Mapping) -> str:
         L.append("No sent/received marks: communication phase totals and rank skew are unknown. "
                  "Unsplit communication intervals do not prove useful computation or rank imbalance.")
         return "\n".join(L)
+    cov = d.get("path_coverage", {})
+    if cov.get("excluded"):
+        L.append(f"Complete splits: {cov['complete']}/{cov['candidates']}; incomplete launches excluded.")
+    if d["totals"]["send"] is None:
+        return "\n".join(L + [d["warning"]])
     us = lambda ns: "-" if ns is None else f"{ns / 1000.0:.3f}"  # noqa: E731
     L.append(f"clock: transit+poll estimate {us(c.get('latency_ns'))} µs (fitted; residual MAD "
              f"{c.get('residual_mad_ns')} ns, {c.get('pairs')} pairs"
