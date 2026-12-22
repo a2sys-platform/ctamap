@@ -569,28 +569,6 @@ def occupancy_sm90(regs: int, smem: int, threads: int) -> int:
     return max(0, min(32, by_regs, by_warps, by_smem))
 
 
-def _ptxas_info(log: str, kernel: str) -> dict:
-    out = {}
-    lines = log.splitlines()
-    for i, ln in enumerate(lines):
-        if "Compiling entry function" in ln and kernel in ln:
-            for nx in lines[i + 1:i + 6]:
-                m = re.search(r"Used (\d+) registers", nx)
-                if m:
-                    out["regs"] = int(m.group(1))
-                m = re.search(r"(\d+) bytes smem", nx)
-                if m:
-                    out["static_smem"] = int(m.group(1))
-                m = re.search(r"(\d+) bytes spill stores", nx)
-                if m:
-                    out["spill_stores"] = int(m.group(1))
-                m = re.search(r"(\d+) bytes stack frame", nx)
-                if m:
-                    out["local_bytes"] = int(m.group(1))
-            break
-    return out
-
-
 def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, arch: Optional[str] = None,
                 sass: bool = True) -> dict:
     """Compile normal and stamped builds of each kernel (NVRTC) and compare registers / spills / shared memory /
@@ -609,12 +587,12 @@ def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, 
         m = re.search(r"__launch_bounds__\s*\(\s*(\d+)[^)]*\)\s*\w*\s*" + re.escape(k) + r"\s*\(", s)
         if bt is None:
             bt = int(m.group(1)) if m else 128
-        n, st = _ptxas_info(la, k), _ptxas_info(lb, k)
+        n, st = codegen.ptxas_info(la, k), codegen.ptxas_info(lb, k)
         for d in (n, st) if arch in ("sm_90", "sm_90a") else ():
-            d["occupancy"] = occupancy_sm90(d.get("regs", 0), d.get("static_smem", 0), bt)
+            if "regs" in d:
+                d["occupancy"] = occupancy_sm90(d["regs"], d["static_smem"], bt)
         c = codegen.compare(n, st)
         c["block"] = bt
-        c["spill_stores"] = [n.get("spill_stores"), st.get("spill_stores")]
         res["kernels"][k] = c
         res["ok"] = res["ok"] and c["ok"]
     if sass:
@@ -657,9 +635,8 @@ def render(rep: Report) -> str:
         if rep.build.get("error"):
             L.append(f"  build: {rep.build['error']}")
         for k, c in (rep.build.get("kernels") or {}).items():
-            L.append(f"  build {k} (block {c['block']}): regs {c['regs'][0]} -> {c['regs'][1]}, smem "
-                     f"{c['static_smem'][0]} -> {c['static_smem'][1]}, stack {c['local_bytes'][0]} -> "
-                     f"{c['local_bytes'][1]}, CTAs/SM {c['occupancy'][0]} -> {c['occupancy'][1]}"
+            from .codegen import resource_line
+            L.append(f"  build {k} (block {c['block']}): {resource_line(c)}"
                      + ("  OCCUPANCY CHANGED" if c["occupancy_changed"] else "")
                      + ("  SMEM CHANGED" if c["smem_changed"] else ""))
         idt = rep.build.get("off_identity")

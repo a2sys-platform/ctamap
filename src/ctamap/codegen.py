@@ -5,7 +5,7 @@
 - ``off_identity(src, kernels)``: the normal build (CTAMAP off) of the instrumented source against the build of the
   stripped source; the kernels' machine code (the ``.text.<kernel>`` sections of the two cubins) must be byte-identical.
   That is the "default build is free of instrumentation" guarantee.
-- ``compare(normal, stamped, block_threads)``: registers, local memory (spills), static shared memory and occupancy
+- ``compare(normal, stamped)``: registers, local memory, shared memory and occupancy
   of the two builds; ``occupancy_changed`` is a failure (``ctamap check-kernel --build`` exits non-zero), more
   registers within the same occupancy is reported.
 """
@@ -91,12 +91,17 @@ def text_of(cubin: bytes, kernel: str) -> Optional[bytes]:
     """Machine code of ``kernel``: the ``.text.<kernel>`` section (extern "C"), else the one mangled section
     ``.text._Z<len><kernel>...``; an ambiguous name is an error."""
     secs = {n[6:]: b for n, b in elf_sections(cubin).items() if n.startswith(".text.")}
-    if kernel in secs:
-        return secs[kernel]
-    mangled = [n for n in secs if n.startswith(f"_Z{len(kernel)}{kernel}")]
+    return secs.get(kernel_symbol(secs, kernel))
+
+
+def kernel_symbol(symbols, kernel: str) -> Optional[str]:
+    """Resolve the same unambiguous entry in compiler logs and cubin sections."""
+    if kernel in symbols:
+        return kernel
+    mangled = [n for n in symbols if n.startswith(f"_Z{len(kernel)}{kernel}")]
     if len(mangled) > 1:
         raise ValueError(f"{kernel}: several mangled kernels {mangled}; name one")
-    return secs[mangled[0]] if mangled else None
+    return mangled[0] if mangled else None
 
 
 def off_identity(src: str, kernels: Sequence[str], arch: Optional[str] = None, defines: Sequence[str] = ()) -> dict:
@@ -113,14 +118,73 @@ def off_identity(src: str, kernels: Sequence[str], arch: Optional[str] = None, d
     return {"identical": all(v["identical"] for v in res.values()), "kernels": res}
 
 
+def ptxas_info(log: str, kernel: str, *, diagnostics=None) -> dict:
+    """Static compiler diagnostics for one entry, not dynamic memory traffic."""
+
+    out = {}
+    lines = log.splitlines()
+    entry = re.compile(r"""Compiling entry function\s+['"]?([^'"\s]+)""")
+    entries = {m.group(1): i for i, ln in enumerate(lines) if (m := entry.search(ln))}
+    symbol = kernel_symbol(entries, kernel)
+    if symbol is None:
+        return out
+    i = entries[symbol]
+    if diagnostics is not None:
+        diagnostics.append(lines[i].strip())
+    for nx in lines[i + 1:]:
+        if "Compiling entry function" in nx:
+            break
+        if "Function properties for" in nx and nx.split("Function properties for")[-1].strip() != symbol:
+            break
+        if diagnostics is not None and nx.strip():
+            diagnostics.append(nx.strip())
+        m = re.search(r"Used (\d+) registers", nx)
+        if m:
+            out["regs"] = int(m.group(1))
+            out.setdefault("static_smem", 0)  # ptxas omits zero bytes on the usage line
+        m = re.search(r"(\d+) bytes smem", nx)
+        if m:
+            out["static_smem"] = int(m.group(1))
+        for amount, kind in re.findall(r"(\d+) bytes (spill stores|spill loads|stack frame)", nx):
+            out[kind.replace(" ", "_")] = int(amount)
+    return out
+
+
 def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
     """``normal`` / ``stamped``: ``nvrtc.Kernel.attrs(block_threads)`` of the two builds."""
     out = {k: [normal.get(k), stamped.get(k)] for k in ("regs", "local_bytes", "static_smem", "occupancy")}
-    out["occupancy_changed"] = (normal.get("occupancy") is not None
-                                and normal.get("occupancy") != stamped.get("occupancy"))
-    out["spills_added"] = (stamped.get("local_bytes") or 0) > (normal.get("local_bytes") or 0)
-    out["smem_changed"] = normal.get("static_smem") != stamped.get("static_smem")
-    out["regs_added"] = (stamped.get("regs") or 0) - (normal.get("regs") or 0)
-    out["over_reg_budget"] = out["regs_added"] > reg_budget
-    out["ok"] = not (out["occupancy_changed"] or out["smem_changed"])
+    if "dynamic_smem" in normal or "dynamic_smem" in stamped:
+        out["dynamic_smem"] = [normal.get("dynamic_smem"), stamped.get("dynamic_smem")]
+    missing = [k for k, pair in out.items() if None in pair]
+    out["unavailable"] = missing
+    out["occupancy_changed"] = None if "occupancy" in missing else normal["occupancy"] != stamped["occupancy"]
+    # Local storage includes private arrays and stack frames, not just register spills.
+    for field, delta in (("local_bytes", "local_bytes_delta"), ("regs", "regs_added")):
+        a, b = out[field]
+        out[delta] = None if field in missing else b - a
+    for key in ("stack_frame", "spill_stores", "spill_loads"):
+        if key in normal or key in stamped:
+            out[key] = [normal.get(key), stamped.get(key)]
+    shared = [k for k in ("static_smem", "dynamic_smem") if k in out]
+    changed = any(out[k][0] != out[k][1] for k in shared if k not in missing)
+    out["smem_changed"] = changed if changed or not set(shared).intersection(missing) else None
+    out["over_reg_budget"] = None if "regs" in missing else out["regs_added"] > reg_budget
+    out["ok"] = "regs" not in missing and not (out["occupancy_changed"] or out["smem_changed"])
     return out
+
+
+def resource_line(row):
+    """Original → instrumented; occupancy is the launch limit, not measured utilization."""
+    labels = {"regs": "regs/thread", "local_bytes": "local B/thread", "static_smem": "static shared B/CTA",
+              "dynamic_smem": "dynamic shared B/CTA", "occupancy": "max CTAs/SM",
+              "stack_frame": "ptxas stack B", "spill_stores": "ptxas spill stores B",
+              "spill_loads": "ptxas spill loads B"}
+    parts = []
+    for key, label in labels.items():
+        values = row.get(key)
+        if values:
+            pair = " → ".join("—" if v is None else str(v) for v in values)
+            parts.append(f"{label} {pair}")
+    if any(None in row[k] for k in labels if row.get(k)):
+        parts.append("— unavailable")
+    return " · ".join(parts)
