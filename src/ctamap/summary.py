@@ -71,7 +71,7 @@ def segment_matcher(m: Mapping, kernel: Optional[str]):
     return ok
 
 
-def _boundaries(m, rows, gaps):
+def _boundaries(m, rows, gaps, excluded):
     """Join measured handoffs by launch name, never by adjacency in a stream."""
     kinds = {n["name"]: n.get("kind", n["name"]) for n in m["nodes"]}
     by_name = {r["name"]: r for r in rows}
@@ -80,6 +80,8 @@ def _boundaries(m, rows, gaps):
     for seg in m.get("path", []):
         src = (seg.get("producer") or [None])[0]
         dst = seg["node"]
+        if dst in excluded:
+            continue  # An excluded collective's input cannot reappear as another launch's output.
         if seg["kind"] == "handoff" and not seg.get("transit") and src in by_name and dst not in by_name:
             exits.setdefault(src, []).append((kinds.get(dst, dst), seg))
             name = src
@@ -254,7 +256,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     communication = comm_query(m, top=0)
     if communication["rows"]:
         totals = communication["totals"]
-        boundaries = _boundaries(m, communication["rows"], gaps["gaps"])
+        boundaries = _boundaries(m, communication["rows"], gaps["gaps"], communication["path_coverage"]["excluded"])
         handoff_out = sum(g["handoff_out"] for g in boundaries)
         out["communication"] = {
             "path_coverage": communication["path_coverage"],

@@ -404,3 +404,33 @@ def test_audit_path_counts_only_complete_observed_splits():
     assert 'not proven physical limits' in c['aggregation']['floor_fields']
     assert result['perturbation'] is None
     assert 'perturbation: not measured' in render_text(result)
+
+
+@pytest.mark.parametrize("fault", ["gap", "duplicate", "other_cta", "nonfinite"])
+def test_partial_wait_is_not_measured_zero_or_an_outgoing_handoff(fault):
+    from ctamap import commq, summary
+
+    def seg(name, kind, a, b, **kw):
+        return dict(node=name, cta=0, kind=kind, start=a, end=b, **kw)
+
+    path = [seg("a", "work", 0, 1, part="send"),
+            seg("a", "work", 1, 2, part="after_receive"),  # zero wait is valid
+            seg("b", "handoff", 2, 3, producer=["a", 0]),
+            seg("b", "work", 3, 4, part="send"),
+            seg("b", "handoff", 4, 5, transit=True),
+            seg("b", "work", 5, 6, part="after_receive")]
+    if fault == "gap":
+        del path[4]
+    elif fault == "duplicate":
+        path.insert(4, path[3].copy())
+    elif fault == "other_cta":
+        path[4]["cta"] = 1
+    else:
+        path[4]["end"] = float("nan")
+    m = dict(nodes=[{"name": "a"}, {"name": "b"}], path=path, span_us=6)
+    q = commq.comm_query(m)
+    assert q["path_coverage"]["complete"] == 1
+    assert list(q["path_coverage"]["excluded"]) == ["b"]
+    assert q["totals"]["transit"] == 0
+    groups = summary._boundaries(m, q["rows"], [], q["path_coverage"]["excluded"])
+    assert groups[0]["handoff_out"] == 0 and groups[0]["boundary"] == 2
