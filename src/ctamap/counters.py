@@ -89,10 +89,16 @@ def evidence(c: Mapping) -> dict:
         warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
+    dropped = meta.get("dropped_samples", 0)
+    excluded = len(meta.get("excluded_samples") or [])
+    if dropped or excluded:
+        warnings.append(f"PM capture: {dropped} invalid timestamps, {excluded} samples outside acquisition bounds "
+                        "removed before slicing.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
     return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
+            "dropped_samples": dropped, "excluded_sample_count": excluded,
             "missing_metrics": missing, "warnings": warnings}
 
 

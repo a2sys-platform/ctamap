@@ -50,9 +50,12 @@ def test_summary_overlay_and_view_share_counter_provenance():
     m['counters'] = {'labels': ['sm_active_pct'], 'samples': [[0, 10, 40]],
                      'interval_ns': 2000, 'overflow': True,
                      'meta': {'missing_metrics': {'tensor_pct': {'reason': 'unavailable'}}}}
+    m['counters']['meta'].update(dropped_samples=2, excluded_samples=[{'index': 0}])
     expected = counters.evidence(m['counters'])
+    assert expected['dropped_samples'] == 2 and expected['excluded_sample_count'] == 1
+    assert any('2 invalid timestamps' in msg for msg in expected['warnings'])
     assert expected['pass'] == 'unknown'
-    assert len(expected['warnings']) == 4
+    assert len(expected['warnings']) == 5
     for result in (summary.summarize(m)['counters'], overlay.Overlay(m).meta(),
                    view.view_model(m)['counters']['evidence']):
         assert all(result[k] == v for k, v in expected.items())
