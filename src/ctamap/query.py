@@ -789,6 +789,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
     if keyf is None:
         raise ValueError(f"--by {by}: kind, op, node or layer")
     acc: dict = {}
+    iterations = []
     n_ctas = n_launch = n_all = 0
     src = Counter()
     for n in nodes:
@@ -796,6 +797,13 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
         warps = n.get("warps") or {}
         onp = (pbn.get(n["name"]) or {}).get("ctas", set())
         ph = n.get("phases", [])
+        # Counted loops keep all device counts even when only a few CTA timestamps are retained.
+        counts = Counter(count for cta, ws in (n.get("warp_iterations") or {}).items()
+                         if not flt.on_path or int(cta) in onp for count in ws.values() if count is not None)
+        if counts:
+            iterations.append({"node": n["name"], "source": "device_counter",
+                               "population": "path CTAs" if flt.on_path else "all recorded CTAs",
+                               "warps_by_count": {str(k): v for k, v in sorted(counts.items())}})
         used = False
         for cta, rows in warps.items():
             if flt.on_path and int(cta) not in onp:
@@ -822,11 +830,12 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                 d.setdefault("count", []).append(cnt)
                 d["ctas"].add((n["name"], cta))
                 d["nodes"].add(n["name"])
-        if not used and n.get("warp_summary") and not warps:
+        if not used and n.get("warp_summary") and not warps and not flt.on_path:
             used = True
             src["warp_summary"] += 1
             for role, ws in n["warp_summary"].items():
-                pts = sorted((v, p) for p, v in ws.items() if p != "warps" and "." not in p and v is not None)
+                pts = sorted((v, p) for p, v in ws.items() if p != "warps" and v is not None
+                             and (p in ph or not p.endswith((".acc_us", ".count"))))
                 for (ta, _), (tb, pb) in zip(pts, pts[1:]):
                     d = acc.setdefault((keyf(n), role, pb), {"us": [], "at": [], "ctas": set(), "nodes": set(),
                                                             "ivs": []})
@@ -855,7 +864,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                              "(acc)" in r["phase"], r["at_med"] if r["at_med"] is not None else 1e18))
     return {"schema": "ctamap.phases/1", "map": map_head(m), "filter": flt.to_json(), "launch": launch, "by": by,
             "units": "us", "note": caveat(m), "launches": n_launch, "ctas_with_warps": n_ctas, "ctas_all": n_all,
-            "source": dict(src), "counters": ov.meta() if ov else None, "rows": rows}
+            "device_iterations": iterations, "source": dict(src), "counters": ov.meta() if ov else None, "rows": rows}
 
 
 def compare_phases(cur: Mapping, prev: Mapping) -> dict:
@@ -889,10 +898,12 @@ def render_phases(d: Mapping) -> str:
          "units: µs; a phase runs from the previous mark the warp passed to its own mark (waited = resident before "
          "release); med/p90/max over the warps of the group; at = median time of the mark after the warp's start; "
          "(acc) = accumulated loop phase: summed µs per warp, count = iterations",
-         f"records: warp rows for {d['ctas_with_warps']} of {d['ctas_all']} CTAs in {d['launches']} launches (maps keep "
-         "warp rows for the CTAs on the path and the last-ending CTA of each launch; other CTAs record no warp phases)"
+         f"records: retained warp timestamps for {d['ctas_with_warps']} of {d['ctas_all']} CTAs in {d['launches']} launches"
          + (f"; {d['source'].get('warp_summary')} launches from warp_summary medians only" if d["source"].get(
              "warp_summary") else "")]
+    for item in d.get("device_iterations", []):
+        hist = ", ".join(f"{k}×: {v}" for k, v in item["warps_by_count"].items())
+        L.append(f"device iterations → warps: {item['node']} ({item['population']}): {hist}")
     if vs:
         L.append(f"vs: {map_text(vs['map'])[5:]} ({vs['ctas_with_warps']} CTAs with warp rows "
                  f"in {vs['launches']} launches); delta = this map - vs")
