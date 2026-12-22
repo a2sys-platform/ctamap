@@ -17,7 +17,7 @@ def _write(path, data):
 
 
 def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False, focus: str = "tensor"):
-    samplers, contexts, active = [], [], []
+    samplers, contexts, active = [], {}, []
     driver = None
     try:
         driver = ctypes.CDLL('libcuda.so.1')
@@ -32,7 +32,7 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
         for device in devices:
             context = ctypes.c_void_p()
             check(driver.cuDevicePrimaryCtxRetain(ctypes.byref(context), device))
-            contexts.append(device)
+            contexts[device] = context
             check(driver.cuCtxSetCurrent(context))
             samplers.append(PmSampler(device, interval_ns=interval_ns, focus=focus))
             missing = {'dram_read_pct', 'dram_write_pct', 'tensor_pct' if focus == 'tensor' else 'fma_pct'} - {
@@ -46,6 +46,7 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
                 raise RuntimeError('capture ended before PM sampling started')
             time.sleep(.002)
         for sampler in samplers:
+            check(driver.cuCtxSetCurrent(contexts[sampler.device]))
             begin = sampler.timestamp()
             sampler.start()
             active.append((sampler, begin))
@@ -55,9 +56,11 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
         files, errors = [], []
         stopped = []
         for sampler, begin in active:
+            check(driver.cuCtxSetCurrent(contexts[sampler.device]))
             sampler.stop_sampling()
             stopped.append((sampler, begin, sampler.timestamp()))
         for sampler, begin, end in stopped:
+            check(driver.cuCtxSetCurrent(contexts[sampler.device]))
             timeline = sampler.read_samples()
             timeline.meta.update({'pass': 'same', 'begin_ns': begin, 'end_ns': end,
                                   'clock': 'CUPTI PM sample timestamps',
@@ -75,6 +78,7 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
         return 1
     finally:
         for sampler in samplers:
+            driver.cuCtxSetCurrent(contexts[sampler.device])
             sampler.close()
         if driver is not None:
             for device in contexts:

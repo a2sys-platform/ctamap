@@ -39,7 +39,14 @@ for name in report['maps']:
   continue
  found={node['device'] for node in doc['nodes']}
  assert len(found)==1, (name,found)
- assert doc['edges'], name
+ if stamped:
+  # Direct launches may split at host scheduling gaps; a one-kernel step
+  # legitimately has no edges. Validate the complete issue-order chain.
+  assert doc['meta']['edges']=='single-stream issue order', (name,doc['meta'])
+  names=[node['name'] for node in doc['nodes']]
+  assert [(e[0],e[1]) for e in doc['edges']]==list(zip(names,names[1:])), name
+ else:
+  assert doc['edges'], name
  devices.update(found)
 assert devices==set(range(count)), devices
 if os.environ.get('CTAMAP_TEST_PM_MULTIGPU') == '1':

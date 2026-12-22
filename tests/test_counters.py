@@ -73,22 +73,38 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     events = []
     driver = SimpleNamespace(**{name: (lambda *args: 0) for name in (
         'cuInit', 'cuDevicePrimaryCtxRetain', 'cuCtxSetCurrent', 'cuDevicePrimaryCtxRelease')})
+    current = None
+    def retain(pointer, device):
+        pointer._obj.value = device + 1
+        return 0
+    def select(context):
+        nonlocal current
+        current = context.value - 1
+        return 0
+    driver.cuDevicePrimaryCtxRetain = retain
+    driver.cuCtxSetCurrent = select
     monkeypatch.setattr(counter_capture.ctypes, 'CDLL', lambda name: driver)
 
     class Sampler:
         metrics = [(label, label) for label in ('dram_read_pct', 'dram_write_pct', 'tensor_pct')]
         def __init__(self, device, interval_ns, focus="tensor"):
+            assert current == device
             self.device = device
         def timestamp(self):
+            assert current == self.device
             return 10000
         def start(self):
+            assert current == self.device
             events.append('start')
         def stop_sampling(self):
+            assert current == self.device
             events.append('stop')
         def read_samples(self):
+            assert current == self.device
             events.append('decode')
             return counters.Timeline(['m'], ['dram_read_pct'], [1200], [1400], [[55]])
         def close(self):
+            assert current == self.device
             events.append('close')
     monkeypatch.setattr(counter_capture, 'PmSampler', Sampler)
     (tmp_path/'pm-start').touch()
