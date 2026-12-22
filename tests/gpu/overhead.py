@@ -35,6 +35,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
         "CTAMAP_ACC_BEGIN_FIRST(compute, first_full);", "CTAMAP_PHASE_FIRST(first_full); CTAMAP_ACC_BEGIN(compute);")
     assert src.count("CTAMAP_PHASE_FIRST(first_full);") == 2
     local = "#define CTAMAP_LOCAL_HEADER 1\n" + fused
+    owner = "#define CTAMAP_ACC_OWNER 1\n" + local
     torch.zeros(1, device="cuda")
     scale = Kernel.build(src, "scale_kernel")
     no_acc = src.replace("CTAMAP_ACC_BEGIN(load);", "").replace("CTAMAP_ACC_END(load);", "") \
@@ -61,6 +62,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L1-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=1", "CTAMAP_TIMER=1"]),
            "L2": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_LEVEL=2"]),
            "L3": Kernel.build(src, "pc_kernel", True, 5),
+           "L3-owner": Kernel.build(owner, "pc_kernel", True, 5),
            "L3-local": Kernel.build(local, "pc_kernel", True, 5),
            "L3-fused": Kernel.build(fused, "pc_kernel", True, 5),
            "L3-firstguard": Kernel.build(first_guard, "pc_kernel", True, 5),
@@ -106,12 +108,12 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     first_errors = {}
     # Separate correctness builds add a first-pass reference immediately after FIRST.
     # Timed builds above retain exactly the original number of records.
-    for name, source in (("L3", src), ("L3-local", local), ("L3-fused", fused),
+    for name, source in (("L3", src), ("L3-owner", owner), ("L3-local", local), ("L3-fused", fused),
                          ("L3-firstguard", first_guard), ("L3-before", legacy_first)):
         marked = source.replace("first_full, mainloop);", "first_full, mainloop, first_reference);")
         call = "CTAMAP_PHASE_IF(first_full, t == 0);" if name == "L3-firstguard" else "CTAMAP_PHASE_FIRST(first_full);"
         marked = marked.replace(call, call + " CTAMAP_PHASE_IF(first_reference, t == 0);")
-        if name in ("L3-local", "L3-fused"):
+        if name in ("L3-local", "L3-owner", "L3-fused"):
             for boundary in ("CTAMAP_ACC_END_FIRST(load, first_full);", "CTAMAP_ACC_BEGIN_FIRST(compute, first_full);"):
                 marked = marked.replace(boundary, boundary + " CTAMAP_PHASE_IF(first_reference, t == 0);")
         reference_kernel = Kernel.build(marked, "pc_kernel", True, 5)
@@ -125,7 +127,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
         errors = [warp.t[8] - warp.t[6] for cta in reference.ctas[0] for warp in cta.warps]
         assert len(errors) == CTAS * 5 and min(errors) >= 0 and max(errors) < 2000, (name, min(errors), max(errors))
         first_errors[name] = max(errors)
-    for pv in ("normal", "L3", "L3-local", "L3-fused", "L3-firstguard", "L3-before"):
+    for pv in ("normal", "L3", "L3-local", "L3-owner", "L3-fused", "L3-firstguard", "L3-before"):
         x.copy_(original_x)
         buf.zero_()
         step(pv)
@@ -205,7 +207,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
             return PmSampler(0, interval_ns=2000, hw_buffer=1 << 30,
                              focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
         sampler = open_pm()
-        pm_variants = ("normal", "L3-coarse", "L3-noacc", "L3", "L3-local", "L3-fused", "L3-firstguard", "L3-before")
+        pm_variants = ("normal", "L3-coarse", "L3-noacc", "L3", "L3-local", "L3-owner", "L3-fused", "L3-firstguard", "L3-before")
         samples = {f"{pv}|pm={enabled}": [] for pv in pm_variants for enabled in (False, True)}
         captures = []
         try:

@@ -217,10 +217,18 @@ __device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.
 // accumulated phase in lane L, modulo 2^64: begin subtracts the clock, end adds it back plus one count (2^48) and
 // sets bit 63; after n passes lane L holds 2^63 | n * 2^48 | summed nanoseconds. No extra register.
 __device__ __forceinline__ void acc_begin(St& s, unsigned L, long long v) {
+#if CTAMAP_ACC_OWNER
+  if (s.ln == L) s.r = (long long)((unsigned long long)s.r - (unsigned long long)v);
+#else
   s.r = sel(s.r, s.ln, L, (long long)((unsigned long long)s.r - (unsigned long long)v));
+#endif
 }
 __device__ __forceinline__ void acc_end(long long* buf, St& s, unsigned L, long long v) {
+#if CTAMAP_ACC_OWNER
+  if (s.ln == L) s.r = (long long)(((unsigned long long)s.r + (unsigned long long)v + (1ull << 48)) | (1ull << 63));
+#else
   s.r = sel(s.r, s.ln, L, (long long)(((unsigned long long)s.r + (unsigned long long)v + (1ull << 48)) | (1ull << 63)));
+#endif
   direct(buf, s, L, v);
 }
 __device__ __forceinline__ void place(St& s) {  // record address + identity word
