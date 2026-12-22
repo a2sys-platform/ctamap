@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -44,7 +46,9 @@ struct Sampler {
   std::string chip;
   std::vector<std::string> names;
   std::vector<const char*> cnames;
-  std::vector<uint8_t> avail, config, data;
+  std::vector<uint8_t> avail, config;
+  std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, &std::free};
+  size_t data_size = 0;
   CUpti_Profiler_Host_Object* host = nullptr;
   CUpti_PmSampling_Object* pm = nullptr;
   std::vector<uint64_t> t0, t1;
@@ -114,22 +118,22 @@ Sampler* get(int h) {
 
 int evaluate_completed(Sampler* s) {
   CUpti_PmSampling_GetCounterDataInfo_Params ip = {CUpti_PmSampling_GetCounterDataInfo_Params_STRUCT_SIZE};
-  ip.pCounterDataImage = s->data.data();
-  ip.counterDataImageSize = s->data.size();
+  ip.pCounterDataImage = s->data.get();
+  ip.counterDataImageSize = s->data_size;
   CK(cuptiPmSamplingGetCounterDataInfo(&ip));
   const size_t m = s->cnames.size();
   std::vector<double> v(m);
   for (size_t i = 0; i < ip.numCompletedSamples; ++i) {
     CUpti_PmSampling_CounterData_GetSampleInfo_Params sp = {CUpti_PmSampling_CounterData_GetSampleInfo_Params_STRUCT_SIZE};
     sp.pPmSamplingObject = s->pm;
-    sp.pCounterDataImage = s->data.data();
-    sp.counterDataImageSize = s->data.size();
+    sp.pCounterDataImage = s->data.get();
+    sp.counterDataImageSize = s->data_size;
     sp.sampleIndex = i;
     CK(cuptiPmSamplingCounterDataGetSampleInfo(&sp));
     CUpti_Profiler_Host_EvaluateToGpuValues_Params ep = {CUpti_Profiler_Host_EvaluateToGpuValues_Params_STRUCT_SIZE};
     ep.pHostObject = s->host;
-    ep.pCounterDataImage = s->data.data();
-    ep.counterDataImageSize = s->data.size();
+    ep.pCounterDataImage = s->data.get();
+    ep.counterDataImageSize = s->data_size;
     ep.ppMetricNames = s->cnames.data();
     ep.numMetrics = m;
     ep.rangeIndex = i;
@@ -145,8 +149,8 @@ int evaluate_completed(Sampler* s) {
 int reset_image(Sampler* s) {
   CUpti_PmSampling_CounterDataImage_Initialize_Params rp = {CUpti_PmSampling_CounterDataImage_Initialize_Params_STRUCT_SIZE};
   rp.pPmSamplingObject = s->pm;
-  rp.counterDataSize = s->data.size();
-  rp.pCounterData = s->data.data();
+  rp.counterDataSize = s->data_size;
+  rp.pCounterData = s->data.get();
   CK(cuptiPmSamplingCounterDataImageInitialize(&rp));
   return 0;
 }
@@ -314,7 +318,10 @@ static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t
     zp.pMetricNames = s->cnames.data();
     zp.maxSamples = max_samples;
     if (cuptiPmSamplingGetCounterDataSize(&zp) != CUPTI_SUCCESS) { g_err = "counter data size"; return fail_pm(); }
-    s->data.assign(zp.counterDataSize, 0);
+    // Keep zero initialization without a separate write pass over fresh pages.
+    s->data_size = zp.counterDataSize;
+    s->data.reset(static_cast<uint8_t*>(std::calloc(s->data_size, 1)));
+    if (!s->data) { g_err = "counter image allocation failed"; return fail_pm(); }
     if (reset_image(s) < 0) return fail_pm();
   }
   g_s.push_back(s);
@@ -385,8 +392,8 @@ int pms_decode(int h) {
     s->reset_ns += std::chrono::duration_cast<Ns>(ready - start).count();
     CUpti_PmSampling_DecodeData_Params dp = {CUpti_PmSampling_DecodeData_Params_STRUCT_SIZE};
     dp.pPmSamplingObject = s->pm;
-    dp.pCounterDataImage = s->data.data();
-    dp.counterDataImageSize = s->data.size();
+    dp.pCounterDataImage = s->data.get();
+    dp.counterDataImageSize = s->data_size;
     s->needs_reset = true;
     CK(cuptiPmSamplingDecodeData(&dp));
     const auto decoded = Clock::now();
@@ -408,7 +415,7 @@ int pms_decode_stats(int h, uint64_t* out) {
   Sampler* s = get(h);
   if (!s) return -1;
   out[0] = s->chunks;
-  out[1] = s->data.size();
+  out[1] = s->data_size;
   out[2] = s->reset_ns;
   out[3] = s->decode_ns;
   out[4] = s->evaluate_ns;
