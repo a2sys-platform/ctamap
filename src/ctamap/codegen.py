@@ -116,17 +116,20 @@ def off_identity(src: str, kernels: Sequence[str], arch: Optional[str] = None, d
 def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
     """``normal`` / ``stamped``: ``nvrtc.Kernel.attrs(block_threads)`` of the two builds."""
     out = {k: [normal.get(k), stamped.get(k)] for k in ("regs", "local_bytes", "static_smem", "occupancy")}
-    out["occupancy_changed"] = (normal.get("occupancy") is not None
-                                and normal.get("occupancy") != stamped.get("occupancy"))
-    # Local storage includes private arrays and stack frames, not just register spills.
-    a, b = out["local_bytes"]
-    out["local_bytes_delta"] = b - a if a is not None and b is not None else None
     if "dynamic_smem" in normal or "dynamic_smem" in stamped:
         out["dynamic_smem"] = [normal.get("dynamic_smem"), stamped.get("dynamic_smem")]
-    out["smem_changed"] = any(out[k][0] != out[k][1] for k in ("static_smem", "dynamic_smem") if k in out)
-    out["regs_added"] = (stamped.get("regs") or 0) - (normal.get("regs") or 0)
-    out["over_reg_budget"] = out["regs_added"] > reg_budget
-    out["ok"] = not (out["occupancy_changed"] or out["smem_changed"])
+    missing = [k for k, pair in out.items() if None in pair]
+    out["unavailable"] = missing
+    out["occupancy_changed"] = None if "occupancy" in missing else normal["occupancy"] != stamped["occupancy"]
+    # Local storage includes private arrays and stack frames, not just register spills.
+    for field, delta in (("local_bytes", "local_bytes_delta"), ("regs", "regs_added")):
+        a, b = out[field]
+        out[delta] = None if field in missing else b - a
+    shared = [k for k in ("static_smem", "dynamic_smem") if k in out]
+    changed = any(out[k][0] != out[k][1] for k in shared if k not in missing)
+    out["smem_changed"] = changed if changed or not set(shared).intersection(missing) else None
+    out["over_reg_budget"] = None if "regs" in missing else out["regs_added"] > reg_budget
+    out["ok"] = "regs" not in missing and not (out["occupancy_changed"] or out["smem_changed"])
     return out
 
 
@@ -139,4 +142,6 @@ def resource_line(row):
         values = row.get(key)
         if values and None not in values:
             parts.append(f"{label} {values[0]} → {values[1]}")
+    if row.get("unavailable"):
+        parts.append("unavailable: " + ", ".join(labels[k] for k in row["unavailable"] if k in labels))
     return " · ".join(parts)

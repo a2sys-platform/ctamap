@@ -572,12 +572,16 @@ def occupancy_sm90(regs: int, smem: int, threads: int) -> int:
 def _ptxas_info(log: str, kernel: str) -> dict:
     out = {}
     lines = log.splitlines()
+    entry = re.compile(r"Compiling entry function\s+['\"]?" + re.escape(kernel) + r"(?=['\"\s]|$)")
     for i, ln in enumerate(lines):
-        if "Compiling entry function" in ln and kernel in ln:
+        if entry.search(ln):
             for nx in lines[i + 1:i + 6]:
+                if "Compiling entry function" in nx:
+                    break
                 m = re.search(r"Used (\d+) registers", nx)
                 if m:
                     out["regs"] = int(m.group(1))
+                    out.setdefault("static_smem", 0)  # ptxas omits zero bytes on the usage line
                 m = re.search(r"(\d+) bytes smem", nx)
                 if m:
                     out["static_smem"] = int(m.group(1))
@@ -611,7 +615,8 @@ def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, 
             bt = int(m.group(1)) if m else 128
         n, st = _ptxas_info(la, k), _ptxas_info(lb, k)
         for d in (n, st) if arch in ("sm_90", "sm_90a") else ():
-            d["occupancy"] = occupancy_sm90(d.get("regs", 0), d.get("static_smem", 0), bt)
+            if "regs" in d:
+                d["occupancy"] = occupancy_sm90(d["regs"], d["static_smem"], bt)
         c = codegen.compare(n, st)
         c["block"] = bt
         c["spill_stores"] = [n.get("spill_stores"), st.get("spill_stores")]
@@ -657,9 +662,8 @@ def render(rep: Report) -> str:
         if rep.build.get("error"):
             L.append(f"  build: {rep.build['error']}")
         for k, c in (rep.build.get("kernels") or {}).items():
-            L.append(f"  build {k} (block {c['block']}): regs {c['regs'][0]} -> {c['regs'][1]}, smem "
-                     f"{c['static_smem'][0]} -> {c['static_smem'][1]}, local B/thread {c['local_bytes'][0]} -> "
-                     f"{c['local_bytes'][1]}, CTAs/SM {c['occupancy'][0]} -> {c['occupancy'][1]}"
+            from .codegen import resource_line
+            L.append(f"  build {k} (block {c['block']}): {resource_line(c)}"
                      + ("  OCCUPANCY CHANGED" if c["occupancy_changed"] else "")
                      + ("  SMEM CHANGED" if c["smem_changed"] else ""))
         idt = rep.build.get("off_identity")

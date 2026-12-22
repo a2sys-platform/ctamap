@@ -699,8 +699,8 @@ function tables(){
   "<th>own delta %</th><th>regs/thread</th><th>max CTAs/SM</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
   " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+sampleInfo(v)+"</td><td>"+(v.unstamped_us?.toFixed(3)??"—")+"</td><td>"+
   (v.stamped_us?.toFixed(3)??"—")+"</td><td>"+signed(v.delta_us,3)+"</td><td>"+signed(v.delta_pct,2)+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
-  "</td><td>"+(cg.regs?esc(cg.regs.join(" → ")):"-")+
-  "</td><td>"+(cg.occupancy?esc(cg.occupancy.join(" → ")):"-")+"</td></tr>";}).join("")+"</table></div>";}
+  "</td><td>"+(cg.regs?esc(cg.regs.map(x=>x??"—").join(" → ")):"-")+
+  "</td><td>"+(cg.occupancy?esc(cg.occupancy.map(x=>x??"—").join(" → ")):"-")+"</td></tr>";}).join("")+"</table></div>";}
  $("tables").innerHTML=tb;}
 // ---------------------------------------------------------------- legend (graphics; also in the PNG)
 function legend(g,W){let x=0,y=2;const LH=20;const items=[];const item=(draw,label)=>items.push([draw,label]);

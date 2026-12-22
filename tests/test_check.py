@@ -232,3 +232,20 @@ extern "C" __global__ void undeclared(int n CTAMAP_PARAM) {
     assert ("bad", "E011") in codes and not any(k == "good" for k, _ in codes), r.findings
     assert ("undeclared", "E005") in codes
     assert r.levels["good"] == 1
+
+
+def test_usage_does_not_borrow_another_kernel_or_invent_zero_registers():
+    from ctamap import codegen
+    from ctamap.check import _ptxas_info
+
+    log = """Compiling entry function 'sum_long' for 'sm_90'
+    Used 80 registers, 1024 bytes smem
+    Compiling entry function 'sum' for 'sm_90'
+    Used 32 registers
+    Compiling entry function 'next' for 'sm_90'
+    Used 96 registers, 4096 bytes smem"""
+    usage = _ptxas_info(log, 'sum')
+    assert usage == {"regs": 32, "static_smem": 0}
+    row = codegen.compare(dict(usage, occupancy=4), _ptxas_info(log, 'missing'))
+    assert row["regs_added"] is None and row["occupancy_changed"] is None and row["smem_changed"] is None
+    assert "unavailable: regs/thread" in codegen.resource_line(row)
