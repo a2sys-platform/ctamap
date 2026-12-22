@@ -262,6 +262,7 @@ def test_counter_queries_keep_partial_bin_evidence():
     assert rows and all(r["intervals_without_full_sample"] == 1 for r in rows)
     assert sum(g["intervals_without_full_sample"] for g in launches["groups"]) == len(rows)
     assert "~*" in Q.render_launches(launches)
+    assert "10/0/-" in Q.render_launches(launches)
 
 
 def test_device_counts_have_their_own_cta_population():
@@ -318,4 +319,5 @@ def test_counter_text_keeps_clock_and_compute_evidence():
         assert "42/0" in text
     result = summary.summarize(m)
     assert result["counters"]["full_bin_pct"]["fmalite_pct"] == 0
+    assert result["counters"]["full_bin_mean"]["fmalite_pct"] is None
     assert "time in full bins" in summary.render_text(result)
