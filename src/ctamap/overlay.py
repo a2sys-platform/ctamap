@@ -217,7 +217,8 @@ class Overlay:
         if self.interval_ns:
             out["subsample_intervals"] = sum(0 < (b - a) * 1000 < self.interval_ns for a, b in ivs)
         if len(self.ranks) > 1:
-            per = {r: s.stats(ivs, coverage=True) or {} for r, s in self.ranks.items()}
+            per = {r: s.stats(ivs, coverage=True) or {} for r, s in self.ranks.items()
+                   if r not in self.evidence["excluded_ranks"]}
 
             def spread(values):
                 lo, hi = min(values), max(values)

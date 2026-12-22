@@ -350,6 +350,19 @@ def test_rank_range_does_not_compare_partial_bins_or_different_intervals():
     assert overlay._rk(ov.over([(0, 10)])["ranks"]["dram_read_pct"]) == "30-50"
 
 
+def test_exclude_bad_rank_without_losing_other_rank_ranges():
+    m = synth()
+    m["rank_counters"]["2"] = dict(counters(99), meta={"pass": "separate"})
+    m["rank_counters"]["3"] = dict(counters(98), overflow=True)
+    m["rank_counters"]["4"] = dict(counters(97), alignment={"stamp_clock": {"consistent": False}})
+    ov = overlay.Overlay(m)
+    assert set(ov.meta()["excluded_ranks"]) == {"2", "3", "4"}
+    assert ov.meta()["unverified_ranks"] == ["0", "1"]
+    spread = ov.over([(0, 10)])["ranks"]["dram_read_pct"]
+    assert spread["hi"] == spread["full_bins"]["hi"] == 50
+    assert spread["n"] == 2
+
+
 def test_rank_range_requires_same_underlying_metric_and_scope():
     from ctamap import view
     m = synth()

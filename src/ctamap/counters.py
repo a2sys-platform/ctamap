@@ -85,17 +85,35 @@ def evidence(c: Mapping, *, ranks: Optional[Mapping] = None) -> dict:
         else:
             warnings.append("Counter alignment has not been validated.")
     metrics = dict(zip(c.get("labels") or [], c.get("metrics") or []))
-    incompatible = {}
+    incompatible, excluded_ranks, unverified_ranks = {}, {}, []
     scope = meta.get("scope", "device")
     for rank, strip in (ranks or {}).items():
         if not strip.get("samples"):
             continue
         sources = dict(zip(strip.get("labels") or [], strip.get("metrics") or []))
-        remote_scope = (strip.get("meta") or {}).get("scope", "device")
+        remote = strip.get("meta") or {}
+        remote_scope = remote.get("scope", "device")
+        origin = strip.get("pass", remote.get("pass", "unknown"))
+        clock = strip.get("alignment", remote.get("alignment"))
+        stamp = clock.get("stamp_clock") if isinstance(clock, Mapping) else None
+        if strip.get("overflow"):
+            excluded_ranks[str(rank)] = "counter overflow"
+        elif origin == "separate":
+            excluded_ranks[str(rank)] = "separate execution"
+        elif isinstance(stamp, Mapping) and stamp.get("consistent") is False:
+            excluded_ranks[str(rank)] = "inconsistent stamp clock"
+        elif origin != "same" or not isinstance(clock, Mapping) or clock.get("verified") is not True:
+            unverified_ranks.append(str(rank))
+        if str(rank) in excluded_ranks:
+            continue
         for label in strip.get("labels") or []:
             if label in c.get("labels", []) and (not metrics.get(label) or metrics[label] != sources.get(label)
                                                   or scope != remote_scope):
                 incompatible.setdefault(label, {})[str(rank)] = {"metric": sources.get(label), "scope": remote_scope}
+    if excluded_ranks:
+        warnings.append("Excluded from rank ranges: " + ", ".join(f"{r} ({why})" for r, why in excluded_ranks.items()))
+    if unverified_ranks:
+        warnings.append("Rank execution or alignment unverified: " + ", ".join(unverified_ranks))
     if incompatible:
         warnings.append("Rank ranges omitted for different or unknown metrics or scopes: " + ", ".join(incompatible))
     if "hmma" in (metrics.get("tensor_pct") or ""):
@@ -106,6 +124,7 @@ def evidence(c: Mapping, *, ranks: Optional[Mapping] = None) -> dict:
         warnings.append("Unavailable counters: " + ", ".join(missing))
     return {"metrics_by_label": metrics, "pass": capture_pass, "scope": scope,
             "incompatible_rank_metrics": incompatible,
+            "excluded_ranks": excluded_ranks, "unverified_ranks": unverified_ranks,
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "compute_metrics": _compute_metrics(c, metrics),
             "missing_metrics": missing, "warnings": warnings}
