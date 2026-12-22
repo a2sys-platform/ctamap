@@ -209,8 +209,8 @@ int pms_sub_metrics(int device, const char* metric, char* buf, size_t n) {
   return write_out(os.str(), buf, n);
 }
 
-// open a sampler: metrics comma-separated full names; interval in ns (GPU time trigger)
-int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer, size_t max_samples) {
+static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer,
+                   size_t max_samples, bool config_only) {
   std::lock_guard<std::mutex> lk(g_mu);
   Sampler* s = new Sampler();
   s->device = device;
@@ -254,6 +254,12 @@ int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_bu
       g_err = "metrics need " + std::to_string(np.numOfPasses) + " passes; PM sampling takes one";
       return fail();
     }
+  }
+  // Probe compatibility without reserving PM hardware or allocating a counter image.
+  if (config_only) {
+    host_fini(s->host);
+    delete s;
+    return 0;
   }
   {
     CUpti_PmSampling_Enable_Params ep = {CUpti_PmSampling_Enable_Params_STRUCT_SIZE};
@@ -307,6 +313,15 @@ int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_bu
   s->open = true;
   g_s.push_back(s);
   return (int)g_s.size() - 1;
+}
+
+int pms_probe_config(int device, const char* metrics) {
+  return prepare(device, metrics, 0, 0, 0, true);
+}
+
+// open a sampler: metrics comma-separated full names; interval in ns (GPU time trigger)
+int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer, size_t max_samples) {
+  return prepare(device, metrics, interval_ns, hw_buffer, max_samples, false);
 }
 
 int pms_start(int h) {

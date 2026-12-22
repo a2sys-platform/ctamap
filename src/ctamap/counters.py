@@ -394,6 +394,7 @@ class _Lib:
         for fn in ("pms_chip", "pms_base_metrics"):
             getattr(L, fn).argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
         L.pms_sub_metrics.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        L.pms_probe_config.argtypes = [ctypes.c_int, ctypes.c_char_p]
         L.pms_open.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_size_t]
         L.pms_count.restype = ctypes.c_longlong
         L.pms_read.restype = ctypes.c_longlong
@@ -455,12 +456,13 @@ def accepts(metrics: Sequence[str], device: int = 0) -> Optional[str]:
 
 
 def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS,
-                 diagnostics: Optional[dict] = None) -> list[tuple[str, str]]:
+                 diagnostics: Optional[dict] = None, *, probe=None) -> list[tuple[str, str]]:
     """Choose metrics in priority order, testing each candidate with the accepted set.
 
     An incompatible strip must not discard later compatible strips. Alternative candidates
     are tested with the complete set, not merely accepted in isolation.
     """
+    probe = accepts if probe is None else probe
     chosen, missing = [], {}
     # Each successful probe opens and tears down a hardware session. Try the
     # high-priority prefix and the L2/link tail in batches; never skip a
@@ -473,13 +475,13 @@ def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = 
             group = strips[i:i + 3]
             if len(group) == 3 and all(options for _, options in group):
                 batch = [(name, options[0]) for name, options in group]
-                if accepts([m for _, m in chosen + batch], device) is None:
+                if probe([m for _, m in chosen + batch], device) is None:
                     chosen.extend(batch)
                     skip_until = i + len(batch)
                     continue
         reasons = []
         for metric in cands:
-            reason = accepts([m for _, m in chosen] + [metric], device)
+            reason = probe([m for _, m in chosen] + [metric], device)
             if reason is None:
                 chosen.append((label, metric))
                 break
@@ -514,16 +516,28 @@ class PmSampler:
             # Full FMA and tensor/SM-active cannot share one PM pass on H100.
             strips.sort(key=lambda item: 0 if item[0].startswith("dram_") else
                         1 if item[0] == "fma_pct" else 2)
-        self.metrics = list(metrics) if metrics is not None else pick_metrics(
-            device, strips=strips, diagnostics=self.selection)
-        self.selection["focus"] = focus
-        if not self.metrics:
-            raise RuntimeError("no PM sampling metric accepted on this device")
+        def config(names, device):
+            if self.lib.L.pms_probe_config(device, ",".join(names).encode()) < 0:
+                return self.lib.err()
+            return None
+
         self.device, self.interval_ns = device, int(interval_ns)
-        names = ",".join(m for _, m in self.metrics).encode()
-        self.h = self.lib.L.pms_open(device, names, self.interval_ns, hw_buffer, max_samples)
-        if self.h < 0:
-            raise RuntimeError(self.lib.err())
+        # Try host configuration first. Drivers can still reject a valid single-pass
+        # config at enable/set-config time, so retain the full device selection path.
+        for probe in (config, accepts):
+            self.metrics = list(metrics) if metrics is not None else pick_metrics(
+                device, strips=strips, diagnostics=self.selection, probe=probe)
+            self.selection["focus"] = focus
+            if not self.metrics:
+                raise RuntimeError("no PM sampling metric accepted on this device")
+            names = ",".join(m for _, m in self.metrics).encode()
+            self.h = self.lib.L.pms_open(device, names, self.interval_ns, hw_buffer, max_samples)
+            if self.h >= 0:
+                break
+            error = self.lib.err()
+            if metrics is not None or probe is accepts or error.startswith("cuptiPmSamplingEnable:"):
+                raise RuntimeError(error)
+            self.selection["config_retry"] = error
 
     def start(self, drain_ms: float = 0.0) -> None:
         """Start sampling. ``drain_ms`` > 0: a thread decodes the hardware buffer every ``drain_ms`` while sampling;
