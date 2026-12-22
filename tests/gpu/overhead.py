@@ -152,15 +152,21 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     print(f"RECORDS_OK iters={iters}: {json.dumps(records)}", flush=True)
 
     # tools: events without and with CUPTI (unstamped)
-    def ev_time(n=200, pv="normal"):
+    def ev_time(n=200, pv="normal", pm=None):
         e0, e1 = torch.cuda.Event(True), torch.cuda.Event(True)
         for _ in range(20):
             step(pv)
+        if pm is not None:
+            # Do not spend hardware buffer space on warmup or queued setup work.
+            torch.cuda.synchronize()
+            pm.start()
         e0.record()
         for _ in range(n):
             step(pv)
         e1.record()
         torch.cuda.synchronize()
+        if pm is not None:
+            pm.stop_sampling()
         return e0.elapsed_time(e1) * 1000.0 / n
     no_tracer = [ev_time() for _ in range(5)]
     tr = cupti.KernelTracer()
@@ -195,7 +201,10 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     pm_overhead = None
     if os.environ.get("CTAMAP_PM_OVERHEAD") == "1":
         from ctamap.counters import PmSampler
-        sampler = PmSampler(0, interval_ns=2000, focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
+        def open_pm():
+            return PmSampler(0, interval_ns=2000, hw_buffer=1 << 30,
+                             focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
+        sampler = open_pm()
         pm_variants = ("normal", "L3-coarse", "L3-noacc", "L3", "L3-local", "L3-shared", "L3-scratch", "L3-firstguard", "L3-before")
         samples = {f"{pv}|pm={enabled}": [] for pv in pm_variants for enabled in (False, True)}
         captures = []
@@ -205,13 +214,23 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                 if round_id % 2:
                     variants_pm.reverse()
                 for pv, enabled in variants_pm:
-                    if enabled:
-                        sampler.start()
-                    duration = ev_time(n=20, pv=pv)
+                    for attempt in range(2):
+                        duration = ev_time(n=20, pv=pv, pm=sampler if enabled else None)
+                        if not enabled:
+                            break
+                        try:
+                            timeline = sampler.read_samples()
+                            break
+                        except RuntimeError as exc:
+                            if attempt or "cuptiPmSamplingDecodeData" not in str(exc) or "CUPTI_ERROR_OUT_OF_MEMORY" not in str(exc):
+                                raise
+                            print(f"PM overflow: discarding {pv} and repeating with a fresh buffer", flush=True)
+                            sampler.close()
+                            tr.collect()
+                            sampler = open_pm()
                     samples[f"{pv}|pm={enabled}"].append(duration)
                     if enabled:
-                        timeline = sampler.stop()
-                        captures.append({"variant": pv, "samples": len(timeline),
+                        captures.append({"variant": pv, "retries": attempt, "samples": len(timeline),
                                          "overflow": timeline.overflow,
                                          "excluded_samples": len(timeline.meta.get("excluded_samples", []))})
                         if timeline.overflow or not len(timeline):
