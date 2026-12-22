@@ -30,7 +30,7 @@ extern "C" __global__ void sum_rows(int *data, int n CTAMAP_PARAM) {
   }
   CTAMAP_LOOP_END();
   data[threadIdx.x] = sum;
-  CTAMAP_PHASE(write);
+  CTAMAP_PHASE_AT(write, 0);  // last declared phase
   CTAMAP_END();
 }
 """
@@ -56,6 +56,7 @@ def run():
         assert data[:32].tolist() == [n] * 32
         w = parse(buf.tolist(), layout).ctas[0][0].warps[0]
         assert w.iterations == n
+        assert w.t[-1] is not None
         result["counts"].append(w.iterations)
     print("counted loop", result)
     if os.getenv("OASIS_OUT_DIR"):
