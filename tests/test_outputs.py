@@ -394,12 +394,14 @@ def test_matched_launch_timings_do_not_leak_to_another_layer():
 
     m = small_map()
     row = perturb.paired_steps({"a": [1000, 3000]}, {"a": [1000, 2000]},
-                               control_name="marks", measured_name="marks + PM")
+                               control_name="marks", measured_name="marks + PM",
+                               timing_source="CUPTI replay")
     m["perturbation"] = {"kernel_comparisons": {"l0.gemm": {"PM": row}}}
     report = summary.summarize(m)
     assert report["perturbation"]["kernel_comparisons"]["l0.gemm"]["PM"] == row
     nodes = {n["name"]: n for n in view.view_model(m)["nodes"]}
     line, = nodes["l0.gemm"]["timings"]
+    assert "[CUPTI replay]" in line and row["timing_source"] == "CUPTI replay"
     assert "mean 2.000 → 1.500 µs" in line and "-25.000%" in line
     assert line in summary.render_text(report) and "timings" not in nodes["l1.gemm"]
 

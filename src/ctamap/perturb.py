@@ -43,11 +43,14 @@ def _durations(before, after, *, own=False):
 
 
 def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: Optional[Mapping] = None,
-                 control_name: str = "control", measured_name: str = "measured") -> dict:
+                 control_name: str = "control", measured_name: str = "measured",
+                 timing_source: Optional[str] = None) -> dict:
     """Matched repeats keyed by caller-supplied pair ID, each with positive step intervals in ns."""
     if not all(isinstance(name, str) and name.strip() for name in (control_name, measured_name)) or (
             control_name.strip() == measured_name.strip()):
         raise ValueError("give the two conditions distinct nonempty names")
+    if timing_source is not None and not (isinstance(timing_source, str) and timing_source.strip()):
+        raise ValueError("timing_source must name the clock or capture used for both conditions")
     for group in (control_ns, measured_ns, measured_first or {}):
         for key in group:
             if not ((isinstance(key, str) and key.strip()) or (type(key) is int and abs(key) < 2**53)):
@@ -71,6 +74,8 @@ def paired_steps(control_ns: Mapping, measured_ns: Mapping, *, measured_first: O
     out = {"control_name": control_name, "measured_name": measured_name,
            "pairs": rows, "median_pair_pct": median(r["median_delta_pct"] for r in rows),
            "pooled_pct": 100 * (measured / total - 1)}
+    if timing_source is not None:
+        out["timing_source"] = timing_source.strip()
     if measured_first is not None:
         out["by_order"] = {}
         for r in rows:
@@ -102,6 +107,8 @@ def paired_lines(comparisons):
                           for k, v in order.items())
         if "control_name" in row:
             label = f"{label} · {names['control']} → {names['measured']}"
+        if row.get("timing_source"):
+            label += f" [{row['timing_source']}]"
         count = sum(r["steps"] for r in row["pairs"])
         before, after = (sum(r[k] for r in row["pairs"]) / count / 1000 for k in ("control_ns", "measured_ns"))
         yield (f"{label} ({len(row['pairs'])} pairs): mean {before:.3f} → {after:.3f} µs, "
