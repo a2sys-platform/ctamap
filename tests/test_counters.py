@@ -276,3 +276,19 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+def test_rank_strips_distinguish_missing_metric_empty_rank_and_zero():
+    from common import small_map
+    from ctamap import view
+    m = small_map()
+    m["rank_counters"] = {"0": {"labels": ["dram_read_pct"], "samples": [[0, 1000, 0]]},
+                          "1": {"labels": ["tensor_pct"], "samples": [[0, 1000, 0]]}, "2": {}}
+    model = view.view_model(m)
+    ranks = model["rank_counters"]
+    assert ranks["1"]["samples"] == [[0, 1000, 0]]
+    assert "dram_read_pct" not in ranks["0"]["evidence"]["unmeasured_us"]
+    assert ranks["1"]["evidence"]["unmeasured_us"] == {
+        "dram_read_pct": [[0, 1000]], "sm_active_pct": [[0, 1000]]}
+    assert ranks["2"]["samples"] == []
+    assert set(ranks["2"]["evidence"]["unmeasured_us"]) == set(model["rank_labels"])
