@@ -327,8 +327,23 @@ def window(m: Mapping, t0: float, t1: float) -> dict:
         n2["ctas"] = [[c[0], c[1], sh(c[2]), sh(c[3]), sh(c[4]), sh(c[5])] for c in n["ctas"]]
         if n.get("warps"):
             n2["warps"] = {k: [[r[0], r[1], *[sh(t) for t in r[2:]]] for r in rows] for k, rows in n["warps"].items()}
+        if n.get("phase_flow"):
+            flow = n2["phase_flow"] = copy.deepcopy(n["phase_flow"])
+            for pair in flow.get("parallel", []):
+                if "overlap_us" in pair:
+                    pair["overlap_us"] = [[sh(a), sh(b)] for a, b in pair["overlap_us"]]
+            for w in flow.get("windows", []):
+                if "work_before_longest_wait_us" in w:
+                    w["work_before_longest_wait_us"] = [sh(t) for t in w["work_before_longest_wait_us"]]
+                if "longest_wait" in w:
+                    times = w["longest_wait"]["times_us"]
+                    w["longest_wait"]["times_us"] = {k: sh(v) for k, v in times.items()}
         nodes.append(n2)
     out["nodes"] = nodes
+    if "origin_ns" in (out.get("capture_axis") or {}):
+        out["capture_axis"]["origin_ns"] += round(t0 * 1000)
+    if out.get("axis"):
+        out["axis"]["shift_us"] = round((out["axis"].get("shift_us") or 0) + t0, 3)
     out["path"] = []
     for s in m.get("path", []):
         if s["end"] >= t0 and s["start"] <= t1:

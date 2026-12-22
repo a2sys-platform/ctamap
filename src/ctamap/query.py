@@ -180,12 +180,13 @@ def _cta(v) -> str:
     return "-" if v is None or (isinstance(v, int) and v < 0) else str(v)
 
 
-def caveat(m: Mapping) -> str:
+def caveat(m: Mapping, window=None, unit="launches") -> str:
     st = (m.get("perturbation") or {}).get("step") or {}
     u = st.get("unstamped_us")
     return ("stamped build: the map explains, the unstamped step time decides"
             + (f" (step unstamped {u} µs, stamped {st.get('stamped_us')} µs)" if u is not None
-               else " (this map carries no unstamped measurement)"))
+               else " (this map carries no unstamped measurement)")
+            + (f"; window selects overlapping {unit}, without clipping their measurements" if window else ""))
 
 
 def flagged(m: Mapping) -> set:
@@ -302,7 +303,7 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
             row["overlap"] = _overlap(dur, cs)
         rows.append(row)
     out = {"schema": "ctamap.launches/1", "map": map_head(m), "filter": flt.to_json(), "units": "us",
-           "note": caveat(m), "during": ({"name": during, "start": _r(dur["start"]), "end": _r(dur["end"])}
+           "note": caveat(m, flt.window), "during": ({"name": during, "start": _r(dur["start"]), "end": _r(dur["end"])}
                                          if dur else None),
            "counters": ov.meta() if ov else None, "by": by, "n_rows": len(rows)}
     span = float(m.get("span_us") or 0.0)
@@ -508,7 +509,7 @@ def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, arou
     span = float(m.get("span_us") or 0.0)
     tot = {k: _r(sum(r["us"] for r in rows if r["kind"] == k)) for k in SEG_KINDS}
     out = {"schema": "ctamap.path/1", "map": map_head(m), "filter": flt.to_json(), "segment_kinds": list(seg or []),
-           "around": around, "units": "us", "note": caveat(m), "by": by,
+           "around": around, "units": "us", "note": caveat(m, flt.window, "segments"), "by": by,
            "totals": {**tot, "on_span_us": _r(sum(r["us"] for r in rows)),
                       "pct_of_span": _r(100 * sum(r["us"] for r in rows) / span, 2) if span else None,
                       "producer_working_us": _r(sum(r["producer_working_us"] for r in rows)), "segments": len(rows)}}
@@ -711,7 +712,7 @@ def ctas_query(m: Mapping, flt: Filter, launch: Optional[str] = None, group_by: 
         lrows.append({k2: (_r(v2) if isinstance(v2, float) else v2) for k2, v2 in r.items() if k2 != "abs_start"}
                      | why | {"slot_holder": holder, "reason": reason})
     return {"schema": "ctamap.ctas/1", "map": map_head(m), "filter": flt.to_json(), "launch": launch,
-            "units": "us", "note": caveat(m), "launches": [n["name"] for n in nodes][:50], "n_launches": len(nodes),
+            "units": "us", "note": caveat(m, flt.window), "launches": [n["name"] for n in nodes][:50], "n_launches": len(nodes),
             "cupti_only": cupti, "ctas": len(recs), "group_by": group_by, "n_groups": len(grows),
             "ctas_per_sm": dict(sorted(per_sm.items())), "median": {k2: _r(v2) for k2, v2 in med.items()},
             "groups": grows[:top] if top else grows, "late_by": late_by, "late": lrows}
@@ -863,7 +864,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
     rows.sort(key=lambda r: (-order[r["group"]], sort_key(r["group"]), r["lane"] != "compute", r["role"],
                              "(acc)" in r["phase"], r["at_med"] if r["at_med"] is not None else 1e18))
     return {"schema": "ctamap.phases/1", "map": map_head(m), "filter": flt.to_json(), "launch": launch, "by": by,
-            "units": "us", "note": caveat(m), "launches": n_launch, "ctas_with_warps": n_ctas, "ctas_all": n_all,
+            "units": "us", "note": caveat(m, flt.window), "launches": n_launch, "ctas_with_warps": n_ctas, "ctas_all": n_all,
             "device_iterations": iterations, "source": dict(src), "counters": ov.meta() if ov else None, "rows": rows}
 
 
