@@ -33,7 +33,7 @@ from . import overlay as OV
 LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|blk|block)?(\d+)$")  # main model layers: l10, layers.10, 10
 MTP_TOKEN = re.compile(r"^mtp(\d+)$")  # draft (MTP) stages: mtp0, mtp.0 -> "mtp0", never a main layer index
 SEG_KINDS = ("work", "handoff", "slot", "launch", "skew")  # skew: comm wait for a late GPU (comm.split_path)
-COUNTER_TEXT = ("dram_read_pct", "sm_active_pct", "tensor_pct")
+COUNTER_TEXT = ("dram_read_pct", "dram_write_pct", "sm_active_pct", "tensor_pct", "fma_pct")
 SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
 
 
@@ -216,13 +216,9 @@ def _overlaps(a0, a1, w) -> bool:
     return w is None or (a1 >= w[0] and a0 <= w[1])
 
 
-def _counter_cells(c: Optional[Mapping], labels: Sequence[str]) -> str:
-    c = c or {}
-    return "".join(f"{('-' if lab not in c else format(c[lab]['mean'], '.0f')):>8}" for lab in labels)
-
-
-def _counter_labels(ov) -> list:
-    return [lab for lab in COUNTER_TEXT if lab in ov.labels] if ov else []
+def _counter_cells(row: Mapping, labels: Sequence[str]) -> str:
+    c = row.get("counters") or {}
+    return "".join(f"{('-' if lab not in c else format(c[lab]['mean'], '.0f')):>8}" for lab in labels) + " " + OV.sample_flags(row, labels)
 
 
 def _w(names: Iterable[str], lo: int, hi: int) -> int:
@@ -301,7 +297,7 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
             row["skew"] = {"spread_us": sk.get("spread_us"), "last_rank": sk.get("last_rank"),
                            "first_rank": sk.get("first_rank")}
         if ov:
-            row["counters"] = ov.over([(s0, e1)]).get("counters")
+            row.update(ov.over([(s0, e1)]))
         if dur is not None:
             row["overlap"] = _overlap(dur, cs)
         rows.append(row)
@@ -379,7 +375,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
             d["skew"] = {"n": len(sk), "spread_med": pct(sp, 50), "spread_max": _r(max(sp)) if sp else None,
                          "last_rank_counts": dict(Counter(str(s.get("last_rank")) for s in sk).most_common())}
         if ov:
-            d["counters"] = ov.over([(r["start"], r["end"]) for r in rs]).get("counters")
+            d.update(ov.over([(r["start"], r["end"]) for r in rs]))
         out.append(d)
     return out
 
@@ -405,6 +401,8 @@ def render_launches(d: Mapping) -> str:
              f"{t['on_path_us']} µs ({t['on_path_pct']}% of the span)")
     labs = (d.get("counters") or {}).get("labels")
     clabs = [x for x in COUNTER_TEXT if labs and x in labs]
+    if clabs:
+        L.extend(OV.SAMPLE_LEGEND)
     ch = "".join(f"{OV.short(x):>8}" for x in clabs)
     if clabs:
         L.append("counters: mean % of peak over [start, end] (device-wide, one sample per "
@@ -425,7 +423,7 @@ def render_launches(d: Mapping) -> str:
                      f"{_f(g['released_med'], '8.2f', 8)} {g['on_path_us']:>9.1f} {g['on_path_launches']:>4} "
                      f"{g['path_wait_us']:>8.1f} {g['producer_working_us']:>8.1f} {_f(g['after_prev_med'], '8.2f', 8)}"
                      + (f" {_f(s.get('spread_med'), '8.2f', 8)} {_f(s.get('spread_max'), '8.2f', 8)} {lr:<9}"
-                        if sk else "") + (_counter_cells(g.get("counters"), clabs) if clabs else ""))
+                        if sk else "") + (_counter_cells(g, clabs) if clabs else ""))
         L += _more(d["n_groups"], len(gs))
         return "\n".join(L)
     rows = d["rows"]
@@ -452,7 +450,7 @@ def render_launches(d: Mapping) -> str:
                  + (f" {_f(s.get('spread_us'), '8.2f', 8)} {'-' if s.get('last_rank') is None else s['last_rank']:>4}"
                     if sk else "")
                  + (f" {o['overlap_us']:>7.2f} {o['live_at_start']:>5} {o['shared_sms']:>4}/{o['sms']:<4}" if ov else "")
-                 + (_counter_cells(r.get("counters"), clabs) if clabs else ""))
+                 + (_counter_cells(r, clabs) if clabs else ""))
     L += _more(d["n_rows"], len(rows))
     if any(r.get("perturbed") for r in rows):
         L.append("* = kernel flagged by the perturbation check (its stamped times moved > threshold)")
@@ -839,7 +837,6 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
             src["warps"] += 1
         n_launch += used
     ov = OV.Overlay(m) if counters else None
-    clabs = _counter_labels(ov)
     rows = []
     for (g, role, phase), d in acc.items():
         r = {"group": g, "role": role, "lane": "loader" if MI.is_loader(role) else "compute", "phase": phase,
@@ -848,8 +845,8 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
              "at_med": pct(d["at"], 50) if d["at"] else None}
         if d.get("count"):
             r["count_med"] = pct(d["count"], 50)
-        if clabs and d["ivs"]:
-            r["counters"] = ov.over(d["ivs"]).get("counters")
+        if ov and d["ivs"]:
+            r.update(ov.over(d["ivs"]))
         rows.append(r)
     order = defaultdict(float)
     for r in rows:
@@ -858,7 +855,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                              "(acc)" in r["phase"], r["at_med"] if r["at_med"] is not None else 1e18))
     return {"schema": "ctamap.phases/1", "map": map_head(m), "filter": flt.to_json(), "launch": launch, "by": by,
             "units": "us", "note": caveat(m), "launches": n_launch, "ctas_with_warps": n_ctas, "ctas_all": n_all,
-            "source": dict(src), "counters": OV.Overlay(m).meta() if clabs else None, "rows": rows}
+            "source": dict(src), "counters": ov.meta() if ov else None, "rows": rows}
 
 
 def compare_phases(cur: Mapping, prev: Mapping) -> dict:
@@ -901,6 +898,8 @@ def render_phases(d: Mapping) -> str:
                  f"in {vs['launches']} launches); delta = this map - vs")
     labs = (d.get("counters") or {}).get("labels") or []
     clabs = [x for x in COUNTER_TEXT if x in labs]
+    if clabs:
+        L.extend(OV.SAMPLE_LEGEND)
     ch = "".join(f"{OV.short(x):>8}" for x in clabs)
     rows = d["rows"]
     G = _w([str(r["group"]) for r in rows], 6, 36)
@@ -913,7 +912,7 @@ def render_phases(d: Mapping) -> str:
                  f"{r['samples']:>6} {r['ctas']:>5} {r['launches']:>6} {_f(r['at_med'], '8.2f', 8)} "
                  f"{_f(r['us_med'], '8.2f', 8)} {_f(r['us_p90'], '8.2f', 8)} {_f(r['us_max'], '8.2f', 8)}"
                  + (f" {_f(r.get('prev_us_med'), '8.2f', 8)} {_f(r.get('delta_us_med'), '+8.2f', 8)}" if vs else "")
-                 + (_counter_cells(r.get("counters"), clabs) if clabs else ""))
+                 + (_counter_cells(r, clabs) if clabs else ""))
     if not rows:
         L.append("  (no warp records for the matching launches: Level 1 kernels record no phases)")
     return "\n".join(L)

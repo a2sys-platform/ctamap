@@ -245,3 +245,20 @@ def test_cli_query_commands(tmp_path, capsys):
         main(["ctas", p])
     with pytest.raises(SystemExit, match="no node named nope"):
         main(["launches", p, "--during", "nope"])
+
+
+def test_counter_queries_keep_partial_bin_evidence():
+    m = small_map()
+    m["counters"] = {"labels": ["dram_write_pct", "fma_pct"], "interval_ns": 30000,
+                     "samples": [[0, 30, 60, 20], [30, 60, 80, 40]]}
+    phases = Q.phase_table(m, Q.Filter(), counters=True)
+    row = next(r for r in phases["rows"] if r["role"] == "wg0" and r["phase"] == "main")
+    assert row["counters"]["fma_pct"]["coverage_pct"] == 100
+    assert row["intervals_without_full_sample"] == 1 and row["subsample_intervals"] == 0
+    assert "dram_wr" in Q.render_phases(phases)
+    m["counters"].update(interval_ns=2_000_000, samples=[[0, 2000, 10, 20]])
+    launches = Q.launches(m, Q.Filter(), by="kind", counters=True)
+    rows = Q.launches(m, Q.Filter(), counters=True)["rows"]
+    assert rows and all(r["intervals_without_full_sample"] == 1 for r in rows)
+    assert sum(g["intervals_without_full_sample"] for g in launches["groups"]) == len(rows)
+    assert "~*" in Q.render_launches(launches)

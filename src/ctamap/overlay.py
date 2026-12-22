@@ -500,6 +500,13 @@ def table_header(ov: Mapping, first: str, width: int, extra: str = "") -> str:
     return f"  {first:<{width}}{extra}{cols}{'  | GPUs' if rk else ''}{rk}"
 
 
+def sample_flags(row, labels):
+    c = row.get("counters") or {}
+    incomplete = any(c.get(label, {}).get("coverage_pct", 0) < 100 for label in labels)
+    return (("?" if incomplete else "") + ("~" if row.get("subsample_intervals") else "")
+            + ("*" if row.get("intervals_without_full_sample") else ""))
+
+
 def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") -> str:
     c = o.get("counters") or {}
     cells = "".join(f"{_cell(c.get(lab)):>8}" for lab in ov["labels"])
@@ -507,12 +514,7 @@ def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") 
     if ov.get("gpus", 0) > 1:
         r = o.get("ranks") or {}
         rk = "  |     " + "".join(f"  {_rk(r.get(lab)):>7}" for lab in RANK_TEXT if lab in ov["labels"])
-    if o.get("intervals_without_full_sample"):
-        first = "*" + first
-    if o.get("subsample_intervals"):
-        first = "~" + first
-    if any(v.get("coverage_pct", 100) < 100 for v in c.values()) or len(c) < len(ov["labels"]):
-        first = "?" + first
+    first = sample_flags(o, ov["labels"]) + first
     name = first if len(first) <= width else first[:width - 2] + ".."
     return f"  {name:<{width}}{extra}{cells}{rk}"
 
