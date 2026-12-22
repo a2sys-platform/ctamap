@@ -217,22 +217,34 @@ class Overlay:
         if self.interval_ns:
             out["subsample_intervals"] = sum(0 < (b - a) * 1000 < self.interval_ns for a, b in ivs)
         if len(self.ranks) > 1:
-            per = {r: s.stats(ivs) or {} for r, s in self.ranks.items()}
+            per = {r: s.stats(ivs, coverage=True) or {} for r, s in self.ranks.items()}
+
+            def spread(values):
+                lo, hi = min(values), max(values)
+                return {"lo": lo[0], "hi": hi[0], "lo_rank": int(lo[1]), "hi_rank": int(hi[1]),
+                        "n": len(values)}
+
             rk = {}
             for lab in self.labels:
                 if lab in self.evidence["incompatible_rank_metrics"]:
                     continue
                 vals = [(v[lab]["mean"], r) for r, v in per.items() if lab in v]
                 if len(vals) >= 2:
-                    lo, hi = min(vals), max(vals)
-                    rk[lab] = {"lo": lo[0], "hi": hi[0], "lo_rank": int(lo[1]), "hi_rank": int(hi[1]),
-                               "n": len(vals)}
+                    # Keep overlap means for compatibility. The stricter range compares
+                    # only ranks with a full bin for this metric in every interval.
+                    full = [(v[lab]["full_bin_mean"], r) for r, v in per.items()
+                            if lab in v and v[lab]["intervals_with_full_bin"] == len(ivs)]
+                    rk[lab] = dict(spread(vals), full_rank_count=len(full),
+                                   full_bins=spread(full) if len(full) >= 2 else None)
             out["ranks"] = rk
         return out
 
     def meta(self) -> dict:
         return {"labels": self.labels, "short": {lab: short(lab) for lab in self.labels},
                 "interval_ns": self.interval_ns, "gpus": len(self.ranks) or (1 if self.me else 0),
+                "rank_range_basis": ("lo/hi include partial samples. full_bins compares device means only across "
+                                     "ranks with a complete sample of that metric in every positive interval. "
+                                     "Null when fewer than two ranks qualify.") if len(self.ranks) > 1 else None,
                 "sample_margin_ns": self.me.windows.bound_ns if self.me else None,
                 "rank": self.rank, "device": self.device, **self.evidence}
 
@@ -580,7 +592,9 @@ def _width(names: Sequence[str], lo: int, hi: int) -> int:
 
 
 def _rk(r: Optional[Mapping]) -> str:
-    return f"{r['lo']:.0f}-{r['hi']:.0f}" if r else "-"
+    if r and "full_bins" in r:
+        r = r["full_bins"]
+    return f"{counter_pct(r['lo'])}-{counter_pct(r['hi'])}" if r else "-"
 
 
 def table_header(ov: Mapping, first: str, width: int, extra: str = "") -> str:
@@ -626,6 +640,8 @@ SAMPLE_LEGEND = (
 def sample_notes(meta):
     notes = list(SAMPLE_LEGEND)
     notes.extend(f"  {short(label)} = {meaning}." for label, meaning in meta.get("compute_metrics", {}).items())
+    if meta.get("gpus", 0) > 1:
+        notes.append("  GPUs: full-bin range requires this metric in every interval on at least two ranks.")
     notes.extend("  counter evidence: " + warning for warning in meta.get("warnings", []))
     return notes
 
@@ -636,7 +652,7 @@ def render_text(ov: Mapping) -> list:
     head = [f"overlay: hardware counters during each item, % of peak; mean/min on this GPU ({MI.gpu_label(ov)})"
             + (f", one sample per {iv / 1000:.1f} µs, device-wide" if iv else ""),
             "  min = lowest sample inside the interval, or the lowest per-interval mean when the item spans several"
-            + (f"; GPUs = range of the {gp} GPUs' means over the same interval" if gp > 1 else "")]
+            + ("; GPUs = range of full-bin means for ranks with this metric in every interval (at least two)" if gp > 1 else "")]
     L = list(head)
     L.extend(SAMPLE_LEGEND)
     thr = ov.get("low_threshold_pct", HBM_LOW_PCT)

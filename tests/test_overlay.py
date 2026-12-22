@@ -335,6 +335,21 @@ def test_local_pm_requires_explicit_rank_not_matching_device_ordinal():
             consumer(m)
 
 
+def test_rank_range_does_not_compare_partial_bins_or_different_intervals():
+    m = synth()
+    other = m["rank_counters"]["1"]
+    other["samples"][1][2] = None
+    ov = overlay.Overlay(m)
+    row = ov.over([(0, 10), (10, 20)])["ranks"]
+    assert row["dram_read_pct"]["n"] == 2 and row["dram_read_pct"]["full_rank_count"] == 1
+    assert row["dram_read_pct"]["full_bins"] is None
+    assert overlay._rk(row["dram_read_pct"]) == "-"
+    assert row["tensor_pct"]["full_bins"]["n"] == 2
+    partial = ov.over([(2, 6)])["ranks"]["tensor_pct"]
+    assert partial["full_rank_count"] == 0 and partial["full_bins"] is None
+    assert overlay._rk(ov.over([(0, 10)])["ranks"]["dram_read_pct"]) == "30-50"
+
+
 def test_rank_range_requires_same_underlying_metric_and_scope():
     from ctamap import view
     m = synth()
