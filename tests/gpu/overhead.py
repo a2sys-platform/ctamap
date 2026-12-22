@@ -34,6 +34,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     scale = Kernel.build(src, "scale_kernel")
     no_acc = src.replace("CTAMAP_ACC_BEGIN(load);", "").replace("CTAMAP_ACC_END(load);", "") \
         .replace("CTAMAP_ACC_BEGIN(compute);", "").replace("CTAMAP_ACC_END(compute);", "")
+    coarse = no_acc.replace("CTAMAP_PHASE_FIRST(first_full);", "CTAMAP_PHASE_IF(first_full, t == 0);")
     guarded = src  # the same information, marks only on sampled passes: ACC every 4th tile, FIRST via a t == 0 guard
     for a_, b_ in (("CTAMAP_ACC_BEGIN(load);", "CTAMAP_ACC_BEGIN_IF(load, (t & 3) == 0);"),
                    ("CTAMAP_ACC_END(load);", "CTAMAP_ACC_END_IF(load, (t & 3) == 0);"),
@@ -49,6 +50,7 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L3": Kernel.build(src, "pc_kernel", True, 5),
            "L3-t1": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_TIMER=1"]),
            "L3-noacc": Kernel.build(no_acc, "pc_kernel", True, 5),
+           "L3-coarse": Kernel.build(coarse, "pc_kernel", True, 5),
            "L3-if": Kernel.build(guarded, "pc_kernel", True, 5),
            "L3-direct": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_DIRECT=1"])}
     rds = {"normal": Kernel.build(src, "reduce_kernel"),
@@ -120,11 +122,12 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     if os.environ.get("CTAMAP_PM_OVERHEAD") == "1":
         from ctamap.counters import PmSampler
         sampler = PmSampler(0, interval_ns=2000, focus=os.environ.get("CTAMAP_PM_FOCUS", "tensor"))
-        samples = {f"{pv}|pm={enabled}": [] for pv in ("normal", "L3") for enabled in (False, True)}
+        pm_variants = ("normal", "L3-coarse", "L3")
+        samples = {f"{pv}|pm={enabled}": [] for pv in pm_variants for enabled in (False, True)}
         captures = []
         try:
             for round_id in range(5):
-                variants_pm = [(pv, enabled) for pv in ("normal", "L3") for enabled in (False, True)]
+                variants_pm = [(pv, enabled) for pv in pm_variants for enabled in (False, True)]
                 if round_id % 2:
                     variants_pm.reverse()
                 for pv, enabled in variants_pm:
