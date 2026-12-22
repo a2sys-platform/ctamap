@@ -137,8 +137,8 @@ def test_deadline_bounds_every_wait(tmp_path, monkeypatch, mode):
     assert (run / "disarm").exists()
 
 
-@pytest.mark.parametrize("partial", [False, True])
-def test_counter_worker_is_ready_before_command_and_starts_before_arm(tmp_path, monkeypatch, partial):
+@pytest.mark.parametrize("failure", [None, "before", "after"])
+def test_counter_worker_is_ready_before_command_and_starts_before_arm(tmp_path, monkeypatch, failure):
     from ctamap import native_inject
     monkeypatch.setattr(native_inject, 'child_env', lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
     worker = tmp_path / 'pm.py'
@@ -149,12 +149,15 @@ while not (r/'pm-start').exists(): time.sleep(.005)
 assert not (r/'arm').exists()
 (r/'pm-started').write_text('{}')
 while not (r/'disarm').exists(): time.sleep(.005)
+(r/'counters-device-0.json').write_text('{}')
 (r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))
 ''')
-    if partial:
+    if failure == "after":
+        worker.write_text(worker.read_text() + "time.sleep(.15)\nsys.exit(3)\n")
+    elif failure == "before":
         worker.write_text(worker.read_text().replace(
             "(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))",
-            "(r/'counters-device-0.json').write_text('{}')\nwhile not list(r.glob('done-*')): time.sleep(.005)\nsys.exit(3)"))
+            "while not list(r.glob('done-*')): time.sleep(.005)\nsys.exit(3)"))
     engine = tmp_path / 'engine.py'
     engine.write_text('''import os, pathlib, time
 r=pathlib.Path(os.environ['CTAMAP_RUN_DIR'])
@@ -176,16 +179,18 @@ time.sleep(.1)
     monkeypatch.setattr(subprocess, 'Popen', launch)
     run = tmp_path / 'run'
     assert P.run_profile([sys.executable, str(engine)], str(run), arm_when=str(run/'engine-ready'), window_ms=30,
-                         collect_timeout_s=2, max_s=5, build=False, counter_devices=[0], counter_focus="fma") == (1 if partial else 0)
+                         collect_timeout_s=2, max_s=5, build=False, counter_devices=[0], counter_focus="fma") == (1 if failure else 0)
     result = json.loads((run/'profile.json').read_text())
     assert result['counters']['files'] == ['counters-device-0.json']
     assert result['counter_devices'] == [0]
     assert result['counter_focus'] == 'fma'
     assert result['hook']['seen'] == result['hook']['done'] and result['hook']['done']
     assert not result['collection_errors']
-    if partial:
+    if failure:
         assert result['status'] == 'failed' and not result['counters']['complete']
         assert 'counter worker exited 3' in result['error']
+        if failure == "after":
+            assert result['counters']['errors'] == [result['error']]
 
 
 def test_invalid_counter_devices_never_start_workload(tmp_path):

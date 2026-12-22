@@ -100,6 +100,10 @@ def sample_values(row):
     return [round(x, 2) if _finite(x) is not None else None for x in row]
 
 
+def _finite_rows(rows):
+    return [[_finite(x) for x in row] for row in rows]
+
+
 def _finite(x):
     return float(x) if x is not None and math.isfinite(x) else None
 
@@ -147,10 +151,13 @@ class Timeline:
         self.meta["dropped_samples"] = self.meta.get("dropped_samples", 0) + dropped
         return dropped
 
-    def to_json(self) -> dict:
+    def _fields(self) -> dict:
         return {"metrics": self.metrics, "labels": self.labels, "t0": self.t0, "t1": self.t1,
-                "values": [[_finite(x) for x in row] for row in self.values], "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
+                "values": self.values, "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
                 "overflow": self.overflow, "meta": self.meta}
+
+    def to_json(self) -> dict:
+        return {**self._fields(), "values": _finite_rows(self.values)}
 
     def trim_to_acquisition(self, begin_ns: int, end_ns: int) -> None:
         """Exclude samples crossing known acquisition bounds, retaining their original data as evidence.
@@ -594,7 +601,22 @@ class PmSampler:
 
 def save(tl: Timeline, path: str) -> None:
     with open(path, "w") as f:
-        json.dump(tl.to_json(), f)
+        # dumps uses the fast encoder. Bound its working set for long captures.
+        encode = json.JSONEncoder(separators=(",", ":")).encode
+        f.write("{")
+        for i, (key, value) in enumerate(tl._fields().items()):
+            f.write(("," if i else "") + encode(key) + ":")
+            if key not in ("t0", "t1", "values"):
+                f.write(encode(value))
+                continue
+            f.write("[")
+            for start in range(0, len(value), 4096):
+                batch = value[start:start + 4096]
+                if start:
+                    f.write(",")
+                f.write(encode(_finite_rows(batch) if key == "values" else batch)[1:-1])
+            f.write("]")
+        f.write("}")
 
 
 def load_capture(path, device: int) -> Timeline:
