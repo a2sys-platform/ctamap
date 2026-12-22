@@ -510,6 +510,7 @@ tr.warn td{color:var(--warn)}
 const D=__DATA__;
 let focusId=-1,priorWindow=null;
 const axisShift=()=>focusId<0?D.shift:-D.nodes[focusId].s;
+const axisTime=t=>t==null?"-":(Math.round((t+axisShift())*1000)/1000).toFixed(3);
 let TRACKS=__TRACKS__;
 const FONT='-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
 const fnt=(px,b)=>(b?"600 ":"")+px+"px "+FONT;
@@ -763,7 +764,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
   ctx.fillStyle=color;ctx.fillRect(x,y,w,h);
   if(label&&w>12)text(label,x+3,y+h/2+3.5,w-5,fg,h>13?11:9);
   if(tip)hits.push({x,y,w,h,z:2,node:focusId,phaseCTA,tip:tip+" · "+f2(b-a)+" µs\n"+
-    f2(a-n.s)+" .. "+f2(b-n.s)+" µs from first CTA"});
+    axisTime(a)+" .. "+axisTime(b)+" µs from first CTA"});
  };
  ctx.fillStyle=T.grp;ctx.fillRect(0,header,W,29);
  const fold=(key,label,x,y,h,tip)=>{
@@ -849,7 +850,7 @@ function drawLaunch(n,W,ys,header,top,bottom){
    text(label,left+(width-bw)/2+4,mid+4,width,"#fff",11,true);
   }
   hits.push({x:a,y,w,h:height,z:4,node:focusId,seg:k,tip:"CTA "+s.c+" · "+detail+" · "+label+" µs\n"+
-    f2(s.s-n.s)+" .. "+f2(s.e-n.s)+" µs from first CTA"});
+    axisTime(s.s)+" .. "+axisTime(s.e)+" µs from first CTA"});
 
  });
 }
