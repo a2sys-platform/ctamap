@@ -124,6 +124,21 @@ extern "C" __global__ void k(int* x, int n CTAMAP_PARAM) {
     assert "E007" in codes(check_cuda(src.replace("    CTAMAP_ACC_END_IF(b, (t & 3) == 0);\n", "")))
 
 
+def test_shared_acc_boundary():
+    src = """CTAMAP_PHASES(load, first);
+    __global__ void k(int* x CTAMAP_PARAM) {
+        CTAMAP_START();
+        CTAMAP_ACC_BEGIN(load);
+        x[0] = 1;
+        CTAMAP_ACC_END_FIRST(load, first);
+        CTAMAP_END();
+    }"""
+    assert check_cuda(src).levels == {"k": 3} and not check_cuda(src).findings
+    for phase in ("load", "missing"):
+        assert "E005" in codes(check_cuda(src.replace("END_FIRST(load, first)", f"END_FIRST(load, {phase})")))
+    assert "E007" in codes(check_cuda(src.replace("CTAMAP_ACC_BEGIN(load);", "")))
+
+
 def test_review_regressions():
     # the canonical asm wait right before WAITED: no W105; templates and examples have no findings at all
     for p in [os.path.join(TPL, "cuda", f) for f in os.listdir(os.path.join(TPL, "cuda"))]:

@@ -1,5 +1,13 @@
 # Measured overhead
 
+H100, 2026-12-22 (`j-8b8a5ecb6a8e`, `shared_boundary` in the [raw timing evidence](measurements/h100-20261222.json)).
+For coincident FIRST and ACC boundaries, one ordered read instead of two reduced synthetic step overhead
+with FMA/HBM sampling from 9.50% to 8.82% (20 iterations) and 7.99% to 7.21% (200). Compare within this
+run only. All ten pairs improved, including one baseline outlier; medians use five rounds. Kernel-only increases
+without PM went from 22.18% to 20.85% and 16.31% to 14.27%. All 1,320 warps kept eight accumulations,
+the maximum FIRST reference gap was 320 ns, and outputs matched bitwise. Omitting accumulation entirely cost
+2.26% and 4.27% with PM, but loses per-loop totals. A separate cacheable-load trial failed timing and was rejected.
+
 H100, 2026-12-22 (job `j-bc7d6793fea8`, installed header `9df33dd`).
 
 With full loop accumulation and FMA/HBM sampling, reading FIRST only in the owning lane until its first

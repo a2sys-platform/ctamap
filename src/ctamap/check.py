@@ -406,6 +406,11 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         nph = set()
         for m in marks:
             mk, arg = m.group(1), m.group(2).split(",")[0].strip()
+            if mk in ("CTAMAP_ACC_BEGIN_FIRST", "CTAMAP_ACC_END_FIRST"):
+                first = m.group(2).partition(",")[2].strip()
+                if first not in phases or first == arg:
+                    F("E005", m.start(), f"{mk} needs a distinct declared first phase, got {first!r}")
+                nph.add(first)
             if mk == "CTAMAP_PHASE_AT":
                 nph.add(arg)
                 if arg not in phases:
@@ -437,8 +442,8 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                                      "mark CTAMAP_RECEIVED() after the loop")
         acc: dict = {}
         for m in marks:
-            if m.group(1) in ("CTAMAP_ACC_BEGIN", "CTAMAP_ACC_END", "CTAMAP_ACC_BEGIN_IF", "CTAMAP_ACC_END_IF"):
-                ev_ = m.group(1).replace("_IF", "")
+            ev_ = m.group(1).removesuffix("_IF").removesuffix("_FIRST")
+            if ev_ in ("CTAMAP_ACC_BEGIN", "CTAMAP_ACC_END"):
                 acc.setdefault(m.group(2).split(",")[0].strip(), []).append((ev_, m.start()))
         for nm, ev in acc.items():
             b_ = sum(1 for e, _ in ev if e == "CTAMAP_ACC_BEGIN")

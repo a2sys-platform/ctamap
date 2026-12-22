@@ -66,7 +66,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
     for (...) { CTAMAP_ACC_BEGIN(load); ...loads...; CTAMAP_ACC_END(load); }      // Level 3, loop mode ACC
   } else {
     CTAMAP_ROLE(consumer);
-    for (...) { ...wait stage...; CTAMAP_PHASE_FIRST(first_k); CTAMAP_ACC_BEGIN(mma); ...; CTAMAP_ACC_END(mma); }
+    for (...) { ...wait stage...; CTAMAP_ACC_BEGIN_FIRST(mma, first_k); ...; CTAMAP_ACC_END(mma); }
     CTAMAP_PHASE(mainloop);        // ends the main loop (a phase is named by the mark that ends it)
     ...epilogue: convert, store...
     CTAMAP_PHASE(epilogue);        // ends the epilogue
@@ -88,6 +88,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_PHASE_FIRST(name)` | in a loop: keep the first pass |
 | `CTAMAP_ACC_BEGIN(name)` / `CTAMAP_ACC_END(name)` | in a loop: sum the time between the two marks over all passes, and count the passes |
 | `CTAMAP_PHASE_IF(name, cond)` | the mark runs only where the warp-uniform `cond` holds: FIRST once (`i == 0`), LAST once (`i == n - 1`), every Nth |
+| `CTAMAP_ACC_BEGIN_FIRST(name, first)` / `CTAMAP_ACC_END_FIRST(name, first)` | reuse one ordered timestamp for an ACC boundary and a distinct FIRST phase at exactly that point; still accumulate every pass |
 | `CTAMAP_ACC_BEGIN_IF(name, cond)` / `CTAMAP_ACC_END_IF(name, cond)` | ACC on sampled passes only (e.g. `(i & 3) == 0`); the count says how many were summed |
 | `CTAMAP_PHASE_AFTER(name, dep)` | a phase whose read cannot be hoisted above the computation of `dep` |
 | `CTAMAP_PHASE_AT(name0, i)` | phase `name0 + i` of consecutively declared names (`arrive0..arrive7`) for a runtime `i` |

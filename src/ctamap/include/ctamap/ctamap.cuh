@@ -379,3 +379,19 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_RECEIVED_IF(cond) ((void)0)
 
 #endif
+
+// Only for adjacent marks at the very same boundary. The two names own different lanes.
+// Both marks use the same ordered clock read; the ACC still covers every iteration.
+#if defined(CTAMAP) && CTAMAP && CTAMAP_LEVEL >= 3
+#define CTAMAP_ACC_BEGIN_FIRST(name, first)                                                        \
+  CTAMAP_ON_(const auto ctamap_t_ = ctamap::now(ctamap_buf);                                       \
+             ctamap::keep_first(ctamap_buf, ctamap_s, 1 + ctamap_ph_##first, ctamap_t_);           \
+             ctamap::acc_begin(ctamap_s, 1 + ctamap_ph_##name, ctamap_t_))
+#define CTAMAP_ACC_END_FIRST(name, first)                                                          \
+  CTAMAP_ON_(const auto ctamap_t_ = ctamap::now(ctamap_buf);                                       \
+             ctamap::acc_end(ctamap_buf, ctamap_s, 1 + ctamap_ph_##name, ctamap_t_);               \
+             ctamap::keep_first(ctamap_buf, ctamap_s, 1 + ctamap_ph_##first, ctamap_t_))
+#else
+#define CTAMAP_ACC_BEGIN_FIRST(name, first) ((void)0)
+#define CTAMAP_ACC_END_FIRST(name, first) ((void)0)
+#endif

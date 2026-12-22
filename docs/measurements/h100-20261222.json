@@ -10015,5 +10015,139 @@
         "warp_boundary_max_error_ns": 1056
       }
     ]
+  },
+  "shared_boundary": {
+    "job": "j-8b8a5ecb6a8e",
+    "package_commit": "ec84d750b3bac195671cae94d114c3332cc78760",
+    "scope": "Synthetic H100 step; same-run normal + activity (PM off) baseline. Trial macros expanded identically to final Level 3 except for the local variable name.",
+    "excluded_trial": "j-437fcb65d178 cacheable timer dependency failed 2 us threshold (2144 ns); retained volatile load.",
+    "20": {
+      "sha256": "fcce70d8fd8d800fcdfab1264593b8f1845548b9f04806db559d102c0e33c67d",
+      "events_us_per_step": {
+        "normal|pm=False": [
+          64.47200179100037,
+          64.54240083694458,
+          64.63040113449097,
+          64.0720009803772,
+          64.12479877471924
+        ],
+        "normal|pm=True": [
+          64.74720239639282,
+          64.58399891853333,
+          64.73600268363953,
+          64.64959979057312,
+          64.4927978515625
+        ],
+        "L3-noacc|pm=True": [
+          65.6112015247345,
+          66.11040234565735,
+          65.88960289955139,
+          65.9280002117157,
+          66.11040234565735
+        ],
+        "L3|pm=True": [
+          87.85439729690552,
+          70.60160040855408,
+          70.58719992637634,
+          70.59999704360962,
+          70.52000164985657
+        ],
+        "L3-shared|pm=True": [
+          69.87680196762085,
+          70.35040259361267,
+          70.4255998134613,
+          70.11200189590454,
+          70.16159892082214
+        ]
+      },
+      "pc_own_delta_pct": {
+        "normal": 0.0,
+        "L3": 22.18,
+        "L3-shared": 20.85,
+        "L3-noacc": 3.45
+      },
+      "validation": {
+        "L3": {
+          "ctas": 264,
+          "warps": 1320,
+          "acc_count_per_warp": 8,
+          "missing": 0,
+          "output_bitwise_equal": true,
+          "first_reference_max_error_ns": 224.0
+        },
+        "L3-shared": {
+          "ctas": 264,
+          "warps": 1320,
+          "acc_count_per_warp": 8,
+          "missing": 0,
+          "output_bitwise_equal": true,
+          "first_reference_max_error_ns": 320.0
+        }
+      }
+    },
+    "200": {
+      "sha256": "76a1c597e8d81543bb31a6a457880d375c561ca6e7db0387bae84816e5c56fbf",
+      "events_us_per_step": {
+        "normal|pm=False": [
+          69.68160271644592,
+          70.39039731025696,
+          70.60800194740295,
+          70.24480104446411,
+          70.16479969024658
+        ],
+        "normal|pm=True": [
+          70.46719789505005,
+          69.95360255241394,
+          70.30400037765503,
+          70.74559926986694,
+          70.82560062408447
+        ],
+        "L3-noacc|pm=True": [
+          73.24640154838562,
+          73.24159741401672,
+          72.73439764976501,
+          73.47999811172485,
+          73.51199984550476
+        ],
+        "L3|pm=True": [
+          75.66879987716675,
+          75.85920095443726,
+          75.9552001953125,
+          75.78399777412415,
+          3096.944046020508
+        ],
+        "L3-shared|pm=True": [
+          75.3167986869812,
+          74.8848021030426,
+          75.31200051307678,
+          74.76800084114075,
+          75.43519735336304
+        ]
+      },
+      "pc_own_delta_pct": {
+        "normal": 0.0,
+        "L3": 16.31,
+        "L3-shared": 14.27,
+        "L3-noacc": 7.4
+      },
+      "validation": {
+        "L3": {
+          "ctas": 264,
+          "warps": 1320,
+          "acc_count_per_warp": 8,
+          "missing": 0,
+          "output_bitwise_equal": true,
+          "first_reference_max_error_ns": 224.0
+        },
+        "L3-shared": {
+          "ctas": 264,
+          "warps": 1320,
+          "acc_count_per_warp": 8,
+          "missing": 0,
+          "output_bitwise_equal": true,
+          "first_reference_max_error_ns": 192.0
+        }
+      }
+    }
   }
 }

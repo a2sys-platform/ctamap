@@ -72,6 +72,10 @@ def build(src, name, hdr, warps, level=None, extra=()):
     """hdr: 'normal' | 'before' | 'after'."""
     if hdr == "normal":
         return Kernel.build(src, name)
+    if hdr == "before" and "CTAMAP_ACC_BEGIN_FIRST" not in OLD:
+        src = src.replace("CTAMAP_ACC_END_FIRST(load, first_full);",
+                          "CTAMAP_ACC_END(load); CTAMAP_PHASE_FIRST(first_full);").replace(
+            "CTAMAP_ACC_BEGIN_FIRST(compute, first_full);", "CTAMAP_PHASE_FIRST(first_full); CTAMAP_ACC_BEGIN(compute);")
     s = src.replace(INC, OLD) if hdr == "before" else src
     d = ([f"CTAMAP_LEVEL={level}"] if level else []) + list(extra)
     return Kernel.build(s, name, True, warps, defines=d)
