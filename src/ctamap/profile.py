@@ -147,9 +147,6 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
                 counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
-    if collector == "stamps" and not (manual and wait):
-        print("ctamap profile: --collector stamps requires --manual --wait", file=sys.stderr)
-        return 2
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
         return 2
@@ -158,6 +155,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         return 2
     if counter_interval_ns <= 0 or any(d < 0 for d in counter_devices) or len(set(counter_devices)) != len(counter_devices):
         print("ctamap profile: counter devices must be distinct nonnegative indices and interval positive", file=sys.stderr)
+        return 2
+    if collector == "stamps" and not (manual and wait):
+        print("ctamap profile: --collector stamps requires --manual --wait", file=sys.stderr)
         return 2
     run = os.path.abspath(out or os.path.join("ctamap-runs", time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"))
     if os.path.exists(run) and os.listdir(run):
