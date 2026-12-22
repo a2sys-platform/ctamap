@@ -19,6 +19,8 @@ def _write(path, data):
 def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = False, focus: str = "tensor",
             image_samples: int | None = None, following=()):
     windows = (run, *following)
+    if any((path / 'pm-stopped').exists() for path in windows):
+        raise ValueError("PM window already stopped")
     if len(set(windows)) != len(windows):
         raise ValueError("PM windows require distinct directories")
     samplers, contexts = [], {}
@@ -78,6 +80,8 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
                 sampler.stop_sampling()
                 stopped.append((sampler, begin, sampler.timestamp()))
             stopped_at = clock()
+            # Safe to copy stamp buffers now. Decode can still fail; wait for saved/done before publishing.
+            _write(run / 'pm-stopped', {'devices': devices, 'stopped_monotonic_ns': stopped_at})
             decode_ns = save_ns = 0
             for sampler, begin, end in stopped:
                 check(driver.cuCtxSetCurrent(contexts[sampler.device]))

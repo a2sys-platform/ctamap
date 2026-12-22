@@ -214,9 +214,16 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
             events.append('start')
         def stop_sampling(self):
             assert current == self.device
+            window = first if events.count('start') == 2 else tmp_path
+            assert not (window/'pm-stopped').exists()
             events.append('stop')
         def read_samples(self):
             assert current == self.device
+            window = first if events.count('start') == 2 else tmp_path
+            stopped = json.loads((window/'pm-stopped').read_text())
+            assert stopped['devices'] == [0, 1] and stopped['stopped_monotonic_ns'] in ticks[:-1]
+            assert events.count('start') == events.count('stop')
+            assert not (window/'pm-saved').exists() and not (window/'pm-done').exists()
             events.append('decode')
             return counters.Timeline(['m'], ['dram_read_pct'], [1200], [1400], [[55]])
         def close(self):
