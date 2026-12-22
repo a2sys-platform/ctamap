@@ -118,11 +118,11 @@
 
 namespace ctamap {
 // A deferred CTA barrier may allow CS2R/globaltimer to issue before it releases. Tie the timer to a
-// volatile load from the reserved zero header word so its issue waits for preceding memory barriers.
+// cacheable load from the immutable zero header word so its issue waits for preceding memory barriers.
 // The predicate also ties AFTER marks to their arithmetic result. Session.zero() keeps buf[0] zero.
 __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 0) {
   long long t;
-  asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.global.u32 v, [%1]; xor.b32 v, v, %2; "
+  asm volatile("{ .reg .u32 v; .reg .pred p; ld.global.ca.u32 v, [%1]; xor.b32 v, v, %2; "
                "setp.ne.b32 p, v, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
                : "=l"(t) : "l"(buf), "r"(dep) : "memory");
   return t;
