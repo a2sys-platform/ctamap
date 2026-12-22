@@ -157,7 +157,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     y = 1.3 + nrows * (NAME_H + JOB_H + GAP)
     lanes_h = max(y, 2.5)
     # counter strips: near-zero ones (max < 1 % in the view) are listed, not drawn
-    cnt = _strip_order(m.get("counters")) or {}
+    cnt = _strip_order(MI.local_counters(m)) or {}
     labels = list(cnt.get("labels", []))
     shown, flat = [], []
     for i, lab in enumerate(labels):

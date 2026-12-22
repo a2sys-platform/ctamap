@@ -178,7 +178,7 @@ class Overlay:
     """This map's strips and every GPU's (``rank_counters``), for counters over the same intervals on all GPUs."""
 
     def __init__(self, m: Mapping):
-        c = m.get("counters") or {}
+        c = MI.local_counters(m) or {}
         from .counters import evidence
         self.evidence = evidence(c)
         self.me = Strips(c) if c.get("samples") else None
@@ -191,11 +191,6 @@ class Overlay:
         for r, rc in (m.get("rank_counters") or {}).items():
             if rc.get("samples"):
                 self.ranks[str(r)] = Strips(rc)
-        if self.me is None and self.rank in self.ranks:
-            self.me = self.ranks[self.rank]
-            self.labels = self.me.labels
-            self.evidence = evidence(m["rank_counters"][self.rank])
-            self.interval_ns = self.me.interval_ns
 
     def __bool__(self) -> bool:
         return self.me is not None

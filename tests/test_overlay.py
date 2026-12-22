@@ -304,3 +304,26 @@ def test_item_requires_joint_read_write_support_and_excludes_edges():
     bins = {r["segment"]: r["dram_full_bins"] for r in rows}
     assert bins["work l0.gemm"] == {"basis": "read_and_write", "covered_us": 30, "low_us": 20}
     assert bins["work l0.attn"]["low_us"] is None
+
+
+def test_local_pm_requires_explicit_rank_not_matching_device_ordinal():
+    from ctamap import perfetto, view
+    m = synth()
+    m.pop("counters")
+    m["meta"] = {}
+    assert not overlay.Overlay(m)
+    m["meta"]["device"] = 0
+    assert not overlay.Overlay(m) and not summary.summarize(m)["counters"]
+    assert not view.view_model(m)["counters"]
+    events = perfetto.to_trace(m)["traceEvents"]
+    assert {e["pid"] for e in events if e["ph"] == "C"}.isdisjoint(
+        e["pid"] for e in events if e["ph"] == "X")
+    m["meta"]["rank"] = "1"
+    m["rank_counters"] = {int(k): v for k, v in m["rank_counters"].items()}
+    assert overlay.Overlay(m).over([(0, 10)])["counters"]["dram_read_pct"]["mean"] == 30
+    assert view.view_model(m)["counters"]["samples"][0][2] == 30
+    assert summary.summarize(m)["counters"]["step_mean_pct"]["dram_read_pct"] == 9.7
+    m["counters"] = dict(counters(), meta={"device": 1})
+    for consumer in (overlay.Overlay, summary.summarize, view.view_model, perfetto.to_trace):
+        with pytest.raises(ValueError, match="counter device mismatch"):
+            consumer(m)

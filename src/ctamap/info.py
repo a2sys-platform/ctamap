@@ -400,7 +400,25 @@ def gpu_identity(m: Mapping) -> dict:
     """CUDA ordinals are process-local. Only a declared distributed rank identifies a rank."""
     meta = m.get("meta") or {}
     device = (m.get("capture_axis") or {}).get("device", meta.get("device"))
-    return {"device": device, "rank": meta.get("rank", 0 if device is None else None)}
+    return {"device": device, "rank": meta.get("rank")}
+
+
+def local_counters(m: Mapping) -> Mapping:
+    """Only an explicit rank can select a strip from a distributed capture."""
+    identity = gpu_identity(m)
+    c = m.get("counters") or {}
+    for rank, strip in (m.get("rank_counters") or {}).items():
+        declared = (strip.get("meta") or {}).get("rank")
+        if declared is not None and str(declared) != str(rank):
+            raise ValueError(f"counter rank mismatch: index {rank}, samples {declared}")
+        if not c.get("samples") and identity["rank"] is not None and str(rank) == str(identity["rank"]):
+            c = strip or c
+    meta = c.get("meta") or {}
+    for key, expected in identity.items():
+        actual = meta.get(key)
+        if expected is not None and actual is not None and str(actual) != str(expected):
+            raise ValueError(f"counter {key} mismatch: map {expected}, samples {actual}")
+    return c
 
 
 def gpu_label(identity: Mapping) -> str:

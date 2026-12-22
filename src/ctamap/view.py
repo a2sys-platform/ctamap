@@ -238,7 +238,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         if e[0] in idx and e[1] in idx:
             preds.setdefault(idx[e[1]], []).append(idx[e[0]])
     colors = kind_colors(m, whole)
-    ctr = _strip_order(m.get("counters"))
+    ctr = _strip_order(MI.local_counters(m))
     starts = None
     if ctr and ctr.get("samples"):
         ctr = dict(ctr)
@@ -365,7 +365,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
     rank_rows = []
     if rk:
         for r, v in sorted(rk.items(), key=lambda kv: int(kv[0])):
-            rank_rows.append({"rank": r, "me": r == me, "span": v.get("span_us"), "nc": v.get("no_compute_us"),
+            rank_rows.append({"rank": r, "me": str(r) == me, "span": v.get("span_us"), "nc": v.get("no_compute_us"),
                               "pct": v.get("no_compute_pct"), "counters": bool(v.get("counters")),
                               "opaque": v.get("opaque_hints") or [], "unstamped": v.get("unstamped") or 0})
     ax = m.get("axis") or {}
@@ -1100,11 +1100,11 @@ function draw(){
    if(!showGpus){const li=c.labels.indexOf("dram_read_pct");ctx.fillStyle=T.strip;ctx.fillRect(LEFT,gy,W-LEFT-RPAD,10);
     if(li>=0)for(const s of c.samples){if(s[1]<t0||s[0]>t1)continue;const v=s[2+li];if(v==null)continue;
      const a=clipL(X(s[0])),b=clipR(X(s[1]));if(b<=a)continue;ctx.fillStyle=(theme==="dark"?"rgba(88,166,255,":"rgba(47,109,181,")+(.05+.95*Math.max(0,Math.min(100,v))/100)+")";
-     ctx.fillRect(a,gy,Math.max(b-a,.5),10);hits.push({x:a,y:gy,w:Math.max(b-a,1),h:10,z:1,tip:"GPU "+r+" DRAM read "+(+v).toFixed(1)+
+     ctx.fillRect(a,gy,Math.max(b-a,.5),10);hits.push({x:a,y:gy,w:Math.max(b-a,1),h:10,z:1,tip:"rank "+r+" DRAM read "+(+v).toFixed(1)+
       "% ["+axisTime(s[0])+", "+axisTime(s[1])+"] µs"});}
     ctx.fillStyle=me?T.fg:T.muted;ctx.font=fnt(9,me);ctx.textBaseline="middle";
-    ctx.fillText("GPU "+r+(me?" (this map)":""),14,gy+5);ctx.textBaseline="alphabetic";ctx.font=fnt(10);gy+=11;}
-   else{GL.forEach((l,k)=>{const li=c.labels.indexOf(l);if(li>=0)strip(c,li,gy,14,scol(l,k),"GPU "+r+(me?"*":"")+" "+slab(l),true);gy+=17;});gy+=8;}}}
+    ctx.fillText("rank "+r+(me?" (this map)":""),14,gy+5);ctx.textBaseline="alphabetic";ctx.font=fnt(10);gy+=11;}
+   else{GL.forEach((l,k)=>{const li=c.labels.indexOf(l);if(li>=0)strip(c,li,gy,14,scol(l,k),"rank "+r+(me?"*":"")+" "+slab(l),true);gy+=17;});gy+=8;}}}
  // ---- warp rows of the path CTAs
  if(warpRows.length){groupHead(L.warps,W,"warps","Warp rows",warpRows.length+" CTAs on the critical path · one row per warp, "+
    "color = phase (named by the mark that ends it)",showWarps);

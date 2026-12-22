@@ -195,7 +195,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     pert = m.get("perturbation") or None
     flagged = sorted(flagged_kinds(m)) if pert else []
     flagged_us = sum(r["us"] for r in on_span if _seg_kind(r["segment"])[2] in flagged)
-    cnt = m.get("counters") or {}
+    cnt = info.local_counters(m) or {}
     from .counters import evidence
     stats = overlay.Strips(cnt).stats([(0, span)], coverage=True) or {}
     cmean = {lab: stats.get(lab, {}).get("mean") for lab in cnt.get("labels", [])}

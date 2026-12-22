@@ -97,7 +97,9 @@ def _pack(lanes: list, a: float, b: float) -> int:
 def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) -> dict:
     meta = m.get("meta") or {}
     identity = MI.gpu_identity(m)
-    rank = int(identity["rank"] if identity["rank"] is not None else identity["device"])
+    # Allocate a separate trace process when a local device has no distributed rank.
+    remote = m.get("rank_counters") or {}
+    rank = int(identity["rank"]) if identity["rank"] is not None else max(map(int, remote), default=-1) + 1
     pid = rank + 1
     sh_axis = float((m.get("axis") or {}).get("shift_us") or 0.0)
     sh = 0.0  # times stay on the map's axis (the one `ctamap launches` / `path` print); the shift is in the metadata
@@ -105,7 +107,7 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
     inw = (lambda a, b: True) if W is None else (lambda a, b: b >= W[0] and a <= W[1])  # noqa: E731
     T = _Trace(sh)
     key = " ".join(str(x) for x in (meta.get("key", meta.get("name", "step")), meta.get("version") or "") if x)
-    T.process(pid, f"GPU {rank} ({key})" + (f" window [{W[0]:.1f}, {W[1]:.1f}] µs" if W else ""), rank)
+    T.process(pid, f"{MI.gpu_label(identity) or 'local process'} ({key})" + (f" window [{W[0]:.1f}, {W[1]:.1f}] µs" if W else ""), rank)
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     path = [s for s in m.get("path", []) if inw(min(s["start"], s["end"]), max(s["start"], s["end"]))]
 
@@ -249,14 +251,15 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
                 for ph, a, b in OV.warp_spans(n.get("phases", []), r):
                     T.x(pid, tw, ph, a, b, "warp")
     # counters: this GPU's strips, then every other GPU's as its own process
-    strips = {str(rank): m.get("counters")} if (m.get("counters") or {}).get("samples") else {}
-    for r, c in (m.get("rank_counters") or {}).items():
+    local = MI.local_counters(m)
+    strips = {str(rank): local} if local.get("samples") else {}
+    for r, c in remote.items():
         if str(r) not in strips and (c or {}).get("samples"):
             strips[str(r)] = c
     for r, c in sorted(strips.items(), key=lambda kv: int(kv[0])):
         p = int(r) + 1
         if p != pid:
-            T.process(p, f"GPU {r} (counters only: its kernels are in its own map)", int(r))
+            T.process(p, f"rank {r} (counters only: its kernels are in its own map)", int(r))
         labels = list(c.get("labels", []))
         idx = sorted(range(len(labels)), key=lambda i: (labels[i] != "dram_read_pct", i))
         for k, i in enumerate(idx):
