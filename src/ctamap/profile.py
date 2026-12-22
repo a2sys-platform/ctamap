@@ -164,6 +164,15 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             if time.monotonic() >= until:
                 raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for {name}")
             pause(0.02)
+        if name == "pm-done":
+            # Publishing the files does not guarantee a clean worker exit.
+            while pm_proc.poll() is None:
+                if time.monotonic() >= until:
+                    raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for exit")
+                pause(0.01)
+            if pm_proc.returncode:
+                raise RuntimeError(f"counter worker exited {pm_proc.returncode} after producing {name}")
+
     previous_term = signal.getsignal(signal.SIGTERM)
 
     def cancelled(signum, frame):
@@ -254,9 +263,11 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     hook = report["hook"] = {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
                              "errors": sorted(_pids(run, "error"))}
     if counter_devices and "counters" not in report:
+        reason = (report.get("error", "PM worker exit not verified")
+                  if os.path.exists(os.path.join(run, "pm-done")) else "PM completion receipt missing")
         report["counters"] = {"files": sorted(n for n in os.listdir(run)
                                              if n.startswith("counters-device-") and n.endswith(".json")),
-                              "errors": ["PM completion receipt missing"], "complete": False}
+                              "errors": [reason], "complete": False}
     report["collection_errors"] = collection_errors(run, hook)
     rc = 0
     if build:
