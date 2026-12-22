@@ -246,7 +246,7 @@ def test_viewer_model_kinds_cta_stats_counters():
                                                             if n["kind"] in {x["kind"] for x in vw["nodes"]}}
     # CTA timing of l0.gemm: 2 CTAs on 2 SMs, wait 10, work 290 / 300
     st = vm["nodes"][0]["cta"]
-    assert st["n"] == 2 and st["sms"] == 2 and st["wait"][2] == 10.0 and st["work"] == [290.0, 290.0, 290.0, 300.0, 300.0]
+    assert st["n"] == 2 and st["sms"] == 2 and st["wait"][2] == 10.0 and st["work"] == [290.0, 291.0, 295.0, 299.0, 300.0]
     assert sum(st["h_work"]["c"]) == 2 and st["start"][0] == 0.0
     # counters during l0.gemm (0..310): time-weighted mean, max; DRAM read skips the sample without a value
     sm, dr = vm["nodes"][0]["ctr"][vm["counters"]["labels"].index("sm_active_pct")], \
@@ -453,3 +453,20 @@ def test_absolute_cost_uses_each_pair_baseline():
     assert row["by_order"]["measured"]["median_pair_ns"] == -10000
     line, = perturb.paired_lines({"PM": row})
     assert "(-4.500 µs)" in line and "(-10.000 µs)" in line and "(+1.000 µs)" in line
+
+
+@pytest.mark.parametrize("missing", [0, 1, 2])
+def test_cta_panel_matches_agent_quantiles_without_imputing_release(missing):
+    from ctamap import query
+
+    m = small_map()
+    node = m["nodes"][0]
+    for c in node["ctas"][:missing]:
+        c[1] = c[3] = None
+    panel = view.view_model(m)["nodes"][0]["cta"]
+    group, = query.ctas_query(m, query.Filter(), launch=node["name"], group_by="none")["groups"]
+    assert panel["sms"] == group["sms"]
+    assert panel["released"] == group["wait"]["n"] == 2 - missing
+    for key in ("start", "wait", "work"):
+        assert panel[key][1:] == [group[key][q] for q in ("p10", "p50", "p90", "max")]
+    assert (panel["h_work"] is None) == (missing == 2)

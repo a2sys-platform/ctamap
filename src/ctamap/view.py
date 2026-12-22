@@ -76,9 +76,13 @@ def kind_colors(m: Mapping, whole: Optional[Mapping] = None) -> dict:
 
 def _q(xs: list) -> list:
     """min, p10, median, p90, max."""
-    xs = sorted(xs)
-    n = len(xs)
-    return [round(xs[min(n - 1, round(p * (n - 1)))], 3) for p in (0.0, 0.1, 0.5, 0.9, 1.0)]
+    import numpy as np
+
+    if not xs:
+        return [None] * 5
+    if len(xs) == 1:
+        return [round(xs[0], 3)] * 5
+    return [round(float(x), 3) for x in np.percentile(xs, [0, 10, 50, 90, 100])]
 
 
 def _hist(xs: list, bins: int = 20) -> dict:
@@ -100,12 +104,14 @@ def cta_stats(cs: list) -> Optional[dict]:
     if not rs:
         return None
     s0 = min(r[2] for r in rs)
-    rel = [(r[3] if r[3] is not None else r[2]) for r in rs]
     start = [r[2] - s0 for r in rs]
-    wait = [w - r[2] for r, w in zip(rs, rel)]
-    work = [r[5] - w for r, w in zip(rs, rel)]
-    return {"n": len(rs), "sms": len({r[1] for r in rs if r[1] is not None and r[1] >= 0}),
-            "start": _q(start), "wait": _q(wait), "work": _q(work), "h_start": _hist(start), "h_work": _hist(work)}
+    wait = [r[3] - r[2] for r in rs if r[3] is not None]
+    work = [r[5] - r[3] for r in rs if r[3] is not None]
+    sms = {r[1] for r in rs}
+    return {"n": len(rs), "released": len(work),
+            "sms": len(sms) if all(sm is not None and sm >= 0 for sm in sms) else None,
+            "start": _q(start), "wait": _q(wait), "work": _q(work),
+            "h_start": _hist(start), "h_work": _hist(work) if work else None}
 
 
 def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[list] = None, *, coverage=None, full=None, full_mean=None, windows=None) -> Optional[list]:
@@ -296,7 +302,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                             if absent:
                                 partial.setdefault(lane, {})[phase] = absent
                     reps.append({"pm_support": support, "no_full_sample": missing, "missing_metrics": partial,
-                                 "cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
+                                 "cta": c, "sm": r[1] if r[1] is not None and r[1] >= 0 else None, "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
                                  "croles": cw.get("roles", []), "ph": ph})
@@ -316,7 +322,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                       "comm": MI.is_comm(n), "opaque": MI.is_opaque(n), "hint": MI.kernel_of(n) in hinted,
                       "flag": n["name"] in flagged, "timing_key": timing_key(n, pert) if pert else None,
                       "flow": n.get("phase_flow"), "jobs": jobs, "preds": preds.get(i, []),
-                      "s": ns, "e": ne, "cta": cta_stats(cs),
+                      "s": ns, "e": ne, "cta": None if MI.is_cupti_only(n) else cta_stats(cs),
                       "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage, full=full, full_mean=full_mean, windows=pm) if cs else None,
                       "counter_coverage_pct": coverage, "counter_full_bin_pct": full, "counter_full_bin_mean": full_mean})
     path = []
@@ -1023,7 +1029,7 @@ function draw(){
       rp.lroles.join(", ")+") of "+n.name+" CTA "+rp.cta+": "+axisTime(rp.ls)+" .. "+axisTime(rp.le)+" µs"});}
     if(n.flag){ctx.strokeStyle=T.perturb;ctx.lineWidth=1.5;ctx.strokeRect(X(rp.s),y-.5,Math.max(X(rp.e)-X(rp.s),1),THICK+1);}
     hits.push({x:X(rp.s),y,w:Math.max(X(rp.e)-X(rp.s),2),h:THICK,z:2,node:i,tip:laneText(n)+"\n"+j.role+" · "+(rp.cta<0?n.name+": CUPTI interval "+
-     axisTime(rp.s)+" .. "+axisTime(rp.e)+" µs ("+n.nt+"; no CTA records)\nclick: details":n.name+" CTA "+rp.cta+" (SM "+rp.sm+")\n"+
+     axisTime(rp.s)+" .. "+axisTime(rp.e)+" µs ("+n.nt+"; no CTA records)\nclick: details":n.name+" CTA "+rp.cta+" (SM "+(rp.sm??"—")+")\n"+
      "start "+axisTime(rp.s)+", released "+axisTime(rp.w)+", main "+axisTime(rp.m)+", end "+axisTime(rp.e)+" µs\n"+(rp.w==null?"release not recorded":"wait "+f2(rp.w-rp.s)+
      " µs, work "+f2(rp.e-rp.w)+" µs")+(rp.ce!=null?"\ncompute lane "+axisTime(rp.cs)+" .. "+axisTime(rp.ce)+" ("+
      rp.croles.join(", ")+")":"")+(cph?"\nphases: "+cph.map(([p,a,b])=>p+" "+f2(b-a)).join(", ")+" µs":"")+"\nclick: details")});}
@@ -1271,7 +1277,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
    rows.push([lane+" · "+esc(p)+(note?" *":""),b-a,phCol(p),lane+" · "+p+note]);
   }
   if(rp.cta<0)rows.push(["kernel interval (CUPTI)",rp.e-rp.s,n.color]);
-  ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm)+
+  ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm??"—")+
    " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}
  if(n.jobs.some(j=>j.reps.some(r=>Object.keys(r.missing_metrics||{}).length||Object.values(r.no_full_sample||{}).some(v=>v.length))))
   ph+="<p class='muted'>* At least one metric lacks a full device sample after the stamp-clock margin. Hover for details.</p>";
@@ -1293,7 +1299,8 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   axisTime(j.w)+"</td><td>"+axisTime(j.e)+"</td></tr>").join("")+"</table>");
  const cs=n.cta;
  if(cs){const qr=(l,q)=>"<tr><td>"+l+"</td>"+q.map(v=>"<td>"+fu(v)+"</td>").join("")+"</tr>";
-  h+=sec("CTA timing",cs.n+" CTAs on "+cs.sms+" SMs",
+  h+=sec("CTA timing",cs.n+" CTAs"+(cs.sms==null?" · SM count unknown":" on "+cs.sms+" SMs")+
+   (cs.released<cs.n?" · wait/work measured for "+cs.released+"/"+cs.n:""),
    "<table style='width:100%'><tr><th>µs</th><th>min</th><th>p10</th><th>median</th><th>p90</th><th>max</th></tr>"+
    qr("start offset",cs.start)+qr("wait",cs.wait)+qr("work",cs.work)+"</table>"+
    (cs.n>1?"<div style='margin-top:6px'>"+hist(cs.h_work,n.color,"work per CTA (released → end)")+"</div><div style='margin-top:4px'>"+
