@@ -146,8 +146,9 @@ def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_p
     from ctamap.counters import Timeline, save
 
     base = 1_700_000_000_000_000_001
+    setup = {'library': 0, 'selection': 4000000, 'open': 1200000}
     save(Timeline(['dram'], ['dram_read_pct'], [base], [base+2000], [[42]],
-                  meta={'device': 2, 'pass': 'same'}), str(tmp_path/'counters-device-2.json'))
+                  meta={'device': 2, 'pass': 'same', 'sampler_setup_ns': setup}), str(tmp_path/'counters-device-2.json'))
     (tmp_path/'pm-done').write_text(json.dumps({'worker_wall_ns': {'decode': 1234}, 'errors': []}))
     m = small_map()
     m['capture_axis'] = {'device': 2, 'pid': 19, 'origin_ns': base+333,
@@ -157,6 +158,7 @@ def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_p
     snapshot = json.loads((tmp_path/'capture.json').read_text())
     assert snapshot == capture_model(tmp_path)
     assert snapshot['pm_worker_wall_ns'] == {'decode': 1234}
+    assert snapshot['counters'][0]['meta']['sampler_setup_ns'] == setup
     assert snapshot['status'] == 'unknown'
     page = (tmp_path/'index.html').read_text()
     embedded, _ = json.JSONDecoder().raw_decode(page.split('const D=', 1)[1])

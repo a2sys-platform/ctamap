@@ -219,15 +219,19 @@ if(D.axis_source==='pm'){
 }
 const stages=Object.entries(D.pm_worker_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns));
 const nativeCosts=allCounters.flatMap(c=>{
-  const d=c.meta?.native_decode;
-  if(!d||![d.reset_ns,d.decode_ns,d.evaluate_ns,d.chunks,d.raw_samples].every(Number.isFinite))return [];
-  const ms=ns=>(ns/1e6).toFixed(3);
-  return [`GPU ${c.gpu} · ${d.raw_samples.toLocaleString()} raw samples · ${d.chunks} chunk${d.chunks===1?'':'s'} · image reset ${ms(d.reset_ns)} ms · CUPTI decode ${ms(d.decode_ns)} ms · metric evaluation ${ms(d.evaluate_ns)} ms`];
+  const rows=[],ms=ns=>(ns/1e6).toFixed(3);
+  const valid=(...values)=>values.every(v=>Number.isFinite(v)&&v>=0);
+  const s=c.meta?.sampler_setup_ns,d=c.meta?.native_decode;
+  if(s&&valid(s.library,s.selection,s.open))
+    rows.push(`GPU ${c.gpu} · sampler setup · library ${ms(s.library)} ms · metric selection ${ms(s.selection)} ms · session open ${ms(s.open)} ms`);
+  if(d&&valid(d.reset_ns,d.decode_ns,d.evaluate_ns,d.chunks,d.raw_samples))
+    rows.push(`GPU ${c.gpu} · ${d.raw_samples.toLocaleString()} raw samples · ${d.chunks} chunk${d.chunks===1?'':'s'} · image reset ${ms(d.reset_ns)} ms · CUPTI decode ${ms(d.decode_ns)} ms · metric evaluation ${ms(d.evaluate_ns)} ms`);
+  return rows;
 });
 if(stages.length||nativeCosts.length){
   $('#worker').hidden=false;
   const lines=stages.length?[stages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ')]:[];
-  if(nativeCosts.length)lines.push(stages.length?'Native processing by device (already included in worker time):':'Native processing by device:',...nativeCosts);
+  if(nativeCosts.length)lines.push(stages.length?'Sampler costs by device (already included in worker time):':'Sampler costs by device:',...nativeCosts);
   $('#worker p').innerText=[...lines,'Host durations, not added GPU step time.'].join('\n');
 }
 const warnings=new Map();
