@@ -175,7 +175,7 @@ def test_globaltimer_phases_ignore_frequency_and_preserve_integer_precision(cloc
     st = parse(raw, lay, clock_ghz=clock_ghz)
     c = st.ctas[0][0]
     w = c.warps[0]
-    assert st.phase_clocks == ["globaltimer"]
+    assert st.phase_clocks == ["globaltimer_ordered"]
     assert w.t == (0.0, 101.0, 201.0, 5000.0, 2003.0, None)
     assert w.acc == ((5, 1007.0, 9),)
     assert w.role == 0 and c.sm == 7 and c.m == 201.0
@@ -190,7 +190,20 @@ def test_legacy_phase_clock_evidence():
     assert st.phase_clocks == ['clock64_average_frequency']
     m = {'nodes': [{'name': 'k', 'warps': {'0': [1]}, 'phase_clock': st.phase_clocks[0]}]}
     assert 'DVFS' in phase_clock_evidence(m)['warnings'][0]
-    m['nodes'][0]['phase_clock'] = 'globaltimer'
+    m['nodes'][0]['phase_clock'] = 'globaltimer_ordered'
     assert phase_clock_evidence(m)['warnings'] == []
     del m['nodes'][0]['phase_clock']
     assert 'unknown' in phase_clock_evidence(m)['warnings'][0]
+
+
+def test_direct_globaltimer_records_remain_readable_but_warn_about_barriers():
+    from ctamap.info import phase_clock_evidence
+    lay = Layout((Slot('k', grid=(1,), warps=1, phases=('p',)),))
+    raw = synth.ctamap1(lay, {(0,0): dict(sm=0, warps={0: W(0, 1, 5000)})}, header=False)
+    raw[R.HDR_WORDS] = synth._s64(R.DIRECT_GLOBALTIMER_MAGIC << 48)
+    raw[R.HDR_WORDS+5] = synth.BASE + 1234
+    st = parse(raw, lay)
+    assert st.ctas[0][0].warps[0].t[4] == 1234
+    assert st.phase_clocks == ['globaltimer']
+    evidence = phase_clock_evidence({'nodes':[{'name':'k','warps':{'0':[1]},'phase_clock':'globaltimer'}]})
+    assert 'deferred barriers' in evidence['warnings'][0]

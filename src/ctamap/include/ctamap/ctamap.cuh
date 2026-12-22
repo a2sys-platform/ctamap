@@ -55,7 +55,7 @@
 #pragma once
 
 #define CTAMAP_MAGIC 0x43544D4150310000LL  // "CTMAP1\0\0": the CTA header magic of older versions (read by the host)
-#define CTAMAP_WARP_MAGIC 0xC7A3  // bits 48..63 of warp word 0
+#define CTAMAP_WARP_MAGIC 0xC7A4  // bits 48..63 of warp word 0
 #define CTAMAP_HDR_WORDS 16
 #define CTAMAP_WARP_WORDS 32
 #define CTAMAP_MAX_NAMED 24

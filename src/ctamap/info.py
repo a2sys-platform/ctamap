@@ -374,6 +374,8 @@ def phase_clock_evidence(m: dict) -> dict:
     warnings = []
     if any(v in ("clock64_average_frequency", "mixed") for v in clocks.values()):
         warnings.append("Warp phase times assume constant SM frequency; DVFS can distort legacy clock64 records.")
+    if any(v in ("globaltimer", "mixed") for v in clocks.values()):
+        warnings.append("Direct globaltimer phase reads may run ahead of deferred barriers; barrier completion is unverified.")
     if "unknown" in clocks.values():
         warnings.append("Warp phase clock provenance is unknown; sub-kernel time alignment is not certified.")
     return {"by_node": clocks, "warnings": warnings}

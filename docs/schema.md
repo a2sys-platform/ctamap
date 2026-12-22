@@ -193,7 +193,7 @@ CTA's times and SM from its warps. Records with the v0.1 header are still read.
 | Words | Content |
 |---|---|
 | 0..15 | v0.2: not written. v0.1: `%globaltimer` at start / waited / main (0) / end of the header warp (0..3), `%clock64` at the same points (4..7), `%smid`, cta id (8, 9), WARPS, 32, magic `0x43544D4150310000` (10..12) |
-| 16 + 32 w + 0 | bits 0..15: warp w's role + 1 (0: none); v0.2 also bits 16..31 `%smid`, 32..47 cta id mod 2^16, 48..63 magic `0xC7A3` (legacy: `0xC7A2`) (a warp whose magic or cta id does not match is skipped) |
+| 16 + 32 w + 0 | bits 0..15: warp w's role + 1 (0: none); v0.2 also bits 16..31 `%smid`, 32..47 cta id mod 2^16, 48..63 magic `0xC7A4` (legacy direct globaltimer: `0xC7A3`; cycles: `0xC7A2`) (a warp whose magic or cta id does not match is skipped) |
 | 16 + 32 w + 1 + k | Start/waited/end (k=0,1,3): `%clock64` frequency anchors; main/named (k=2,4..): `%globaltimer` ns. Bit 63 set: accumulated, bits 0..47 summed ns, 48..62 count. Legacy `0xC7A2` stores cycles for all these fields. |
 | 16 + 32 w + 29, 30, 31 | `%globaltimer` at warp w's start / waited / end |
 
@@ -218,4 +218,4 @@ retains original integer-nanosecond samples, acquisition bounds and excluded sam
 Selected step maps retain their own origin; a viewer must not link a different replay as the selected
 invocation's phase detail. `ctamap.comm` uses null phase totals when sent/received marks are absent.
 
-Warp-bearing nodes include `phase_clock`: `globaltimer`, `clock64_average_frequency`, `mixed`, or `unknown`. Human and machine summaries expose the same `warp_clock` evidence and warnings: legacy cycle conversion assumes constant SM frequency; unknown provenance does not certify sub-kernel alignment.
+Warp-bearing nodes include `phase_clock`: `globaltimer_ordered`, `globaltimer`, `clock64_average_frequency`, `mixed`, or `unknown`. Human and machine summaries expose the same `warp_clock` evidence and warnings: legacy cycle conversion assumes constant SM frequency; direct globaltimer reads may precede deferred-barrier completion; unknown provenance does not certify sub-kernel alignment.

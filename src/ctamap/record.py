@@ -15,7 +15,8 @@ Formats (``Slot.fmt``):
 - ``stamp2`` (legacy per-warp layout of the engine this tool came from): the ``cta1`` header with slots 10..12 =
   warps, words per warp (1 + 4 + named), magic; warp words are clocks of the last pass, no globaltimer lanes.
 
-Current magic 0xC7A3 stores main/named phases directly in globaltimer ns and accumulations in ns;
+Current magic 0xC7A4 stores ordered globaltimer phases and ns accumulations. Legacy 0xC7A3
+used direct globaltimer reads which can run ahead of deferred barriers;
 start/waited/end clock anchors remain for frequency diagnostics. Legacy magic 0xC7A2 stores phase cycles.
 
 Times. Legacy ``%clock64`` phase conversion assumes a constant SM frequency; DVFS can invalidate it; across SMs only ``%globaltimer`` is comparable. A phase clock is
@@ -32,7 +33,8 @@ from typing import Mapping, Optional, Sequence
 
 MAGIC = 0x43544D4150310000  # ctamap.cuh CTAMAP_MAGIC ("CTMAP1"): the CTA header of older writers
 LEGACY_WARP_MAGIC = 0xC7A2
-WARP_MAGIC = 0xC7A3  # ctamap.cuh CTAMAP_WARP_MAGIC: bits 48..63 of warp word 0 (header-less records)
+DIRECT_GLOBALTIMER_MAGIC = 0xC7A3
+WARP_MAGIC = 0xC7A4  # ctamap.cuh CTAMAP_WARP_MAGIC: bits 48..63 of warp word 0 (header-less records)
 STAMP2_MAGIC = 0x5354414D5032  # legacy per-warp layout
 # legacy-engine header kinds in word 13 (comm kernels' lean records): P1 from %clock64 only; or every point from
 # %clock64 around one %globaltimer anchor (word 0) taken at the %clock64 in word 14
@@ -241,7 +243,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     q = r[HDR_WORDS + w * WARP_WORDS:HDR_WORDS + (w + 1) * WARP_WORDS]
                     u0 = _u(q[0])
                     if not hdr_ok:  # header-less record: the warp's word 0 identifies it
-                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, WARP_MAGIC) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
+                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
                             continue
                         sm = (u0 >> 16) & 0xFFFF
                     q = [u0] + q[1:]  # keep format magic as well as role + 1
@@ -328,7 +330,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 ws = []
                 for w, q in warps:
                     gs, cs0 = q[LANE_GT_START], q[1]
-                    global_phases = q[0] >> 48 == WARP_MAGIC
+                    global_phases = q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC)
                     hi = (rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(gs, j) + (q[4] - cs0) / ghz) + 1000.0
                     lo = rel(gs, j) - 1000.0
                     ts, acc = [], []
@@ -385,7 +387,9 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
         sources.append("stamp" if cs else "none")
     phase_clocks = []
     for rows in rows_by_node:
-        clocks = {"globaltimer" if kind == "w" and q[0] >> 48 == WARP_MAGIC else "clock64_average_frequency"
+        clocks = {("globaltimer_ordered" if q[0] >> 48 == WARP_MAGIC else "globaltimer")
+                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC)
+                  else "clock64_average_frequency"
                   for kind, _, _, warps in rows for _, q in warps}
         phase_clocks.append(next(iter(clocks)) if len(clocks) == 1 else "mixed" if clocks else "none")
     return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources, phase_clocks)

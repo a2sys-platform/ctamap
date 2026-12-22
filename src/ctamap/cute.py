@@ -31,7 +31,7 @@ from __future__ import annotations
 
 BASE = ("start", "waited", "main", "end")
 MAGIC = 0x43544D4150310000  # the CTA header magic of older writers (not written here)
-WARP_MAGIC = 0xC7A3  # bits 48..63 of warp word 0
+WARP_MAGIC = 0xC7A4  # bits 48..63 of warp word 0
 HDR, WW = 16, 32
 GT_LANE = {"start": 29, "waited": 30, "end": 31}
 
