@@ -174,8 +174,8 @@ def test_saved_samples_match_in_memory_json_across_batches(tmp_path, n):
     assert counters.load(path).to_json() == timeline.to_json()
 
 
-@pytest.mark.parametrize("release_code", [0, 201])
-def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch, release_code):
+@pytest.mark.parametrize("release_code,reuse", [(0, False), (201, False), (0, True), (201, True), (0, "abort")])
+def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch, release_code, reuse):
     from types import SimpleNamespace
     from ctamap import counter_capture
     events = []
@@ -227,15 +227,35 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
         ticks.append(len(ticks) * 123)
         return ticks[-1]
     monkeypatch.setattr(counter_capture.time, 'monotonic_ns', clock)
-    result = counter_capture.collect(tmp_path, [0, 1], 2000)
+    first = tmp_path / 'first' if reuse else tmp_path
+    if reuse:
+        first.mkdir()
+        (first/'pm-start').touch()
+        (first/'disarm').touch()
+    if reuse == "abort":
+        (tmp_path/'pm-start').unlink()
+    result = counter_capture.collect(first, [0, 1], 2000, following=(tmp_path,) if reuse else ())
+    if reuse:
+        assert not (first/'pm-done').exists()
+        initial = json.loads((first/'pm-saved').read_text())
+        assert initial['worker_wall_ns']['cleanup'] == 0
+        assert all((first/name).exists() for name in initial['files'])
     assert events[-2:] == ['release 0', 'release 1']
+    if reuse == "abort":
+        assert result == 1 and not (tmp_path/'pm-done').exists()
+        assert "ended before" in json.loads((tmp_path/'pm-error').read_text())['error']
+        assert events.count('start') == 2 and events.count('close') == 2
+        return
     if release_code:
         assert result == 1 and not (tmp_path/'pm-done').exists()
         assert 'release device 0' in json.loads((tmp_path/'pm-error').read_text())['error']
         return
     assert result == 0
     times = json.loads((tmp_path/'pm-done').read_text())['worker_wall_ns']
-    assert sum(times.values()) == ticks[-1] - ticks[0]
+    if reuse:
+        assert sum(times.values()) + sum(initial['worker_wall_ns'].values()) == ticks[-1] - ticks[0] - 123
+    else:
+        assert sum(times.values()) == ticks[-1] - ticks[0]
     assert times['wait_for_trigger'] == 123
     assert times['decode'] == times['save'] == 246
     assert times['postprocess'] > 0
@@ -244,7 +264,8 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     assert timeline.t0 == [1200] and timeline.t1 == [1400]
     assert timeline.meta['pass'] == 'same'
     assert timeline.meta['alignment']['verified'] is False
-    assert events[:-2] == ['start', 'start', 'stop', 'stop', 'decode', 'decode', 'close', 'close']
+    capture = ['start', 'start', 'stop', 'stop', 'decode', 'decode']
+    assert events[:-2] == capture * (2 if reuse else 1) + ['close', 'close']
     assert (tmp_path/'counters-device-1.json').exists()
 
 
@@ -398,3 +419,16 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+def test_pm_windows_refuse_aliases_and_saved_results(tmp_path):
+    from ctamap.counter_capture import collect
+    second = tmp_path/'second'
+    second.mkdir()
+    with pytest.raises(ValueError, match='distinct'):
+        collect(tmp_path, [0], 2000, following=(second/'..',))
+    saved = second/'pm-saved'
+    saved.write_text('prior capture')
+    with pytest.raises(ValueError, match='fresh'):
+        collect(tmp_path, [0], 2000, following=(second,))
+    assert saved.read_text() == 'prior capture'
