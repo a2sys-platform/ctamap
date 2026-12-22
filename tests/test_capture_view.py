@@ -206,3 +206,16 @@ def test_map_only_device_is_selectable_without_claiming_activity(tmp_path):
     assert model["devices"] == [1, 7] and model["gpus"] == 2
     assert len(model["maps"]) == 3 and not model["lanes"] and model["axis_source"] is None
     assert all(m["window"] is None for m in model["maps"])
+
+
+def test_counter_gaps_during_kernel_union_exclude_idle_and_other_devices(tmp_path):
+    from ctamap.counters import Timeline, save
+    rows = [['k', a, b, 1, stream, gpu, 0, [1]*3, [32,1,1]]
+            for stream, (a, b, gpu) in enumerate([(1000, 4000, 0), (3000, 5000, 0),
+                                                  (5000, 9000, 1), (9000, 11000, 0)])]
+    (tmp_path/'kernels-1.json').write_text(json.dumps(dict(pid=1, records=rows)))
+    save(Timeline(['a','b'], ['A','B'], [2000, 9000], [4000, 11000], [[0, None], [1, 2]],
+                  meta={'device': 0, 'pass': 'same'}), str(tmp_path/'counters-device-0.json'))
+    e = capture_model(tmp_path)['counters'][0]['evidence']
+    assert e['kernel_union_us'] == 6
+    assert e['kernel_unmeasured_us'] == {'A': 2, 'B': 4}

@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from . import mapjson
 from .info import _union
+from .overlay import _intersect, _len
 from .perfetto import _pack
 from .profile_build import records, short
 from .view import render_html, _color
@@ -43,9 +44,10 @@ def _timeline(run):
             r["correlation"], r["graph_node"], r["grid"], r["block"]])
     # Only gaps bounded on both sides by recorded kernels on this device.
     # A gap on one stream can be covered by another process or stream.
-    gaps = {}
+    gaps, kernel_windows = {}, {}
     for gpu, launches in per_device.items():
         busy = _union([(r["start"], r["end"]) for r in launches])
+        kernel_windows[gpu] = [((a - origin) / 1000, (b - origin) / 1000) for a, b in busy]
         gaps[str(gpu)] = [[(left[1] - origin) / 1000, (right[0] - origin) / 1000]
                           for left, right in zip(busy, busy[1:])]
     report_path = run / "profile.json"
@@ -112,6 +114,12 @@ def _timeline(run):
         failed |= not len(timeline) or timeline.overflow
         strips = timeline.strips(origin, span * 1000)
         provenance = evidence(strips, span)
+        if device in kernel_windows:
+            windows = kernel_windows[device]
+            provenance["kernel_union_us"] = round(_len(windows), 3)
+            provenance["kernel_unmeasured_us"] = {
+                label: round(_len(_intersect(windows, provenance["unmeasured_us"].get(label, []))), 3)
+                for label in strips["labels"]}
         # These are the original PM timestamps, not an inferred offset or a separate-run warp.
         counters.append({"gpu": timeline.meta.get("device"), "source": path.name,
                          **strips, "evidence": provenance})
@@ -304,6 +312,8 @@ function draw(){
  tracks.forEach(({c,label,index},i)=>{const y=bottom+54*i;if(y+54<=TOP||y>=H)return;
  ctx.fillStyle='#141b24';ctx.fillRect(0,y,LEFT,54);ctx.fillStyle='#dde7f3';ctx.fillText(`GPU ${c.gpu} ${label}`,12,y+15);
  ctx.fillStyle='#9aa9ba';ctx.fillText(`0–100% · ${(c.interval_ns||0)/1000} µs/sample`,12,y+31);
+ const missing=c.evidence.kernel_unmeasured_us?.[label];
+ if(missing!=null)ctx.fillText(`PM missing in kernels: ${missing.toFixed(3)} µs`,12,y+46,LEFT-18);
  ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,50);ctx.clip();
  for(const r of c.evidence.unmeasured_us?.[label]||[]){
   const a=x(Math.max(lo,r[0])),b=x(Math.min(hi,r[1]));if(b<=a)continue;
