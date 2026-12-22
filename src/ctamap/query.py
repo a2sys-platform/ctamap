@@ -522,6 +522,12 @@ def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, arou
            "totals": {**tot, "on_span_us": _r(sum(r["us"] for r in rows)),
                       "pct_of_span": _r(100 * sum(r["us"] for r in rows) / span, 2) if span else None,
                       "producer_working_us": _r(sum(r["producer_working_us"] for r in rows)), "segments": len(rows)}}
+    backwards = [r for r in rows if r["us"] < 0]
+    out["totals"]["inverted_segments"] = len(backwards)
+    out["totals"]["inverted_us"] = _r(sum(r["us"] for r in backwards))
+    if backwards:
+        out["note"] += (f"; signed path totals include {len(backwards)} reversed segments "
+                        f"({out['totals']['inverted_us']} µs), not negative execution time")
     if coverage["candidates"] or m.get("comm") is not None or "skew" in (seg or []):
         out["map_comm_coverage"] = coverage
         if comm.get("warning"):
@@ -570,6 +576,9 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
                                    "producer_working": 0.0})
         if r.get("comm_excluded"):
             d.setdefault("comm_excluded", set()).add(r["node"])
+        if r["us"] < 0:
+            d["inverted_segments"] = d.get("inverted_segments", 0) + 1
+            d["inverted_us"] = d.get("inverted_us", 0.0) + r["us"]
         d["segments"] += 1
         d["launches"].add(r["node"])
         d[r["kind"]] += r["us"]
@@ -578,7 +587,9 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
     for d in g.values():
         on = sum(d[k] for k in SEG_KINDS)
         n = len(d["launches"])
-        out.append({"key": d["key"], "comm_excluded_launches": len(d.get("comm_excluded", ())), "segments": d["segments"], "launches": n,
+        out.append({"key": d["key"], "segments": d["segments"], "launches": n,
+                    "comm_excluded_launches": len(d.get("comm_excluded", ())),
+                    "inverted_segments": d.get("inverted_segments", 0), "inverted_us": _r(d.get("inverted_us", 0.0)),
                     **{k: _r(d[k]) for k in SEG_KINDS}, "producer_working": _r(d["producer_working"]),
                     "on_span_us": _r(on), "per_launch_us": _r(on / n) if n else None})
     return out
@@ -610,6 +621,8 @@ def render_path(d: Mapping) -> str:
             L.append(f"  {_cut(g['key'], W):<{W}} {g['segments']:>5} {g['launches']:>6} {g['on_span_us']:>9.1f} "
                      f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['skew']:>7.1f} {g['slot']:>7.1f} "
                      f"{g['launch']:>7.1f} {g['producer_working']:>8.1f} {_f(g['per_launch_us'], '8.2f', 8)}")
+            if g.get("inverted_segments"):
+                L[-1] += f"  reversed={g['inverted_segments']} ({g['inverted_us']} µs)"
             if g.get("comm_excluded_launches"):
                 L[-1] += f"  incomplete={g['comm_excluded_launches']}"
         L += _more(d["n_groups"], len(gs))

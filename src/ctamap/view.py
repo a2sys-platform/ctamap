@@ -28,6 +28,7 @@ from bisect import bisect_right
 from typing import Mapping, Optional
 
 from . import info as MI
+from .mapjson import inverted_segments
 from .overlay import phase_spans
 from .perturb import flagged_kinds
 
@@ -342,7 +343,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
         "window": whole is not m, "note": whole.get("note") or "",
-        "comm_coverage": comm_coverage,
+        "comm_coverage": comm_coverage, "inverted_segments": inverted_segments(m),
         "warp_clock": MI.phase_clock_evidence(whole),
     }
 
@@ -569,6 +570,7 @@ function summary(){
   if(p.flagged&&p.flagged.length)chips+="<span class='chip warn' title='Kernels perturbed over "+esc(p.threshold_pct)+
    "% (outlined purple): "+esc(p.flagged.join(", "))+"'>&#9888; perturbed &gt;"+esc(p.threshold_pct)+"%: "+esc(p.flagged.join(", "))+"</span>";}
  else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
+ if(D.inverted_segments)chips+="<span class='chip warn'>"+D.inverted_segments+" reversed path segments · signed totals</span>";
  const cov=D.comm_coverage;
  if(cov&&cov.complete<cov.candidates)chips+="<span class='chip warn'>Communication: "+cov.complete+"/"+cov.candidates+" complete path splits · incomplete excluded from comm totals</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
@@ -1290,8 +1292,15 @@ function pan(fr){const d=(t1-t0)*fr;t0+=d;t1+=d;req();}
 function fit(){leaveLaunch();t0=tmin();t1=tmax();req();}
 function setRange(a,b){rangeSel=b-a>1e-6?[Math.min(a,b),Math.max(a,b)]:null;rangeInfo();req();}
 function rangeInfo(){const el=$("rsel");if(!rangeSel){el.innerHTML="";return;}const [a,b]=rangeSel,tot=Object.fromEntries(pathKinds.map(k=>[k,0]));
- for(const s of D.path){const o=Math.min(b,s.e)-Math.max(a,s.s);if(o>0)tot[s.k]=(tot[s.k]||0)+o;}let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
- el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+axisShift())+", "+f2(b+axisShift())+"] · path: "+pathKinds.filter(k=>tot[k]>0).map(k=>k+" "+fu(tot[k])).join(", ")+
+ let reversed=0;
+ for(const s of D.path){
+  const delta=Math.min(b,Math.max(a,s.e))-Math.min(b,Math.max(a,s.s));
+  if(delta<0)reversed++;
+  tot[s.k]+=delta;
+ }
+ let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
+ el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+f2(a+axisShift())+", "+f2(b+axisShift())+"] · path: "+pathKinds.filter(k=>tot[k]!==0).map(k=>k+" "+fu(tot[k])).join(", ")+
+  (reversed?" · signed sum includes "+reversed+" reversed segments":"")+
   (nc>0?" · no compute "+fu(nc):"")+" &nbsp;";}
 cv.addEventListener("mousedown",e=>{if(e.button!==0)return;const r=cv.getBoundingClientRect(),x=e.clientX-r.left;
  drag={mode:e.shiftKey&&x>=LEFT?"range":"pan",x0:e.clientX,a:t0,b:t1,moved:false,ts:tAt(x),r};e.preventDefault();});

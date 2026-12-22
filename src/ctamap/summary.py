@@ -295,7 +295,7 @@ def render_text(s: Mapping) -> str:
     mp = s["map"]
     L.append(f"nodes: {mp['nodes']} (stamped {mp['stamped_nodes']}, cupti-only {mp['cupti_nodes']}, unseen "
              f"{mp['unseen_nodes']}); missing records {mp['missing_records']}; timer step {mp['timer_resolution_ns']} ns"
-             + (f"; {mp['inverted_segments']} path segments end before they start (edge not a full dependency)"
+             + (f"; {mp['inverted_segments']} path segments end before they start (signed totals; check dependency and timestamp order)"
                 if mp["inverted_segments"] else ""))
     L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + "
              + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + "slot "

@@ -421,6 +421,10 @@ def test_audit_path_counts_only_complete_observed_splits():
             assert 'unknown: ' + reason in seg['phase_label'] == row['phase_label']
     grouped = query.path_query(m, query.Filter(), by="node", top=0)
     assert grouped["map_comm_coverage"] == coverage
+    assert grouped["totals"]["inverted_segments"] == vm["inverted_segments"] == 16
+    assert grouped["totals"]["inverted_us"] == pytest.approx(-0.827)
+    assert sum(g["inverted_segments"] for g in grouped["groups"]) == 16
+    assert query.path_query(m, query.Filter(), seg=["handoff"])["totals"]["inverted_segments"] == 0
     assert sum(g["comm_excluded_launches"] for g in grouped["groups"]) == 21
     assert "62/83" in query.render_path(grouped) and "incomplete=1" in query.render_path(grouped)
     assert coverage['candidates'] == 83
