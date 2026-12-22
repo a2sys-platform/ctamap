@@ -5,6 +5,9 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
+
+import pytest
 
 from ctamap import profile as P
 
@@ -108,3 +111,27 @@ def test_start_failure_is_recorded(tmp_path):
     assert P.run_profile([str(tmp_path / "missing-executable")], str(run), build=False, collector='python') == 1
     report = json.loads((run / "profile.json").read_text())
     assert report["status"] == "failed" and "FileNotFoundError" in report["error"]
+
+
+@pytest.mark.parametrize("mode", ["manual", "arm", "window", "collect", "wait"])
+def test_deadline_bounds_every_wait(tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(P, "child_env", lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
+    run = tmp_path / "run"
+    code = "import time; time.sleep(60)"
+    if mode == "wait":
+        code = ("import os,json,time; from pathlib import Path; "
+                "p=Path(os.environ['CTAMAP_RUN_DIR']); pid=os.getpid(); "
+                "(p/f'seen-{pid}').touch(); "
+                "(p/f'done-{pid}').write_text(json.dumps({'dropped':0})); time.sleep(60)")
+    started = time.monotonic()
+    rc = P.run_profile([sys.executable, "-c", code], str(run),
+                       manual=mode == "manual", arm_when=str(tmp_path / "never") if mode == "arm" else "",
+                       delay_s=0, window_ms=60000 if mode == "window" else 1,
+                       wait=mode == "wait", collect_timeout_s=60, max_s=0.5,
+                       build=False, collector="python")
+    assert rc == 124
+    assert time.monotonic() - started < 5
+    report = json.loads((run / "profile.json").read_text())
+    assert report["timed_out"] and report["status"] == "failed"
+    assert report["exit"] is not None
+    assert (run / "disarm").exists()

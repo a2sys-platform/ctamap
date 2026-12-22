@@ -17,7 +17,8 @@ When every process that loaded the hook is done (or `--collect-timeout-s` passed
 (`--stop`, the default for servers: SIGTERM to its process group, SIGKILL after 30 s) or waited for (`--wait`), and the
 maps are built (`ctamap.profile_build`: Level 0 per GPU from the window's steps, Levels 1-3 from the raw records and
 engine dumps). Writes `<run>/profile.json` (what ran). Exit status: the build's (0 when a map was built), or 2 on a
-usage error.
+usage error. `--max-s` bounds all command/capture waits; expiration stops the command group
+(with up to 30 seconds of termination grace), preserves partial evidence and exits 124.
 """
 from __future__ import annotations
 
@@ -117,7 +118,21 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
               "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
     log = open(os.path.join(run, "command.log"), "ab")
     proc = None
-    t0 = time.time()
+    t0 = time.monotonic()
+    deadline = t0 + max_s if max_s > 0 else None
+
+    def remaining():
+        if deadline is None:
+            return None
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise TimeoutError("profile exceeded --max-s")
+        return budget
+
+    def pause(seconds):
+        budget = remaining()
+        time.sleep(seconds if budget is None else min(seconds, budget))
+        remaining()
     previous_term = signal.getsignal(signal.SIGTERM)
 
     def cancelled(signum, frame):
@@ -139,25 +154,36 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             while proc.poll() is None:
                 if arm_when and os.path.exists(arm_when):
                     break
-                if not arm_when and time.time() - t0 >= delay_s:
+                if not arm_when and time.monotonic() - t0 >= delay_s:
                     break
-                time.sleep(0.1)
+                pause(0.1)
             if proc.poll() is None:
                 open(os.path.join(run, "arm"), "w").close()
                 report["arm_ns"] = time.time_ns()
-                time.sleep(window_ms / 1000.0)
+                pause(window_ms / 1000.0)
                 open(os.path.join(run, "disarm"), "w").close()
                 report["disarm_ns"] = time.time_ns()
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
-                if max_s and time.time() - t0 > max_s:
-                    break
-                time.sleep(0.2)
-        report["hook"] = wait_collected(run, collect_timeout_s, proc)
+                pause(0.2)
+        budget = remaining()
+        report["hook"] = wait_collected(
+            run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
+        budget = remaining()
         if wait:
-            report["exit"] = proc.wait()
+            report["exit"] = proc.wait(timeout=budget)
         else:
             report["exit"] = stop(proc)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        report["timed_out"] = True
+        report["error"] = "profile exceeded --max-s"
+        # Let collectors flush partial evidence before stopping our process group.
+        open(os.path.join(run, "disarm"), "w").close()
+        report["disarm_ns"] = time.time_ns()
+        if proc is not None:
+            report["exit"] = stop(proc)
+        report["hook"] = {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
+                          "errors": sorted(_pids(run, "error"))}
     except KeyboardInterrupt:
         report["cancelled"] = True
         if proc is not None:
@@ -187,6 +213,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
     if report.get("error") or report["collection_errors"] or (wait and report.get("exit")):
         rc = rc or 1
+    if report.get("timed_out"):
+        rc = 124
     if report.get("cancelled"):
         rc = 130
     report["status"] = "cancelled" if rc == 130 else ("complete" if rc == 0 else "failed")
