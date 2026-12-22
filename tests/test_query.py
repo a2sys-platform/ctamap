@@ -321,3 +321,27 @@ def test_counter_text_keeps_clock_and_compute_evidence():
     assert result["counters"]["full_bin_pct"]["fmalite_pct"] == 0
     assert result["counters"]["full_bin_mean"]["fmalite_pct"] is None
     assert "time in full bins" in summary.render_text(result)
+
+
+def test_phase_cli_compares_counter_sources_and_keeps_previous_only_rows(tmp_path, capsys):
+    from ctamap import counters, mapjson
+    from ctamap.cli import main
+
+    old, new = tmp_path / "old.json", tmp_path / "new.json"
+    m = small_map()
+    tensor = dict(counters.STRIPS)["tensor_pct"]
+    m["counters"] = {"labels": ["tensor_pct"], "metrics": [tensor[0]], "interval_ns": 2000,
+                     "samples": [[12, 14, 77]]}
+    mapjson.save(m, str(old))
+    m["counters"]["metrics"] = [tensor[1]]
+    del m["nodes"][0]["warps"]
+    mapjson.save(m, str(new))
+    args = ["phases", str(new), "--vs", str(old), "--counters"]
+    assert main(args + ["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["vs"]["different_metrics"] == ["tensor_pct"]
+    row = next(r for r in result["rows"] if r["group"] == "big_gemm" and r["phase"] == "main")
+    assert row["samples"] == 0 and row["prev_pm"]["counters"]["tensor_pct"]["full_bin_mean"] == 77
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "different metrics for same label: tensor_pct" in text and "vs counters:" in text

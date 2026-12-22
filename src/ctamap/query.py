@@ -906,11 +906,20 @@ def compare_phases(cur: Mapping, prev: Mapping) -> dict:
                          "prev_samples": p["samples"], "delta_us_med": None})
     for row in rows:
         old = pk.get((row["group"], row["role"], row["phase"]))
+        if old and "counters" in old:
+            row["prev_pm"] = {key: old[key] for key in ("counters", "ranks", "subsample_intervals",
+                                                        "intervals_without_full_sample") if key in old}
         if old and "count_med" in old:
             row["prev_count_med"] = old["count_med"]
             row["prev_count_source"] = old.get("count_source", "unknown")
-    vs = {key: prev[key] for key in ("map", "launches", "ctas_with_warps", "source", "device_iterations")
+    vs = {key: prev[key] for key in ("map", "launches", "ctas_with_warps", "source", "device_iterations", "counters")
           if key in prev}
+    if cur.get("counters") or prev.get("counters"):
+        a, b = (t.get("counters") or {} for t in (cur, prev))
+        ma, mb = (t.get("metrics_by_label", {}) for t in (a, b))
+        common = set(a.get("labels", ())) & set(b.get("labels", ()))
+        vs["different_metrics"] = sorted(k for k in common if ma.get(k) and mb.get(k) and ma[k] != mb[k])
+        vs["unknown_metrics"] = sorted(k for k in common if not ma.get(k) or not mb.get(k))
     return {**cur, "vs": vs, "rows": rows}
 
 
@@ -938,10 +947,20 @@ def render_phases(d: Mapping) -> str:
     if vs:
         L.append(f"vs: {map_text(vs['map'])[5:]} ({vs['ctas_with_warps']} CTAs with warp rows "
                  f"in {vs['launches']} launches); delta = this map - vs")
+    previous = (vs or {}).get("counters") or {}
     labs = (d.get("counters") or {}).get("labels") or []
-    clabs = [x for x in COUNTER_TEXT if x in labs]
+    clabs = [x for x in COUNTER_TEXT if x in labs or x in previous.get("labels", [])]
     if clabs:
-        L.extend(_counter_notes(d["counters"]))
+        if d.get("counters"):
+            L.extend(_counter_notes(d["counters"]))
+        if vs:
+            if previous:
+                L.extend("vs " + line for line in _counter_notes(previous))
+            if not previous or not labs:
+                L.append("  Missing counters: " + ("vs" if not previous else "current"))
+            for key, reason in (("different_metrics", "different metrics"), ("unknown_metrics", "unknown metric source")):
+                if vs.get(key):
+                    L.append(f"  {reason} for same label: " + ", ".join(vs[key]))
     ch = "".join(f" {OV.short(x):>15}" for x in clabs)
     rows = d["rows"]
     G = _w([str(r["group"]) for r in rows], 6, 36)
@@ -949,12 +968,15 @@ def render_phases(d: Mapping) -> str:
     P = _w([r["phase"] for r in rows], 5, 22)
     L.append(f"  {d['by']:<{G}} {'role':<{R}} {'lane':<7} {'phase':<{P}} {'warps':>6} {'ctas':>5} {'launch':>6} "
              f"{'at':>8} {'med':>8} {'p90':>8} {'max':>8}" + (f" {'vs_med':>8} {'delta':>8}" if vs else "") + ch)
+    prefix_width = len(L[-1]) - len(ch)
     for r in rows:
         L.append(f"  {_cut(r['group'], G):<{G}} {_cut(r['role'], R):<{R}} {r['lane']:<7} {_cut(r['phase'], P):<{P}} "
                  f"{r['samples']:>6} {r['ctas']:>5} {r['launches']:>6} {_f(r['at_med'], '8.2f', 8)} "
                  f"{_f(r['us_med'], '8.2f', 8)} {_f(r['us_p90'], '8.2f', 8)} {_f(r['us_max'], '8.2f', 8)}"
                  + (f" {_f(r.get('prev_us_med'), '8.2f', 8)} {_f(r.get('delta_us_med'), '+8.2f', 8)}" if vs else "")
                  + (_counter_cells(r, clabs) if clabs else ""))
+        if clabs and r.get("prev_pm"):
+            L.append("    vs counters:".ljust(prefix_width) + _counter_cells(r["prev_pm"], clabs))
         if "count_med" in r or "prev_count_med" in r:
             L.append(f"    accumulated count median: {r.get('count_med', '-')}"
                      + (f" vs {r.get('prev_count_med', '-')}" if vs else ""))
