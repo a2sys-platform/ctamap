@@ -42,6 +42,37 @@ def _durations(before, after, *, own=False):
     return row
 
 
+def paired_steps(control_ns: Mapping, measured_ns: Mapping) -> dict:
+    """Matched repeats keyed by caller-supplied pair ID, each with positive step intervals in ns."""
+    if not control_ns or control_ns.keys() != measured_ns.keys():
+        raise ValueError("step comparisons require the same nonempty pair IDs")
+    rows = []
+    for key, a in control_ns.items():
+        b = measured_ns[key]
+        if not len(a) or len(a) != len(b) or not all(
+                type(x) is int and x > 0
+                for seq in (a, b) for x in seq):
+            raise ValueError(f"pair {key}: need equal counts of positive integer ns intervals")
+        rows.append({"id": key, "steps": len(a), "control_ns": sum(a), "measured_ns": sum(b),
+                     "median_delta_pct": 100 * (median(b) / median(a) - 1)})
+    total = sum(r["control_ns"] for r in rows)
+    measured = sum(r["measured_ns"] for r in rows)
+    out = {"pairs": rows, "median_pair_pct": median(r["median_delta_pct"] for r in rows),
+           "pooled_pct": 100 * (measured / total - 1)}
+    if len(rows) > 1:
+        omitted = [100 * ((measured - r["measured_ns"]) / (total - r["control_ns"]) - 1) for r in rows]
+        out["omit_one_pair_pooled_pct"] = [min(omitted), max(omitted)]
+    return out
+
+
+def comparison_lines(pert):
+    for label, row in ((pert or {}).get("step_comparisons") or {}).items():
+        bounds = row.get("omit_one_pair_pooled_pct")
+        yield (f"{label} ({len(row['pairs'])} pairs): median of pair median changes {row['median_pair_pct']:+.3f}%, "
+               f"total time {row['pooled_pct']:+.3f}%" +
+               (f"; total omitting one pair {bounds[0]:+.3f}% to {bounds[1]:+.3f}% (not a CI)" if bounds else ""))
+
+
 def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequence[float]],
             step_unstamped: Sequence[float] = (), step_stamped: Sequence[float] = (),
             stamped_kernels: Optional[Sequence[str]] = None, threshold_pct: float = DEFAULT_THRESHOLD_PCT,

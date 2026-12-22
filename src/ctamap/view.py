@@ -29,7 +29,7 @@ from typing import Mapping, Optional
 
 from . import info as MI
 from .overlay import SampleWindows, phase_spans
-from .perturb import flagged_kinds
+from .perturb import comparison_lines, flagged_kinds
 
 PALETTE = ("#4e79a7", "#59a14f", "#b07aa1", "#9c755f", "#76b7b2", "#edc948", "#f28e2b", "#86bcb6", "#d37295",
            "#79706e", "#a0cbe8", "#8cd17d", "#b6992d", "#499894", "#e15759", "#ff9da7")
@@ -378,6 +378,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
         "rank": me, "device": identity["device"],
         "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert,
+        "comparison_lines": list(comparison_lines(pert)),
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
         "window": whole is not m, "note": whole.get("note") or "",
@@ -606,7 +607,7 @@ function summary(){
  if(hasStep(p)){const s=p.step;chips+="<span class='chip' title='Step durations before and after instrumentation'>unstamped step <b>"+
   f2(s.unstamped_us)+" µs</b> · stamped "+f2(s.stamped_us)+" ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+esc(s.delta_pct)+"%")+")</span>";
  }
- else chips+="<span class='chip warn' title='No paired step measurements.'>&#9888; No paired step measurements</span>";
+ else chips+="<span class='chip warn' title='No unstamped vs stamped step measurements.'>&#9888; No unstamped vs stamped step measurements</span>";
  if(p?.flagged?.length)chips+="<span class='chip warn' title='Timing threshold or occupancy change'>&#9888; "+flagLabels(p)+"</span>";
  if(D.window)chips+="<span class='chip'>window "+f1(D.span)+" µs · totals are the whole step's</span>";
  for(const message of [...((D.counters&&D.counters.evidence&&D.counters.evidence.warnings)||[]), ...((D.warp_clock&&D.warp_clock.warnings)||[])])
@@ -638,7 +639,8 @@ function notesHTML(){
  if(hasStep(p)){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
   " µs</b>, stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
   esc(s.delta_pct)+"%")+").</p>";}
- else h+="<p class='warn'>No paired step measurements. "+sampleInfo(p?.step)+"</p>";
+ else h+="<p class='warn'>No unstamped vs stamped step measurements. "+sampleInfo(p?.step)+"</p>";
+ for(const line of D.comparison_lines)h+="<p>"+esc(line)+"</p>";
  if(p?.flagged?.length)h+="<p class='warn'>Flagged (timing threshold "+esc(p.threshold_pct)+"% or occupancy change): "+flagLabels(p)+"</p>";
  if(D.note)h+="<p class='muted'>"+esc(D.note)+"</p>";
  let ax=D.axis_ref?"Time axis: 0 = "+esc(D.axis_ref)+"'s first stamp; this view starts at "+f2(D.shift)+" µs":

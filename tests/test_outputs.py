@@ -321,3 +321,22 @@ def test_consumer_overhead_needs_matched_producer_and_nonzero_own_reference():
     report = summary.summarize(dict(small_map(), perturbation=p))
     assert set(report["perturbation"]["sample_issues"]) == {"c", "x", "y"}
     assert "own: zero baseline" in summary.render_text(report)
+
+
+def test_step_comparison_preserves_outlier_and_matches_by_id():
+    from ctamap import perturb, summary
+
+    control = {"a": [10, 10, 10], "b": [20, 20, 20]}
+    measured = {"b": [20, 20, 20], "a": [10, 10, 100]}
+    row = perturb.paired_steps(control, measured)
+    assert row["median_pair_pct"] == 0 and row["pooled_pct"] == 100
+    assert row["omit_one_pair_pooled_pct"] == [0, 300]
+    m = small_map()
+    m["perturbation"] = {"step_comparisons": {"PM": row}}
+    report = summary.summarize(m)
+    assert report["perturbation"]["step_comparisons"]["PM"] == row
+    line, = view.view_model(m)["comparison_lines"]
+    assert "+100.000%" in line and line in summary.render_text(report)
+    for bad in [dict(a=[1]), dict(measured, b=[20]), dict(measured, b=[20, 0, 20])]:
+        with pytest.raises(ValueError):
+            perturb.paired_steps(control, bad)
