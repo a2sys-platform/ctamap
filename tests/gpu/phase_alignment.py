@@ -16,8 +16,67 @@ from ctamap.counters import PmSampler, save
 from ctamap.profile_build import attach_sampled_counters, outputs
 from ctamap.build import strip_private
 
+timer_flags = ['CTAMAP_SHARED_TIMER=1'] if os.environ.get('CTAMAP_SHARED_TIMER') == '1' else []
+
+
+def check_delayed_barrier(out):
+    """A delayed producer publishes a lower bound *before* it releases the consumers."""
+    from ctamap.record import parse, Layout
+    kernel = Kernel.build(r"""
+#include <cooperative_groups.h>
+#include <ctamap/ctamap.cuh>
+CTAMAP_PHASES(published, released, elapsed);
+extern "C" __global__ void delayed(long long *bounds CTAMAP_PARAM) {
+  CTAMAP_START();
+  CTAMAP_WAITED();
+  const unsigned w = threadIdx.x >> 5;
+  long long t;
+  if (w == 0) {
+    __nanosleep(50000);
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t) :: "memory");
+    if (threadIdx.x == 0) bounds[blockIdx.x] = t;
+    CTAMAP_PHASE(published);
+  }
+  asm volatile("bar.sync 1, 256;" ::: "memory");
+  cooperative_groups::this_grid().sync();
+  CTAMAP_PHASE_FIRST(released);
+  CTAMAP_ACC_BEGIN(elapsed);
+  asm volatile("bar.sync 2, 256;" ::: "memory");
+  if (w == 0) __nanosleep(50000);
+  asm volatile("bar.sync 3, 256;" ::: "memory");
+  cooperative_groups::this_grid().sync();
+  CTAMAP_ACC_END(elapsed);
+  CTAMAP_END();
+}
+""", "delayed", True, 8, defines=timer_flags)
+    blocks = 264
+    layout = Layout((Slot("delayed", grid=(blocks,), warps=8, phases=("published", "released", "elapsed")),))
+    words = torch.zeros(layout.words, device="cuda", dtype=torch.int64)
+    bounds = torch.zeros(blocks, device="cuda", dtype=torch.int64)
+    margins = []
+    for _ in range(3):
+        words.zero_()
+        bounds.zero_()
+        kernel.launch((blocks,), (256,), [ptr(bounds), ptr(words)], torch.cuda.current_stream().cuda_stream, cooperative=True)
+        stamps = parse(words.cpu().tolist(), layout)
+        refs = bounds.cpu().tolist()
+        assert not stamps.missing and len(stamps.ctas[0]) == blocks and min(refs) > 0
+        latest = max(refs)
+        for cta in stamps.ctas[0]:
+            assert len(cta.warps) == 8
+            for w in cta.warps:
+                assert len(w.acc) == 1 and w.acc[0][2] == 1 and w.acc[0][1] > 0
+                assert w.acc[0][1] <= w.t[3] - w.t[5], (w.acc, w.t)
+                margins.append(stamps.origin_ns + round(w.t[5]) - latest)
+    result = {"warps": len(margins), "minimum_release_margin_ns": min(margins)}
+    print("DELAYED_BARRIER", result, flush=True)
+    (out/"barrier.json").write_text(json.dumps(result))
+    assert min(margins) >= 0, result
+
+
 out=Path(sys.argv[1]); out.mkdir(parents=True,exist_ok=True)
 torch.cuda.set_device(0)
+check_delayed_barrier(out)
 blocks=torch.cuda.get_device_properties(0).multi_processor_count
 threads=256
 source=Path(__file__).with_suffix('.cu').read_text()
@@ -32,7 +91,7 @@ if legacy_first:
 #define CTAMAP_PHASE_FIRST(name) CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 """)
 (out/'phase_alignment.cu').write_text(source)
-kernel=Kernel.build(source, 'phase_alignment', True, warps=8)
+kernel=Kernel.build(source, 'phase_alignment', True, warps=8, defines=timer_flags)
 (out/'phase_alignment.cubin').write_bytes(kernel.cubin)
 disassembler=shutil.which('cuobjdump') or '/usr/local/cuda/bin/cuobjdump'
 with (out/'phase_alignment.sass').open('w') as sass:
@@ -51,7 +110,7 @@ kernel.launch((blocks,),(threads,),args,stream,cooperative=True)
 torch.cuda.synchronize()
 sampler=PmSampler(0,interval_ns=2000,focus='fma')
 tracer=KernelTracer()
-report={'scope':'one kernel, four synchronized resource phases; independent globaltimer boundaries',
+report={'timer_flags':timer_flags,'scope':'one kernel, four synchronized resource phases; independent globaltimer boundaries',
         'blocks':blocks,'threads':threads,'metrics':sampler.metrics,'legacy_first':legacy_first,'legacy_reference':legacy_reference,'runs':[]}
 try:
  for repetition in range(3):
