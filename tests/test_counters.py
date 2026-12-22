@@ -53,6 +53,16 @@ def test_host_selection_opens_only_final_set_unless_device_rejects(monkeypatch, 
     sampler.close()
 
 
+def test_reload_saturated_image_even_when_driver_reported_no_overflow():
+    tl = counters.Timeline(["m"], ["read"], [10], [20], [[0]])
+    tl.meta["native_decode"] = dict(image_samples=2, raw_samples=2, chunks=2)
+    loaded = counters.Timeline.from_json(tl.to_json())
+    assert loaded.overflow and len(loaded) == 1
+    assert any("capacity" in msg for msg in counters.evidence(loaded.to_json())["warnings"])
+    tl.meta["native_decode"]["periodic"] = True
+    assert not counters.Timeline.from_json(tl.to_json()).overflow
+
+
 def test_reused_sampler_isolates_windows_and_charges_setup_once(monkeypatch):
     from types import SimpleNamespace
 

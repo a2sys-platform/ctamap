@@ -88,7 +88,9 @@ def evidence(c: Mapping) -> dict:
     metrics = dict(zip(c.get("labels") or [], c.get("metrics") or []))
     if "hmma" in (metrics.get("tensor_pct") or ""):
         warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
-    if c.get("overflow"):
+    if meta.get("image_capacity_reached"):
+        warnings.append("PM decode image reached capacity; the end of the capture may be missing.")
+    elif c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
@@ -187,9 +189,22 @@ class Timeline:
 
     @classmethod
     def from_json(cls, d: Mapping) -> "Timeline":
-        return cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
+        tl = cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
                    [list(map(_finite, v)) for v in d["values"]], int(d.get("interval_ns", 0)),
                    float(d.get("offset_ns", 0.0)), bool(d.get("overflow", False)), dict(d.get("meta", {})))
+        tl.check_capacity()
+        return tl
+
+    def check_capacity(self) -> None:
+        """Reject saturated one-shot decodes, including older captures with overflow unset."""
+        stats = self.meta.get("native_decode") or {}
+        capacity = stats.get("image_samples")
+        if not capacity or stats.get("periodic"):
+            return
+        # CUPTI can report DATA_FULL then an empty chunk. Check before trimming.
+        if stats.get("chunks", 0) > 1 or stats.get("raw_samples", len(self)) >= capacity:
+            self.overflow = True
+            self.meta["image_capacity_reached"] = True
 
     def strips(self, origin_ns: int, span_ns: float, pad_ns: float = 0.0) -> dict:
         """The samples that overlap [origin - pad, origin + span + pad] on %globaltimer, as the map's strips:
@@ -628,12 +643,9 @@ class PmSampler:
         stats = (ctypes.c_uint64 * len(fields))()
         if L.pms_decode_stats(self.h, stats) < 0:
             raise RuntimeError(self.lib.err())
-        tl.meta["native_decode"] = dict(zip(fields, stats), raw_samples=k, image_samples=self._image_samples)
-        # H100 CUPTI can return DATA_FULL then an empty chunk with overflow unset.
-        # Another decode call is not evidence that the tail was recovered.
-        if not self._periodic and (stats[0] > 1 or k >= self._image_samples):
-            tl.overflow = True
-            tl.meta["image_capacity_reached"] = True
+        tl.meta["native_decode"] = dict(zip(fields, stats), raw_samples=k, image_samples=self._image_samples,
+                                        periodic=self._periodic)
+        tl.check_capacity()
         tl.trim_to_acquisition(self._begin_ns, self._end_ns)
         return tl
 

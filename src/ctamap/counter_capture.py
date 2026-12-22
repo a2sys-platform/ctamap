@@ -86,7 +86,9 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
             save(timeline, str(run / name))
             save_ns += clock() - before
             files.append(name)
-            if timeline.overflow or not len(timeline):
+            if timeline.meta.get("image_capacity_reached"):
+                errors.append(f'device {sampler.device}: PM image full; increase --counter-image-samples or shorten capture')
+            elif timeline.overflow or not len(timeline):
                 errors.append(f'device {sampler.device}: overflow or empty counter capture')
     except Exception as exc:
         failure = f'{type(exc).__name__}: {exc}'
