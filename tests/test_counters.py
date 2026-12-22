@@ -80,12 +80,14 @@ def test_reused_sampler_isolates_windows_and_charges_setup_once(monkeypatch):
                              pms_read=read, pms_count=lambda h: next(counts), pms_overflow=lambda h: 0,
                              pms_decode_stats=lambda h, stats: 0, pms_close=lambda h: None)
     monkeypatch.setattr(counters._Lib, "_inst", SimpleNamespace(L=native, err=lambda: "short read"))
-    sampler = counters.PmSampler(metrics=[("test", "m")])
+    sampler = counters.PmSampler(metrics=[("test", "m")], max_samples=2)
     sampler.start()
     first = sampler.stop()
     sampler.start()
     second = sampler.stop()
     assert first.values == [[7]] and second.values == [[0]]
+    assert not first.overflow
+    assert second.overflow and second.meta["image_capacity_reached"]
     assert first.meta["acquisition_index"] == 1 and "sampler_setup_ns" in first.meta
     assert second.meta["acquisition_index"] == 2 and "sampler_setup_ns" not in second.meta
     assert second.meta["excluded_samples"][0]["start_ns"] == 190
