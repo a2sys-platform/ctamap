@@ -147,6 +147,11 @@ def test_stale_first_pm_sample_is_excluded_not_clipped_or_hidden():
     assert rejected == [{'index': 0, 'start_ns': 1000, 'end_ns': 2200002000, 'values': [99],
                          'reason': 'outside acquisition bounds'}]
     assert counters.Timeline.from_json(timeline.to_json()).meta['excluded_samples'] == rejected
+    info = counters.evidence(timeline.to_json())
+    assert info["excluded_start_crossing"] and info["excluded_sample_count"] == 1
+    assert any("crossed the capture start" in msg for msg in info["warnings"])
+    rejected[0]["end_ns"] = 2200000000
+    assert not counters.evidence(timeline.to_json())["excluded_start_crossing"]
 
 
 def test_stamp_overlay_uses_matching_process_device_and_bounded_offset(tmp_path):

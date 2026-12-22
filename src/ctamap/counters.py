@@ -90,8 +90,15 @@ def evidence(c: Mapping, span_us=None) -> dict:
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
     dropped = meta.get("dropped_samples", 0)
-    excluded = len(meta.get("excluded_samples") or [])
-    if dropped or excluded:
+    rejected = meta.get("excluded_samples") or []
+    excluded = len(rejected)
+    first = rejected[0] if rejected and isinstance(rejected[0], dict) else {}
+    bounds = first.get("start_ns"), meta.get("acquisition_begin_ns"), first.get("end_ns")
+    crosses_start = (first.get("index") == 0 and all(type(t) is int for t in bounds)
+                     and 0 < bounds[0] < bounds[1] < bounds[2])
+    if crosses_start and excluded == 1 and not dropped:
+        warnings.append("First PM sample crossed the capture start and was excluded in full.")
+    elif dropped or excluded:
         warnings.append(f"PM capture: {dropped} invalid timestamps, {excluded} samples outside acquisition bounds "
                         "removed before slicing.")
     if missing:
@@ -113,6 +120,7 @@ def evidence(c: Mapping, span_us=None) -> dict:
                            "DRAM read and write percentages are separate, not total HBM utilization."),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "dropped_samples": dropped, "excluded_sample_count": excluded,
+            "excluded_start_crossing": crosses_start,
             "missing_metrics": missing, "warnings": warnings}
 
 
