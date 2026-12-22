@@ -19,7 +19,7 @@ import json
 import re
 from typing import Mapping, Optional
 
-from .info import opaque, render_opaque_text
+from .info import gpu_identity, gpu_label, opaque, render_opaque_text
 
 
 def segments(m: Mapping) -> dict[str, float]:
@@ -93,7 +93,13 @@ def _iteration_changes(prior, node):
     return dict(matched=matched, changed=changed, added_records=added, removed_records=removed, examples=examples)
 
 
-def _changes(prev, cur, kernel):
+def _scope(m):
+    meta = m.get("meta") or {}
+    device = gpu_identity(m)["device"]
+    return dict(rank=meta.get("rank"), device=meta.get("device") if device is None else device)
+
+
+def _changes(prev, cur, kernel, scope):
     """Report changes in what was measured separately from changes in path time."""
     def fields(flow, section, *keys):
         # Ignore timing values, example CTA IDs and declaration order.
@@ -115,12 +121,16 @@ def _changes(prev, cur, kernel):
                     windows=fields(flow, "windows", "issue", "wait_begin", "wait_end", "work_begin",
                                    "work_end", "movable", "blocked_by_dependency", "observed", "invalid"),
                     counts=counts)
-    def key(n):
-        return n.get("rank"), n.get("device"), n["name"]
-    old = {key(n): n for n in prev.get("nodes", [])}
+    def identity(n, side):
+        return {k: n[k] if n.get(k) is not None else v for k, v in scope[side].items()}
+
+    def key(n, side):
+        return n["name"], tuple(None if v is None else str(v) for v in identity(n, side).values())
+
+    old = {key(n, "prev"): n for n in prev.get("nodes", [])}
     for node in cur.get("nodes", []):
         name = node["name"]
-        prior = old.get(key(node))
+        prior = old.get(key(node, "cur"))
         if not prior:
             continue
         if kernel and not any(re.search(kernel, k) for k in (name, node.get("kind", ""), prior.get("kind", ""))):
@@ -132,10 +142,11 @@ def _changes(prev, cur, kernel):
             changes["warp_iterations"] = iterations
         if changes:
             yield {"node": name, "changed": list(changes), **changes,
-                   **{k: node[k] for k in ("rank", "device") if k in node}}
+                   **{k: v for k, v in identity(node, "cur").items() if v is not None}}
 
 
 def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = None) -> dict:
+    scope = dict(prev=_scope(prev), cur=_scope(cur))
     a, b = segments(prev), segments(cur)
     rows = []
     keys = set(a) | set(b)
@@ -164,7 +175,8 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
         "by_kind_delta_us": dict(sorted(bk.items(), key=lambda kv: -sum(abs(v) for v in kv[1].values()))),
         "segments": rows[:top] if top else rows,
         "n_segments": len(rows),
-        "measurement_changes": list(_changes(prev, cur, kernel)),
+        "map_identity": scope,
+        "measurement_changes": list(_changes(prev, cur, kernel, scope)),
         "meta": {"prev": prev.get("meta", {}), "cur": cur.get("meta", {})},
         "opaque": opaque(cur),
         "perturbation": {"prev": (prev.get("perturbation") or {}).get("step"),
@@ -206,11 +218,17 @@ def render_text(d: Mapping) -> str:
     lines = [f"walked path {sp['prev']} -> {sp['cur']} µs ({sp['delta']:+.2f})",
              "totals: " + ", ".join(f"{k} {v:+.2f}" for k, v in d["totals_delta_us"].items()),
              f"{'segment':<70} {'prev':>9} {'cur':>9} {'delta':>9}"]
+    if scope := d.get("map_identity"):
+        labels = [gpu_label(scope[k]) or "unspecified" for k in ("prev", "cur")]
+        if labels[0] != labels[1]:
+            lines.insert(0, f"path scope: {labels[0]} → {labels[1]} (segments matched by name)")
     for r in d["segments"]:
         f = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
         lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}")
     for row in d.get("measurement_changes", []):
-        lines.append(f"{row['node']}: changed measurement fields: " + ", ".join(row["changed"]))
+        label = gpu_label(row)
+        prefix = f"{label} · " if label else ""
+        lines.append(f"{prefix}{row['node']}: changed measurement fields: " + ", ".join(row["changed"]))
         if pop := row.get("population"):
             lines.append(f"  population: {pop['prev']} → {pop['cur']}")
         if it := row.get("warp_iterations"):

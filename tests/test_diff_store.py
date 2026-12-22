@@ -92,3 +92,23 @@ def test_diff_reports_overlap_scope_changes_but_ignores_timing_and_order():
     row, = d["measurement_changes"]
     assert set(row["changed"]) == {"population", "dependency_coverage", "parallel", "windows"}
     assert "1/792 map CTAs" in diff.render_text(d)
+
+
+def test_warp_diff_uses_map_identity_and_displays_cross_rank_path_scope():
+    a, b = small_map(), small_map()
+    for m, rank in [(a, 0), (b, 1)]:
+        m["meta"]["rank"] = rank
+        m["capture_axis"] = {"device": 0}
+        m["nodes"][0]["warp_iterations"] = {"0": {"0": rank + 1}}
+    d = diff.compare(a, b)
+    assert not d["measurement_changes"]
+    assert "rank 0 → GPU 0 · rank 1" in diff.render_text(d)
+    b["meta"]["rank"] = "0"
+    b["capture_axis"]["device"] = 1
+    assert not diff.compare(a, b)["measurement_changes"]
+    b["nodes"][0].update(device=0, rank=0)
+    row, = diff.compare(a, b)["measurement_changes"]
+    assert row["rank"] == row["device"] == 0
+    assert row["warp_iterations"]["changed"] == 1
+    del a["meta"]["rank"]
+    assert not diff.compare(a, b)["measurement_changes"]
