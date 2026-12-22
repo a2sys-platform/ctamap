@@ -177,6 +177,16 @@ def map_window(m, origin_ns):
         return None
     start = (int(axis["origin_ns"]) - int(origin_ns)) / 1000
     identity = {}
+    meta = (m.get("counters") or {}).get("meta") or {}
+    if meta.get("pass") == "same" and meta.get("device") == axis["device"]:
+        begin = int(axis["origin_ns"])
+        end = begin + round(m["span_us"] * 1000)
+        error = (axis.get("stamp_clock") or {}).get("error_bound_ns") or 0
+        matches = [i for i, w in enumerate(meta.get("windows", []))
+                   if type(w.get("acquisition_begin_ns")) is int and type(w.get("acquisition_end_ns")) is int
+                   and w["acquisition_begin_ns"] <= begin - error < end + error <= w["acquisition_end_ns"]]
+        if len(matches) == 1:
+            identity["pm_window_index"] = matches[0]
     if axis.get("target"):
         identity["target"] = axis["target"]
         inv = axis.get("invocation")
@@ -259,7 +269,7 @@ const $=s=>document.querySelector(s), LEFT=190, ROW=34, TOP=35;
 const allLanes=D.lanes,allCounters=D.counters;
 let tracks=D.counters.flatMap(c=>c.labels.map((label,index)=>({c,label,index})));
 let lo=0,hi=Math.max(D.span,1),query='',selected=null,down=null,hits=[];
-const activity=D.axis_source==='activity'?`${D.lanes.length} streams · ${D.kernels.toLocaleString()} launches`:'No Activity records';
+const activity=D.axis_source==='activity'?`${D.lanes.length} stream${D.lanes.length===1?"":"s"} · ${D.kernels.toLocaleString()} launches`:'No Activity records';
 $('#stats').textContent=`${D.gpus} GPU${D.gpus===1?'':'s'} · ${D.maps.length} map${D.maps.length===1?'':'s'} · ${activity}`;
 $('#status').textContent=D.status;
 if(D.axis_source==='pm'){
@@ -385,7 +395,10 @@ $('#search').addEventListener('input',e=>{query=e.target.value.toLowerCase();dra
  viewport.scrollTop=D.lanes.slice(0,i).reduce((h,l)=>h+laneHeight(l),0)+24*level;
  inspect({lane:i,row:r});const pad=Math.max(1,(r[1]-r[0])*2);change(r[0]-pad,r[1]+pad);break;}}}});
 $('#reset').onclick=fit;$('#zin').onclick=()=>zoom(.5);$('#zout').onclick=()=>zoom(2);
-D.maps.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m.name;$('#map-picker').append(o);});
+D.maps.forEach((m,i)=>{const o=document.createElement('option');o.value=i;
+ const w=m.window;
+ o.textContent=w?.pm_window_index==null?m.name:`Window ${w.pm_window_index+1} · GPU ${w.gpu}${w.stream==null?'':' / stream '+w.stream} · ${w.target||m.name} · ${w.start.toFixed(3)} µs`;
+ o.title=m.name;$('#map-picker').append(o);});
 function matchMap(l,r){const candidates=D.maps.map((m,i)=>({m,i})).filter(({m})=>{const w=m.window;if(!w||w.gpu!==l.gpu||w.pid!==l.pid||!w.correlations.includes(r[3]))return false;if(w.target&&w.target!==D.symbols[r[2]].name)return false;
  if(w.launch_start!=null)return w.stream===l.stream&&w.graph_node===r[4]&&w.launch_start===r[0]&&w.launch_end===r[1];
  const e=w.error_us+.001;return (r[0]>=w.start-e&&r[1]<=w.end+e)||(w.start>=r[0]-e&&w.end<=r[1]+e);}).sort((a,b)=>Number(!!b.m.window.target)-Number(!!a.m.window.target)||(a.m.window.end-a.m.window.start)-(b.m.window.end-b.m.window.start));

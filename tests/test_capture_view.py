@@ -261,3 +261,20 @@ def test_multi_window_worker_costs_preserve_order_and_incomplete_receipts(tmp_pa
     assert final['pm_worker_cost_ns']['before_sampling'] == 2
     assert final['pm_worker_cost_ns']['after_sampling'] == 26
     assert model['pm_worker_cost_ns'] is None
+
+
+def test_map_pm_window_requires_unique_device_and_clock_enclosure():
+    from ctamap.capture_view import map_window
+    base = 1_700_000_000_000_000_001
+    windows = [dict(acquisition_begin_ns=base+i, acquisition_end_ns=base+i+3000) for i in (0, 5000)]
+    meta = {'device': 3, 'pass': 'same', 'windows': windows}
+    axis = dict(origin_ns=base+5100, device=3, pid=1, stamp_clock=dict(error_bound_ns=100))
+    m = dict(capture_axis=axis, span_us=1, counters=dict(meta=meta))
+    assert map_window(m, base)['pm_window_index'] == 1
+    axis['origin_ns'] -= 1
+    assert 'pm_window_index' not in map_window(m, base)
+    axis.update(origin_ns=base+5100, device=2)
+    assert 'pm_window_index' not in map_window(m, base)
+    axis['device'] = 3
+    windows.append(windows[-1])
+    assert 'pm_window_index' not in map_window(m, base)
