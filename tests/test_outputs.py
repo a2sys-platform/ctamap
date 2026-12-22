@@ -399,3 +399,24 @@ def test_matched_launch_timings_do_not_leak_to_another_layer():
     line, = nodes["l0.gemm"]["timings"]
     assert "mean 2.000 → 1.500 µs" in line and "-25.000%" in line
     assert line in summary.render_text(report) and "timings" not in nodes["l1.gemm"]
+
+
+def test_timing_identity_agrees_for_symbol_and_per_launch_override():
+    from ctamap import perturb, query, summary
+
+    m = small_map()
+    for n in m["nodes"]:
+        if n["name"] in ("l0.gemm", "l1.gemm"):
+            n["kind"] = "cu_shared"
+    m["perturbation"] = perturb.compare({"shared": [1000], "l1.gemm": [1000]},
+                                        {"shared": [1000], "l1.gemm": [1000]},
+                                        codegen={"shared": {"occupancy_changed": True}})
+    result = query.launches(m, query.Filter())
+    rows = {r["name"]: r for r in result["rows"]}
+    nodes = {n["name"]: n for n in view.view_model(m)["nodes"]}
+    for name, key, flag in [("l0.gemm", "shared", True), ("l1.gemm", "l1.gemm", False)]:
+        assert nodes[name]["timing_key"] == rows[name]["timing_key"] == key
+        assert nodes[name]["flag"] == bool(rows[name]["perturbed"]) == flag
+    assert rows["l0.gemm"]["timing"]["flag_reasons"] == ["occupancy_changed"]
+    assert summary.summarize(m)["perturbation"]["flagged_nodes"] == 1
+    assert "occupancy change" in query.render_launches(result)

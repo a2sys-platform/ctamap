@@ -157,8 +157,18 @@ def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequ
             "note": "decide on step.unstamped_us; stamped times explain only"}
 
 
+def timing_key(node: Mapping, pert: Mapping):
+    """Per-launch measurements take precedence over shared symbol or kind rows."""
+    from .info import kernel_of
+
+    keys = (node["name"], kernel_of(node), node.get("kind"))
+    kernels = pert.get("kernels") or {}
+    flags = pert.get("flagged") or ()
+    return next((k for k in keys if k is not None and (k in kernels or k in flags)), None)
+
+
 def flagged_kinds(m: Mapping) -> set:
-    """Node names whose kernel is flagged in the map's perturbation block (matched by node name or kind)."""
+    """Node names flagged by their most specific timing record."""
     p = m.get("perturbation") or {}
-    fl = set(p.get("flagged", []))
-    return {n["name"] for n in m.get("nodes", []) if n["name"] in fl or n.get("kind") in fl}
+    fl = set(p.get("flagged") or [])
+    return {n["name"] for n in m.get("nodes", []) if timing_key(n, p) in fl} if fl else set()

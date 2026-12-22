@@ -28,6 +28,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 import numpy as np
 
 from . import info as MI
+from .perturb import flagged_kinds, timing_key
 from . import overlay as OV
 
 LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|blk|block)?(\d+)$")  # main model layers: l10, layers.10, 10
@@ -196,10 +197,6 @@ def caveat(m: Mapping, window=None, unit="launches") -> str:
             + (f"; window selects overlapping {unit}, without clipping their measurements" if window else ""))
 
 
-def flagged(m: Mapping) -> set:
-    return set((m.get("perturbation") or {}).get("flagged") or [])
-
-
 def node_span(n: Mapping) -> Optional[tuple]:
     cs = [c for c in n.get("ctas", []) if c[2] is not None and c[5] is not None]
     if not cs:
@@ -275,7 +272,8 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
     nodes = m.get("nodes", [])
     pbn = path_by_node(m)
     skew = {s["node"]: s for s in m.get("skew") or []}
-    flg = flagged(m)
+    flg = flagged_kinds(m)
+    pert = m.get("perturbation") or {}
     ov = OV.Overlay(m) if counters else None
     ov = ov if ov else None  # an Overlay without strips is falsy
     dur = None
@@ -320,7 +318,15 @@ def launches(m: Mapping, flt: Filter, by: Optional[str] = None, during: Optional
                "on_path_us": _r(sum(p[k] for k in SEG_KINDS)) if p else 0.0,
                "path": ({k: _r(p[k]) for k in SEG_KINDS} | {"producer_working": _r(p["producer_working"])})
                if p else None,
-               "perturbed": (n["name"] in flg or MI.kernel_of(n) in flg or kind in flg) or None}
+               "perturbed": n["name"] in flg or None}
+        if pert and not by:
+            key = timing_key(n, pert)
+            if key is not None:
+                row["timing_key"] = key
+                if key in (pert.get("kernels") or {}):
+                    row["timing"] = pert["kernels"][key]
+            if n["name"] in (pert.get("kernel_comparisons") or {}):
+                row["kernel_comparisons"] = pert["kernel_comparisons"][n["name"]]
         sk = skew.get(n["name"])
         if sk:
             row["skew"] = {"spread_us": sk.get("spread_us"), "last_rank": sk.get("last_rank"),
@@ -479,7 +485,7 @@ def render_launches(d: Mapping) -> str:
                  + (_counter_cells(r, clabs) if clabs else ""))
     L += _more(d["n_rows"], len(rows))
     if any(r.get("perturbed") for r in rows):
-        L.append("* = kernel flagged by the perturbation check (its stamped times moved > threshold)")
+        L.append("* = kernel flagged by the perturbation check (timing threshold or occupancy change)")
     if any(r["source"] == "cupti" for r in rows):
         L.append("c = launch known from its CUPTI interval only (no per-CTA records)")
     if sk:
