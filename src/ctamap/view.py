@@ -1185,7 +1185,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   if(!cph.length&&rp.cta>=0)rows.push(["work (released → end)",rp.e-(rp.w!=null?rp.w:rp.s),n.color]);
   if(rp.cta<0)rows.push(["kernel interval (CUPTI)",rp.e-rp.s,n.color]);
   ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm)+
-   " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}
+   " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · representative")+" · "+f2(rp.e-rp.s)+" µs")+"</div>"+barRows(rows,null," µs")+"</div>";}
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
  if(n.flow){
   const f=n.flow, lines=[];
