@@ -87,3 +87,31 @@ def test_failed_stamp_dump_makes_partial_capture_fail(tmp_path, monkeypatch):
 
     monkeypatch.setattr(builder, 'build_engine_dump', bad_dump)
     assert builder.main(['profile_build', str(tmp_path)]) == 1
+
+
+def test_profile_saves_one_summary_as_text_and_json(tmp_path):
+    import json
+    from ctamap.profile_build import outputs
+    from ctamap.summary import render_text
+    doc = level0_map([kernel('a', 7, 1000, 2000)], 'step', {})
+    outputs(tmp_path, 'step', doc)
+    report = json.loads((tmp_path / 'step.summary.json').read_text())
+    assert (tmp_path / 'step.summary.txt').read_text() == render_text(report) + '\n'
+    assert report['map']['stamped_nodes'] == 0
+    assert report['top_segments'][0]['opaque']
+    assert (tmp_path / 'step.html').is_file()
+    assert (tmp_path / 'step.perfetto.json').is_file()
+
+
+def test_summary_failure_cannot_be_reported_as_a_successful_profile(tmp_path, monkeypatch):
+    import ctamap.summary as summary
+    from ctamap.profile_build import outputs
+
+    def fail(*args, **kwargs):
+        raise ValueError('incomplete analysis')
+
+    monkeypatch.setattr(summary, 'summarize', fail)
+    with pytest.raises(ValueError, match='incomplete analysis'):
+        outputs(tmp_path, 'step', level0_map([kernel('a', 7, 1000, 2000)], 'step', {}))
+    assert (tmp_path / 'step.map.json.gz').is_file()  # evidence retained
+    assert not (tmp_path / 'step.summary.json').exists()

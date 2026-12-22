@@ -5,14 +5,14 @@ Level 0 (every engine): the CUPTI kernel records of each GPU (kernels-<pid>.json
 kernels one CUDA graph replay launched (they share the replay's correlation id), else runs of kernels separated by
 an idle gap of at least --gap-us. Of the steps with the most common kernel count, the one of median length becomes
 a map: one node per kernel, in issue order, with its CUPTI interval (ctamap fills unstamped launches from CUPTI);
-its edges are the CUDA graph's own (graphs-<pid>.json: branches on several streams walk as they ran), else a chain in
-issue order (meta "edges" says which).
+its edges are the CUDA graph's own (graphs-<pid>.json: branches on several streams walk as they ran), or an
+observed single-stream issue order. Missing graph or multi-stream dependencies are refused.
 Levels 1-3: every `*.raw.json` in the run directory (ctamap Session.save_raw of the engine's own stamped step, with
 `<name>.edges.json` beside it for a multi-launch step) is built as ctamap's `build --raw` does; every
 engine stamp dump (`<tag>_rank<r>_<key>.layout.json` + `.npz`/`.npy`, `<key>.graph.json`) as `build --engine-dump`
 does: all its ranks together (clocks aligned, comm waits split).
 
-For each map: <key>.map.json.gz, <key>.summary.txt, <key>.html, <key>.perfetto.json. Also window.txt: per GPU the
+For each map: <key>.map.json.gz, <key>.summary.json, <key>.summary.txt, <key>.html, <key>.perfetto.json. Also window.txt: per GPU the
 window's kernels by kind (time, count, share of the window) and its step lengths. Exit 0 when a map was built.
 """
 import argparse
@@ -173,12 +173,16 @@ def outputs(run, key, doc):
     target = run / f"{key}.map.json.gz"
     mapjson.save(doc, str(target))
     ctamap = [sys.executable, "-m", "ctamap.cli"]
-    summary = subprocess.run([*ctamap, "summary", str(target)], capture_output=True, text=True)
-    (run / f"{key}.summary.txt").write_text(summary.stdout + summary.stderr)
+    from .summary import render_text, summarize
+
+    report = summarize(doc)
+    text = render_text(report)
+    (run / f"{key}.summary.json").write_text(json.dumps(report, indent=2) + "\n")
+    (run / f"{key}.summary.txt").write_text(text + "\n")
     subprocess.run([*ctamap, "view", str(target), "-o", str(run / f"{key}.html")], check=True, capture_output=True)
     subprocess.run([*ctamap, "export", str(target), "--perfetto", str(run / f"{key}.perfetto.json")], check=True,
                    capture_output=True)
-    print(f"== {key}: {target.name}\n{summary.stdout}")
+    print(f"== {key}: {target.name}\n{text}")
 
 
 def main(argv):
