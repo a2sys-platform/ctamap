@@ -158,12 +158,28 @@ void save() {
 void watch() {
   using namespace std::chrono_literals;
   while (!exists("arm")) std::this_thread::sleep_for(10ms);
+  // In manual mode the PM worker also wakes on arm. Do not acknowledge
+  // readiness to the workload before all requested devices are sampling.
+  if (exists("pm-ready")) {
+    while (!exists("pm-started")) {
+      if (exists("pm-error") || exists("disarm")) {
+        write("error-" + std::to_string(getpid()), R"({"error":"PM did not start before disarm"})");
+        return;
+      }
+      std::this_thread::sleep_for(1ms);
+    }
+  }
   if (state->window_activity &&
       !check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "arm kernel activity")) {
     write("error-" + std::to_string(getpid()), "{\"error\":\"cannot enable window activity\"}");
     return;
   }
-  uint64_t t = 0; check(cuptiGetTimestamp(&t), "begin timestamp"); state->begin = t;
+  uint64_t t = 0;
+  if (!check(cuptiGetTimestamp(&t), "begin timestamp")) {
+    write("error-" + std::to_string(getpid()), R"({"error":"cannot get begin timestamp"})");
+    return;
+  }
+  state->begin = t;
   write("armed-" + std::to_string(getpid()), "{\"begin_ns\":" + std::to_string(t) + "}");
   while (!exists("disarm")) std::this_thread::sleep_for(10ms);
   check(cuptiGetTimestamp(&t), "end timestamp"); state->end = t;

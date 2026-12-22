@@ -518,7 +518,7 @@ def main(argv=None) -> int:
     p.add_argument("--arm-when", default="", help="FILE: arm when it appears (instead of --delay-s)")
     p.add_argument("--window-activity", action="store_true",
                    help="native manual capture: enable kernel activity at arm; wait for armed-PID before launch")
-    p.add_argument("--manual", action="store_true", help="the program or the user writes <run>/arm and <run>/disarm")
+    p.add_argument("--manual", action="store_true", help="write <run>/arm, wait for armed-PID for each collector before launching, then write <run>/disarm")
     p.add_argument("--wait", action="store_true", help="wait for the command to exit (default: stop it after the "
                                                        "window was collected)")
     p.add_argument("--collect-timeout-s", type=float, default=900.0, help="wait this long for every hooked process (and an engine's stamped steps: seen-/done-<id> files) after the window")

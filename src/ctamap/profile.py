@@ -212,6 +212,11 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 report["disarm_ns"] = time.time_ns()
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
+                if pm_proc is not None:
+                    if pm_proc.poll() is not None or os.path.exists(os.path.join(run, "pm-error")):
+                        break  # pm_wait below propagates the worker error even if the engine is waiting
+                    if os.path.exists(os.path.join(run, "arm")):
+                        pm_wait("pm-started", 30)
                 pause(0.2)
         if pm_proc is not None:
             open(os.path.join(run, "disarm"), "w").close()
