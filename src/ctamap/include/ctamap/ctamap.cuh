@@ -117,14 +117,27 @@
 #if defined(CTAMAP) && CTAMAP
 
 namespace ctamap {
+#if defined(CTAMAP_TEST_SMEM)
+__device__ __forceinline__ volatile unsigned* ctamap_scratch() {
+  __shared__ unsigned words[1024];
+  return words + threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+}
+#endif
 // A deferred CTA barrier may allow CS2R/globaltimer to issue before it releases. Tie the timer to a
 // volatile load from the reserved zero header word so its issue waits for preceding memory barriers.
 // The predicate also ties AFTER marks to their arithmetic result. Session.zero() keeps buf[0] zero.
 __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 0) {
   long long t;
+#if defined(CTAMAP_TEST_SMEM)
+  unsigned address = (unsigned)__cvta_generic_to_shared((const void*)ctamap_scratch());
+  asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.shared.u32 v, [%1]; xor.b32 v, v, %2; "
+               "setp.ne.b32 p, v, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
+               : "=l"(t) : "r"(address), "r"(dep) : "memory");
+#else
   asm volatile("{ .reg .u32 v; .reg .pred p; ld.volatile.global.u32 v, [%1]; xor.b32 v, v, %2; "
                "setp.ne.b32 p, v, 2143289345; @p mov.u64 %0, %%globaltimer; @!p mov.u64 %0, 0; }"
                : "=l"(t) : "l"(buf), "r"(dep) : "memory");
+#endif
   return t;
 }
 __device__ __forceinline__ long long now(long long* buf) { return ordered_now(buf); }
@@ -206,10 +219,18 @@ __device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.
 // accumulated phase in lane L, modulo 2^64: begin subtracts the clock, end adds it back plus one count (2^48) and
 // sets bit 63; after n passes lane L holds 2^63 | n * 2^48 | summed nanoseconds. No extra register.
 __device__ __forceinline__ void acc_begin(St& s, unsigned L, long long v) {
+#if defined(CTAMAP_TEST_ADD)
+  if (s.ln == L) s.r = (long long)((unsigned long long)s.r - (unsigned long long)v);
+#else
   s.r = sel(s.r, s.ln, L, (long long)((unsigned long long)s.r - (unsigned long long)v));
+#endif
 }
 __device__ __forceinline__ void acc_end(long long* buf, St& s, unsigned L, long long v) {
+#if defined(CTAMAP_TEST_ADD)
+  if (s.ln == L) s.r = (long long)(((unsigned long long)s.r + (unsigned long long)v + (1ull << 48)) | (1ull << 63));
+#else
   s.r = sel(s.r, s.ln, L, (long long)(((unsigned long long)s.r + (unsigned long long)v + (1ull << 48)) | (1ull << 63)));
+#endif
   direct(buf, s, L, v);
 }
 __device__ __forceinline__ void place(St& s) {  // record address + identity word
@@ -219,6 +240,9 @@ __device__ __forceinline__ void place(St& s) {  // record address + identity wor
 }
 __device__ __forceinline__ St begin(long long* buf) {
   St s;
+#if defined(CTAMAP_TEST_SMEM)
+  *ctamap_scratch() = 0;
+#endif
   s.ln = lane();
   s.r = 0;
   s.o = ~0u;
