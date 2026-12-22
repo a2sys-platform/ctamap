@@ -112,3 +112,13 @@ def test_warp_diff_uses_map_identity_and_displays_cross_rank_path_scope():
     assert row["warp_iterations"]["changed"] == 1
     del a["meta"]["rank"]
     assert not diff.compare(a, b)["measurement_changes"]
+
+
+def test_diff_exposes_changed_workload_before_path_time():
+    a, b = small_map(), small_map()
+    a["meta"].update(version="a", shape=[16, 32], context=153600)
+    b["meta"].update(version="b", shape=[16, 32], context=4096, batch=1)
+    d = diff.compare(a, b)
+    assert set(d["changed_conditions"]) == {"context", "batch"}
+    first = diff.render_text(d).splitlines()[0]
+    assert "context 153600 → 4096" in first and "batch unspecified → 1" in first

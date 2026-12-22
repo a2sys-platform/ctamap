@@ -147,6 +147,10 @@ def _changes(prev, cur, kernel, scope):
 
 def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = None) -> dict:
     scope = dict(prev=_scope(prev), cur=_scope(cur))
+    before, after = prev.get("meta") or {}, cur.get("meta") or {}
+    conditions = {k: dict(prev=before.get(k), cur=after.get(k))
+                  for k in ("key", "workload", "shape", "batch", "batch_size", "context", "level", "target")
+                  if before.get(k) != after.get(k)}
     a, b = segments(prev), segments(cur)
     rows = []
     keys = set(a) | set(b)
@@ -176,6 +180,7 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
         "segments": rows[:top] if top else rows,
         "n_segments": len(rows),
         "map_identity": scope,
+        "changed_conditions": conditions,
         "measurement_changes": list(_changes(prev, cur, kernel, scope)),
         "meta": {"prev": prev.get("meta", {}), "cur": cur.get("meta", {})},
         "opaque": opaque(cur),
@@ -218,6 +223,11 @@ def render_text(d: Mapping) -> str:
     lines = [f"walked path {sp['prev']} -> {sp['cur']} µs ({sp['delta']:+.2f})",
              "totals: " + ", ".join(f"{k} {v:+.2f}" for k, v in d["totals_delta_us"].items()),
              f"{'segment':<70} {'prev':>9} {'cur':>9} {'delta':>9}"]
+    if conditions := d.get("changed_conditions"):
+        def value(x):
+            return "unspecified" if x is None else json.dumps(x, ensure_ascii=False, sort_keys=True)
+        lines.insert(0, "changed conditions: " + "; ".join(
+            f"{k} {value(v['prev'])} → {value(v['cur'])}" for k, v in conditions.items()))
     if scope := d.get("map_identity"):
         labels = [gpu_label(scope[k]) or "unspecified" for k in ("prev", "cur")]
         if labels[0] != labels[1]:
