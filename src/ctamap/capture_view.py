@@ -161,6 +161,7 @@ def _timeline(run):
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
+            "pm_worker_startup_ns": report.get("pm_worker_startup_ns"),
             "parent_wall_ns": report.get("parent_wall_ns", {}),
             "pm_worker_windows": [{"pm_worker_wall_ns": w.get("worker_wall_ns", {}),
                                    "pm_worker_cost_ns": _worker_costs(w.get("worker_wall_ns"))}
@@ -308,6 +309,8 @@ const workerRows=D.pm_worker_windows?.length?D.pm_worker_windows.flatMap((w,i)=>
  return [`Window ${i+1} · pm-${i}`,...(costs.length?costs:['No timing recorded'])];
 }):workerLines(D,allCounters);
 const parentStages=Object.entries(D.parent_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns)&&ns>=0);
+if(Number.isFinite(D.pm_worker_startup_ns)&&D.pm_worker_startup_ns>=0)
+  workerRows.unshift(`PM process launch to setup ${(D.pm_worker_startup_ns/1e6).toFixed(3)} ms (before CUDA setup)`);
 if(parentStages.length){
   const stages=parentStages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ');
   if(workerRows.length)workerRows.unshift('PM worker runs concurrently. Do not add its durations to the CLI stages.');
