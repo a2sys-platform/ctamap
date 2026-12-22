@@ -6,6 +6,26 @@ import pytest
 from ctamap import counters
 
 
+def test_missing_and_incompatible_metrics_remain_explained(monkeypatch):
+    def accepts(metrics, device):
+        assert device == 3
+        if 'unsupported' in metrics:
+            return 'metric unavailable'
+        if len(metrics) > 1:
+            return 'requires two passes'
+        return None
+
+    monkeypatch.setattr(counters, 'accepts', accepts)
+    diagnostics = {}
+    selected = counters.pick_metrics(3, [('compute', ['good']),
+                                         ('hbm', ['unsupported']),
+                                         ('l2', ['other'])], diagnostics)
+    assert selected == [('compute', 'good')]
+    assert diagnostics['requested_labels'] == ['compute', 'hbm', 'l2']
+    assert diagnostics['missing_metrics']['hbm']['candidates'][0]['reason'] == 'metric unavailable'
+    assert diagnostics['missing_metrics']['l2']['detail'] == 'requires two passes'
+
+
 @pytest.mark.parametrize("reject", [False, True])
 def test_host_selection_opens_only_final_set_unless_device_rejects(monkeypatch, reject):
     from types import SimpleNamespace
@@ -27,26 +47,6 @@ def test_host_selection_opens_only_final_set_unless_device_rejects(monkeypatch, 
         assert opened == [b"fast,read,write"]
     assert [label for label, _ in sampler.metrics] == ["a", "b", "c"]
     sampler.close()
-
-
-def test_missing_and_incompatible_metrics_remain_explained(monkeypatch):
-    def accepts(metrics, device):
-        assert device == 3
-        if 'unsupported' in metrics:
-            return 'metric unavailable'
-        if len(metrics) > 1:
-            return 'requires two passes'
-        return None
-
-    monkeypatch.setattr(counters, 'accepts', accepts)
-    diagnostics = {}
-    selected = counters.pick_metrics(3, [('compute', ['good']),
-                                         ('hbm', ['unsupported']),
-                                         ('l2', ['other'])], diagnostics)
-    assert selected == [('compute', 'good')]
-    assert diagnostics['requested_labels'] == ['compute', 'hbm', 'l2']
-    assert diagnostics['missing_metrics']['hbm']['candidates'][0]['reason'] == 'metric unavailable'
-    assert diagnostics['missing_metrics']['l2']['detail'] == 'requires two passes'
 
 
 def test_batch_probe_preserves_priority_and_retries_incompatible_tail(monkeypatch):
