@@ -183,6 +183,18 @@ def test_phases_synthetic_and_vs():
     assert "vs_med" in Q.render_phases(c)
 
 
+def test_path_phases_exclude_launch_wide_summary():
+    m = small_map()
+    n = m["nodes"][0]
+    n.pop("warps")
+    n["warp_summary"] = {"wg0": {"start": 0, "main": 91, "warps": 16}}
+    assert Q.phase_table(m, Q.Filter())["source"]["warp_summary"] == 1
+    d = Q.phase_table(m, Q.Filter(on_path=True))
+    assert "warp_summary" not in d["source"]
+    assert all(r["group"] != "big_gemm" for r in d["rows"])
+    assert d["ctas_all"] == sum(len(v["ctas"]) for v in Q.path_by_node(m).values())
+
+
 def test_phases_real_slice_by_op():
     m = mapjson.load(L10)
     d = Q.phase_table(m, Q.Filter(name="mhc"), by="op")

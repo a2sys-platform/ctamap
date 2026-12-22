@@ -796,9 +796,9 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
     n_ctas = n_launch = n_all = 0
     src = Counter()
     for n in nodes:
-        n_all += len(n.get("ctas", []))
         warps = n.get("warps") or {}
         onp = (pbn.get(n["name"]) or {}).get("ctas", set())
+        n_all += len(onp) if flt.on_path else len(n.get("ctas", []))
         ph = n.get("phases", [])
         used = False
         for cta, rows in warps.items():
@@ -826,7 +826,8 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                 d.setdefault("count", []).append(cnt)
                 d["ctas"].add((n["name"], cta))
                 d["nodes"].add(n["name"])
-        if not used and n.get("warp_summary") and not warps:
+        # Launch-wide medians have no CTA identity; never attribute them to the critical path.
+        if not flt.on_path and n.get("warp_summary") and not warps:
             used = True
             src["warp_summary"] += 1
             for role, ws in n["warp_summary"].items():
@@ -894,8 +895,8 @@ def render_phases(d: Mapping) -> str:
          "units: µs; a phase runs from the previous mark the warp passed to its own mark (waited = resident before "
          "release); med/p90/max over the warps of the group; at = median time of the mark after the warp's start; "
          "(acc) = accumulated loop phase: summed µs per warp, count = iterations",
-         f"records: warp rows for {d['ctas_with_warps']} of {d['ctas_all']} CTAs in {d['launches']} launches (maps keep "
-         "warp rows for the CTAs on the path and the last-ending CTA of each launch; other CTAs record no warp phases)"
+         f"records: warp rows for {d['ctas_with_warps']} of {d['ctas_all']} selected CTAs; "
+         f"{d['launches']} launches contributed records"
          + (f"; {d['source'].get('warp_summary')} launches from warp_summary medians only" if d["source"].get(
              "warp_summary") else "")]
     if vs:
