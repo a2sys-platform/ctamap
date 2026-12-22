@@ -247,3 +247,17 @@ def test_pm_worker_costs_exclude_trigger_wait_and_sampling(tmp_path):
     del stages['decode']
     marker.write_text(json.dumps(dict(worker_wall_ns=stages)))
     assert capture_model(tmp_path)['pm_worker_cost_ns'] is None
+
+
+def test_multi_window_worker_costs_preserve_order_and_incomplete_receipts(tmp_path):
+    stages = dict(setup=100, start=2, wait_for_trigger=50, sampling_window=60,
+                  stop=3, decode=10, save=2, postprocess=4, cleanup=0)
+    windows = [dict(worker_wall_ns=stages), {}, dict(worker_wall_ns=dict(stages, setup=0, cleanup=7))]
+    (tmp_path/'profile.json').write_text(json.dumps(dict(counters=dict(windows=windows))))
+    model = capture_model(tmp_path)
+    first, missing, final = model['pm_worker_windows']
+    assert first['pm_worker_cost_ns']['before_sampling'] == 102
+    assert missing['pm_worker_cost_ns'] is None
+    assert final['pm_worker_cost_ns']['before_sampling'] == 2
+    assert final['pm_worker_cost_ns']['after_sampling'] == 26
+    assert model['pm_worker_cost_ns'] is None

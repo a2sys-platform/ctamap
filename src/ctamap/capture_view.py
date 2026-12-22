@@ -161,6 +161,9 @@ def _timeline(run):
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
+            "pm_worker_windows": [{"pm_worker_wall_ns": w.get("worker_wall_ns", {}),
+                                   "pm_worker_cost_ns": _worker_costs(w.get("worker_wall_ns"))}
+                                  for w in receipt.get("windows", [])],
             "pm_worker_cost_ns": _worker_costs(receipt.get("worker_wall_ns")),
             "pm_worker_marker": marker, "pm_worker_wall_ns": receipt.get("worker_wall_ns", {}),
             "counter_devices": sorted(requested), "missing_counter_devices": sorted(missing),
@@ -264,8 +267,9 @@ if(D.axis_source==='pm'){
   $('.section h2 span').textContent='PM time · µs from capture start';
   $('#detail').textContent='No kernel activity recorded. Device counters do not identify individual streams or launches.';
 }
-const stages=Object.entries(D.pm_worker_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns));
-const nativeCosts=allCounters.flatMap(c=>{
+function workerLines(windowData,counters){
+const stages=Object.entries(windowData.pm_worker_wall_ns||{}).filter(([,ns])=>Number.isFinite(ns));
+const nativeCosts=counters.flatMap(c=>{
   const rows=[],ms=ns=>(ns/1e6).toFixed(3);
   const valid=(...values)=>values.every(v=>Number.isFinite(v)&&v>=0);
   const s=c.meta?.sampler_setup_ns,d=c.meta?.native_decode;
@@ -278,13 +282,22 @@ const nativeCosts=allCounters.flatMap(c=>{
   return rows;
 });
 if(stages.length||nativeCosts.length){
-  $('#worker').hidden=false;
   const lines=stages.length?[stages.map(([k,ns])=>k.replaceAll('_',' ')+' '+(ns/1e6).toFixed(3)).join(' · ')]:[];
-  const cost=D.pm_worker_cost_ns;
+  const cost=windowData.pm_worker_cost_ns;
   if(cost)lines.unshift(`Worker before sampling ${(cost.before_sampling/1e6).toFixed(3)} ms · after ${(cost.after_sampling/1e6).toFixed(3)} ms (excludes trigger wait and sampling)`);
   if(D.pm_worker_marker==="pm-saved")lines.unshift("Intermediate window · session cleanup is recorded in the final window.");
   if(nativeCosts.length)lines.push(stages.length?'Sampler costs by device (already included in worker time):':'Sampler costs by device:',...nativeCosts);
-  $('#worker p').innerText=[...lines,'Host durations, not added GPU step time.'].join('\n');
+  return lines;
+}
+return [];
+}
+const workerRows=D.pm_worker_windows?.length?D.pm_worker_windows.flatMap((w,i)=>{
+ const costs=workerLines(w,allCounters.map(c=>({gpu:c.gpu,meta:c.meta?.windows?.[i]})));
+ return [`Window ${i+1} · pm-${i}`,...(costs.length?costs:['No timing recorded'])];
+}):workerLines(D,allCounters);
+if(workerRows.length){
+  $('#worker').hidden=false;
+  $('#worker p').innerText=[...workerRows,'Host durations, not added GPU step time.'].join('\n');
 }
 const warnings=new Map();
 for(const message of D.errors){const match=/^GPU (\d+): (.*)$/.exec(message);const key=match?match[2]:message;if(!warnings.has(key))warnings.set(key,[]);if(match)warnings.get(key).push(match[1]);}
