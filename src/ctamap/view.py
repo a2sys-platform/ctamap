@@ -709,12 +709,12 @@ function pack(ids,cap,items=D.nodes){
    else{r=0;for(let k=1;k<ends.length;k++)if(ends[k]<ends[r])r=k;}}
   ends[r]=Math.max(ends[r],n.e);rowOf[i]=r;}
  return {rowOf,n:ends.length};}
-function launchRows(ids,cap){
+function launchRows(ids,cap,hier){
  const groups=new Map(),items=[],rows=[];
  for(const i of ids){const n=D.nodes[i];
   for(const j of n.jobs){
-   const key=JSON.stringify([j.role,j.job,j.ctaLabel,n.lane]);
-   if(!groups.has(key))groups.set(key,{role:j.role,cta:j.ctaLabel,lane:n.lane,ids:[],compute:false,loader:false});
+   const key=hier?items.length:JSON.stringify([j.role,j.job,j.ctaLabel,n.lane]);
+   if(!groups.has(key))groups.set(key,{launch:i,role:j.role,cta:j.ctaLabel,lane:n.lane,ids:[],compute:false,loader:false});
    const g=groups.get(key);
    g.compute ||= j.reps.some(r=>r.cs!=null);
    g.loader ||= j.reps.some(r=>r.ls!=null);
@@ -755,7 +755,7 @@ function drawRank(ids,W,y){const right=W-RPAD,rank=D.meta.rank==null?"GPU activi
  ctx.fillStyle=T.grp;ctx.fillRect(0,y,W,29);
  let idle=0;for(const [a,b] of D.gaps)idle+=Math.max(0,Math.min(b,t1)-Math.max(a,t0));
  ctx.font=fnt(12,1);ctx.fillStyle=T.fg;ctx.fillText((COLL.launches?"▸ ":"▾ ")+rank,8,y+18);
- ctx.font=fnt(10);ctx.fillStyle=RED;ctx.fillText(fitText("no compute "+f2(idle)+" µs ("+pc(idle,t1-t0)+")",LEFT-114),109,y+18);
+ ctx.font=fnt(10);ctx.fillStyle=RED;ctx.fillText(fitText("no compute "+f2(idle)+" µs ("+pc(idle,Math.min(t1,D.span)-Math.max(t0,0))+")",LEFT-114),109,y+18);
  for(const i of ids){const n=D.nodes[i],a=Math.max(LEFT,X(n.s)),b=Math.min(right,X(n.e));if(b<=a)continue;
   ctx.globalAlpha=.85;ctx.fillStyle=n.color;ctx.fillRect(a,y+5,b-a,14);ctx.globalAlpha=1;
   hits.push({x:a,y:y+5,w:b-a,h:14,z:2,node:i,tip:nodeTip(n)});}
@@ -873,13 +873,15 @@ function draw(){
  const clipL=x=>Math.max(x,LEFT),clipR=x=>Math.min(x,W-RPAD);
  const one=focusId>=0,focus=D.nodes[focusId];
  const visN=[];if(one)visN.push(focusId);else D.nodes.forEach((n,i)=>{if(n.jobs.length&&vis(n.s,n.e))visN.push(i);});
- const PK=one?null:launchRows(visN,TRACKS);
+ const hier=!one&&visN.length>0&&visN.length<=12;
+ const PK=one?null:launchRows(visN,TRACKS,hier);
  // ---- layout: groups top to bottom
- let y=2;const L={},WH=22,foldKey=r=>"w:"+PK.items.find(q=>q.r===r).i;
- const hier=!one&&PK.n>0&&PK.n<=12&&PK.items.length===PK.n;  // few launches, one per row: rank -> worker -> CTA
+ let y=2;const L={},WH=22;
+ const foldKey=r=>"w:"+PK.rows[r].launch;
+ const firstJob=r=>r===0||PK.rows[r].launch!==PK.rows[r-1].launch;
  L.launches=y;y+=one?(COLL.rank?29:56):hier?29:GH;const rowY=[],lanesTop=y;
  if(one){if(!COLL.rank&&!COLL.worker)for(const j of focus.jobs){rowY.push(y);y+=43;}}
- else if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){if(hier)y+=WH;rowY.push(y);if(!hier||!COLL[foldKey(r)])y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
+ else if(!COLL.launches){y+=2;for(let r=0;r<PK.n;r++){if(hier&&firstJob(r))y+=WH;rowY.push(y);if(!hier||!COLL[foldKey(r)])y+=NAMEH+JOBH+ROWGAP;}if(!PK.n)y+=18;}
  const lanesBottom=y;
  const cn=D.counters,rc=D.rank_counters;
  const sh=l=>FLAT.has(l)?FLATH:(l==="dram_read_pct"?36:STRIPH);
@@ -923,10 +925,14 @@ function draw(){
   ctx.fillRect(x,lanesTop,w,lanesBottom-lanesTop);hits.push({x,y:lanesTop,w,h:lanesBottom-lanesTop,z:0,
   tip:"no compute CTA working "+f2(b-a)+" µs ["+f2(a+axisShift())+", "+f2(b+axisShift())+"]"});}
  ctx.globalAlpha=1;
- for(let r=0;r<PK.n;r++){ctx.fillStyle=T.rule;ctx.fillRect(LEFT,rowY[r]-3,W-LEFT-RPAD,1);const g=PK.rows[r],lane=D.lanes[g.lane];
+ for(let r=0;r<PK.n;r++){const g=PK.rows[r],lane=D.lanes[g.lane];
   const top=rowY[r],sub=lane.device==null&&lane.stream==null?"":lane.label;
   const label=[sub,lane.pid==null?"":"PID "+lane.pid].filter(Boolean).join(" · ");
-  if(hier){const key=foldKey(r);drawWorker(+key.slice(2),W,top-WH-3,WH-2,key);if(COLL[key])continue;}
+  if(hier){
+   if(firstJob(r))drawWorker(g.launch,W,top-WH-3,WH-2,foldKey(r));
+   if(COLL[foldKey(r)])continue;
+  }
+  ctx.fillStyle=T.rule;ctx.fillRect(LEFT,top-3,W-LEFT-RPAD,1);
   ctx.fillStyle=T.fg;ctx.font=fnt(11,1);ctx.fillText(fitText(g.role,LEFT-80),hier?32:12,top+12);
   ctx.fillStyle=T.muted;ctx.font=fnt(10);ctx.fillText(fitText(g.cta,LEFT-80),hier?32:12,top+25);
   if(label)ctx.fillText(label,12,top+37,LEFT-80);
