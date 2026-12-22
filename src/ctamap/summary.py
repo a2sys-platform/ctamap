@@ -14,6 +14,7 @@ from typing import Mapping, Optional
 
 from . import info, overlay
 from .diff import segments
+from .flow import evidence_lines
 from .mapjson import inverted_segments
 from .perturb import flagged_kinds
 
@@ -315,9 +316,11 @@ def render_text(s: Mapping) -> str:
         L.append(f"phase count coverage: {coverage['nodes_with_any_counts']}/{coverage['nodes_with_phases']} "
                  f"nodes with phases. {coverage['scope']}")
     for name, flow in s.get("phase_flow", {}).items():
+        for line in evidence_lines(flow):
+            L.append(f"phase flow: {name} ({flow.get('population', 'unknown population')}) {line}")
         if not flow.get("counts"):
             continue
-        L.append(f"phase counts: {name} ({flow['population']}; count × warps)")
+        L.append(f"phase counts: {name} ({flow.get('population', 'unknown population')}; count × warps)")
         for row in flow["counts"]:
             if row["source"] == "phase_presence":
                 bins = row["warps_by_count"]

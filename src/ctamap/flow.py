@@ -210,3 +210,30 @@ def measure(slot, ctas):
             "declared_dependencies": [dict(producer=a, consumer=b, **edge)
                                       for (a, b), edge in zip(spec.get("requires", []), edges)],
             "windows": windows}
+
+
+def evidence_lines(report):
+    """Keep measured overlap separate from hypothetical work movement in both readers."""
+    for edge in report.get("declared_dependencies", ()):
+        yield (f"declared {edge['producer']} → {edge['consumer']}: {edge['observed']} observed, "
+               f"{edge.get('reversed', 'unknown')} reversed")
+    for r in report.get("parallel", ()):
+        label = " ∩ ".join(":".join(x) for x in r["intervals"])
+        if not r["observed_ctas"]:
+            yield f"{label}: overlap not recorded"
+            continue
+        spans = ", ".join(f"{a}–{b} µs" for a, b in r["overlap_us"]) or "none"
+        yield (f"{label}: {r['median_overlap_us']} µs median observed overlap ({r['observed_ctas']} CTAs); "
+               f"CTA {r['max_overlap_cta']} max: {spans}")
+    for r in report.get("windows", ()):
+        label = (f"{r['issue']} → {r['wait_begin']} → {r['wait_end']}, "
+                 f"work {r['work_begin']} → {r['work_end']} ({r['observed']} observed, {r['invalid']} invalid)")
+        if not r["observed"]:
+            yield f"{label}: not recorded"
+            continue
+        m = r["median_us"]
+        cap = m["candidate_cap"]
+        limit = ("blocked by dependency" if r["blocked_by_dependency"] else
+                 "mobility unknown" if cap is None else f"movable work cap {cap} µs (not a speedup)")
+        yield (f"{label}: median {m['work_before_wait']} µs work before wait, "
+               f"{m['wait']} µs wait; {limit}")

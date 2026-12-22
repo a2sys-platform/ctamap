@@ -28,6 +28,7 @@ from bisect import bisect_right
 from typing import Mapping, Optional
 
 from . import info as MI
+from .flow import evidence_lines
 from .mapjson import inverted_segments
 from .overlay import phase_spans
 from .perturb import flagged_kinds
@@ -275,6 +276,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                       "comm_split": splits.get(n["name"]), "comm_excluded": comm_coverage["excluded"].get(n["name"]),
                       "comm": MI.is_comm(n), "opaque": MI.is_opaque(n), "hint": MI.kernel_of(n) in hinted,
                       "flag": n["name"] in flagged,
+                      "flow_lines": list(evidence_lines(n.get("phase_flow") or {})),
                       "flow": n.get("phase_flow"), "jobs": jobs, "preds": preds.get(i, []),
                       "s": ns, "e": ne, "cta": cta_stats(cs),
                       "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage) if cs else None,
@@ -1206,16 +1208,11 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
  if(n.flow){
   const f=n.flow, lines=[];
-  for(const r of f.counts)lines.push(esc(r.phase)+" · "+esc(r.source)+"<br>"+
+  for(const r of f.counts||[])lines.push(esc(r.phase)+" · "+esc(r.source)+"<br>"+
    Object.entries(r.warps_by_count).map(([count,num])=>
     (r.source==="phase_presence"?(count==="1"?"marked":"unmarked"):esc(count)+"×")+" ("+esc(num)+" warps)").join(", "));
-  for(const r of f.declared_dependencies)lines.push(esc(r.producer)+" → "+esc(r.consumer)+" · "+esc(r.observed)+" observed, "+esc(r.reversed)+" reversed");
-  for(const r of f.parallel)lines.push(esc(r.intervals.map(x=>x.join(":")).join(" ∩ "))+" · "+
-    (r.observed_ctas?fu(r.median_overlap_us)+" µs median overlap · CTA "+esc(r.max_overlap_cta)+" max: "+(r.overlap_us.map(iv=>iv.map(fu).join("–")+" µs").join(", ")||"none"):"not recorded"));
-  for(const r of f.windows)lines.push(esc(r.issue)+" → "+esc(r.wait_end)+" · "+(r.observed?
-    fu(r.median_us.work_before_wait)+" µs work before wait · "+fu(r.median_us.wait)+" µs wait · "+
-    (r.median_us.candidate_cap==null?"mobility unknown":fu(r.median_us.candidate_cap)+" µs candidate cap")+(r.blocked_by_dependency?" (dependent)":""):"not recorded"));
-  h+=sec("Phase flow",esc(f.population)+" · "+esc(f.warps),lines.map(l=>"<p>"+l+"</p>").join("")+"<p class='muted'>"+esc(f.scope)+"</p>");
+  for(const line of n.flow_lines)lines.push(esc(line));
+  h+=sec("Phase flow",esc(f.population||"unknown population")+(f.warps==null?"":" · "+esc(f.warps)+" warps"),lines.map(l=>"<p>"+l+"</p>").join("")+"<p class='muted'>"+esc(f.scope||"")+"</p>");
  }
  if(n.jobs.length)h+=sec("Jobs","","<table style='width:100%'><tr><th>job</th><th>CTAs</th><th>n</th><th>first start</th><th>released</th><th>last end</th></tr>"+
   n.jobs.map(j=>"<tr><td>"+esc(j.job)+"</td><td style='max-width:90px;overflow:hidden;text-overflow:ellipsis'>"+(String(j.ctas)==="-1"?"CUPTI":esc(j.ctas))+"</td><td>"+j.n+"</td><td>"+f2(j.s+axisShift())+"</td><td>"+

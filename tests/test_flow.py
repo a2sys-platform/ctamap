@@ -24,6 +24,8 @@ def test_observed_overlap_counts_and_dependency_limits():
     assert independent["observed"] == 2 and independent["invalid"] == 1
     assert independent["median_us"] == dict(wait=3., work_before_wait=0., candidate_cap=2.)
     assert covered["median_us"]["work_before_wait"] == 3.
+    lines = list(flow.evidence_lines(report))
+    assert "mobility unknown" in lines[0] and "2.0 µs (not a speedup)" in lines[1]
     slot.flow["requires"] = [["ready", "result"]]
     assert flow.measure(slot, ctas)["windows"][1]["median_us"]["candidate_cap"] == 0
     with pytest.raises(ValueError, match="cyclic"):
@@ -41,7 +43,11 @@ def test_archived_warp_specialized_map():
     assert f["counts"][1]["warps_by_count"] == {"8": 1}
     assert f["parallel"][0]["overlap_us"] == [[34.786, 59.956]]
     assert f["parallel"][0]["median_overlap_us"] == pytest.approx(25.170)
-    assert next(r for r in view.view_model(m)["nodes"] if r["flow"])["flow"] == f
+    row = next(r for r in view.view_model(m)["nodes"] if r["flow"])
+    assert row["flow"] == f
+    assert "25.17 µs median observed overlap" in row["flow_lines"][0]
+    del n["phase_flow"]["counts"]
+    assert row["flow_lines"][0] in summary.render_text(summary.summarize(m))
 
 
 def test_dependency_to_work_start_blocks_overlap_even_when_end_unconstrained():
