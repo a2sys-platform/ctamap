@@ -168,6 +168,8 @@ def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_p
     m['capture_axis'] = {'device': 2, 'pid': 19, 'origin_ns': base+333,
                          'stamp_clock': {'error_bound_ns': 75, 'bracket_split': 16}}
     mapjson.save(m, str(tmp_path/'example.map.json.gz'))
+    m['capture_axis']['origin_ns'] = base+1300
+    mapjson.save(m, str(tmp_path/'earlier-name.map.json.gz'))
     assert main(['view', str(tmp_path)]) == 0
     snapshot = json.loads((tmp_path/'capture.json').read_text())
     assert snapshot == capture_model(tmp_path)
@@ -177,7 +179,9 @@ def test_standalone_worker_map_index_matches_view_without_inventing_launch(tmp_p
     assert snapshot['status'] == 'unknown'
     page = (tmp_path/'index.html').read_text()
     embedded, _ = json.JSONDecoder().raw_decode(page.split('const D=', 1)[1])
-    assert embedded['maps'][0].pop('html')
+    assert [e['window']['start'] for e in embedded['maps']] == [.333, 1.3]
+    for entry in embedded['maps']:
+        assert entry['name'] in entry.pop('html')
     assert snapshot == embedded
     window = snapshot['maps'][0]['window']
     assert window['start'] == .333 and window['error_us'] == .075 and not window['correlations']

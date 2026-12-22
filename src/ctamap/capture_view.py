@@ -203,13 +203,14 @@ def _maps(run, model, pages=None):
     for path in sorted(Path(run).glob("*.map.json.gz")):
         m = mapjson.load(str(path))
         if pages is not None:
-            pages.append(render_html(m, title=path.name))
+            pages[path.name] = render_html(m, title=path.name)
         yield {"name": path.name, "device": m.get("capture_axis", {}).get("device", m.get("meta", {}).get("device")),
                "window": map_window(m, model["origin_ns"]) if model.get("axis_source") else None}
 
 
 def _index_maps(run, model, pages=None):
-    model["maps"] = list(_maps(run, model, pages))
+    model["maps"] = sorted(_maps(run, model, pages),
+                           key=lambda entry: entry["window"]["start"] if entry["window"] else float("inf"))
     devices = {row["gpu"] for row in model["lanes"] + model["counters"]}
     devices.update(m["device"] for m in model["maps"] if m["device"] is not None)
     model["devices"] = sorted(devices)
@@ -243,9 +244,9 @@ def render_capture(run, title="ctamap capture", model=None):
 
 def _capture_page(run, title, model=None):
     model = _timeline(run) if model is None else dict(model)
-    pages = []
+    pages = {}
     _index_maps(run, model, pages)
-    embedded = dict(model, maps=[dict(entry, html=page) for entry, page in zip(model["maps"], pages)])
+    embedded = dict(model, maps=[dict(entry, html=pages[entry["name"]]) for entry in model["maps"]])
     data = json.dumps(embedded, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     return model, _PAGE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data, 1)
 
