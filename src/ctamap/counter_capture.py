@@ -142,7 +142,10 @@ def collect(run: Path, devices: list[int], interval_ns: int, manual: bool = Fals
                 check(driver.cuCtxSetCurrent(contexts[sampler.device]))
                 before = clock()
                 timeline = sampler.read_samples()
-                decode_ns += clock() - before
+                decoded = clock()
+                decode_ns += decoded - before
+                # CPU offsets from pm-stopped, never the GPU sample clock.
+                timeline.meta['decode_from_stop_ns'] = [before - stopped_at, decoded - stopped_at]
                 timeline.meta.update({'pass': 'same', 'begin_ns': begin, 'end_ns': end,
                                       'clock': 'CUPTI PM sample timestamps',
                                       'alignment': {'method': 'unmodified timestamps', 'verified': False,

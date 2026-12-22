@@ -274,6 +274,9 @@ def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, mon
     assert timeline.t0 == [1200] and timeline.t1 == [1400]
     assert timeline.meta['pass'] == 'same'
     assert timeline.meta['alignment']['verified'] is False
+    a, b = timeline.meta['decode_from_stop_ns']
+    c, d = counters.load(str(tmp_path/'counters-device-1.json')).meta['decode_from_stop_ns']
+    assert 0 <= a < b <= c < d and (b - a) + (d - c) == times['decode']
     capture = ['start', 'start', 'stop', 'stop', 'decode', 'decode']
     assert events[:-2] == capture * (2 if reuse else 1) + ['close', 'close']
     assert (tmp_path/'counters-device-1.json').exists()
