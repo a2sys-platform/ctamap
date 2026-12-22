@@ -216,7 +216,7 @@ int pms_sub_metrics(int device, const char* metric, char* buf, size_t n) {
 }
 
 static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer,
-                   size_t max_samples, bool config_only) {
+                   size_t max_samples, const Sampler* probe) {
   std::lock_guard<std::mutex> lk(g_mu);
   Sampler* s = new Sampler();
   s->device = device;
@@ -232,7 +232,12 @@ static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t
     delete s;
     return -1;
   };
-  if (chip_and_avail(device, s->chip, s->avail) < 0) return fail();
+  if (probe) {
+    s->chip = probe->chip;
+    s->avail = probe->avail;
+  } else if (chip_and_avail(device, s->chip, s->avail) < 0) {
+    return fail();
+  }
   if (host_init(s->chip, s->avail, &s->host) < 0) return fail();
   {
     CUpti_Profiler_Host_ConfigAddMetrics_Params ap = {CUpti_Profiler_Host_ConfigAddMetrics_Params_STRUCT_SIZE};
@@ -262,7 +267,7 @@ static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t
     }
   }
   // Probe compatibility without reserving PM hardware or allocating a counter image.
-  if (config_only) {
+  if (probe) {
     host_fini(s->host);
     delete s;
     return 0;
@@ -316,13 +321,26 @@ static int prepare(int device, const char* metrics, uint64_t interval_ns, size_t
   return (int)g_s.size() - 1;
 }
 
-int pms_probe_config(int device, const char* metrics) {
-  return prepare(device, metrics, 0, 0, 0, true);
+// A selection owns one availability snapshot. Each candidate still gets
+// an independent host config; opening the real session queries the device again.
+Sampler* pms_probe_begin(int device) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto* probe = new Sampler();
+  probe->device = device;
+  if (chip_and_avail(device, probe->chip, probe->avail) == 0) return probe;
+  delete probe;
+  return nullptr;
 }
+
+int pms_probe_config(const Sampler* probe, const char* metrics) {
+  return prepare(probe->device, metrics, 0, 0, 0, probe);
+}
+
+void pms_probe_end(Sampler* probe) { delete probe; }
 
 // open a sampler: metrics comma-separated full names; interval in ns (GPU time trigger)
 int pms_open(int device, const char* metrics, uint64_t interval_ns, size_t hw_buffer, size_t max_samples) {
-  return prepare(device, metrics, interval_ns, hw_buffer, max_samples, false);
+  return prepare(device, metrics, interval_ns, hw_buffer, max_samples, nullptr);
 }
 
 int pms_start(int h) {
