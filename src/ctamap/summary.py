@@ -304,7 +304,9 @@ def render_text(s: Mapping) -> str:
              f"{p['producer_working_us']:.1f}")
     pt = s.get("perturbation")
     st = (pt or {}).get("step") or {}
-    if st.get("unstamped_us") is not None and st.get("stamped_us") is not None:
+    if st.get("sample_issue"):
+        L.append(f"perturbation: not measured as a pair: {st['sample_issue']} (valid step samples: {st['n']})")
+    elif st.get("unstamped_us") is not None and st.get("stamped_us") is not None:
         delta = st.get("delta_pct")
         L.append(f"perturbation: step unstamped {st['unstamped_us']} µs, stamped {st['stamped_us']} µs"
                  + (f", delta {delta}%" if delta is not None else ""))

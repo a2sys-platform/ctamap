@@ -59,7 +59,7 @@ Perturbation:
 | Field | Meaning |
 |---|---|
 | `threshold_pct` | flag threshold (5) |
-| `step` | `unstamped_us` (the decision number), `stamped_us`, `delta_us`, `delta_pct`, `n` |
+| `step` | `unstamped_us` (the decision number), `stamped_us`, `delta_us`, `delta_pct`, `n` (valid counts before/after). As for kernels, `sample_issue` explains omitted deltas for incomplete or unequal samples. Deltas compare medians, not individual launch pairs. |
 | `kernels` | name -> `stamped`, `unstamped_us`, `stamped_us`, `delta_pct`, `own_unstamped_us`, `own_stamped_us`, `own_delta_pct`, `flag`, `codegen` (`regs`, `local_bytes`, `static_smem`, `occupancy` as [normal, stamped], `occupancy_changed`, ...) |
 | `flagged` | kernels over the threshold or with changed occupancy |
 | `unstamped_noise_pct` | median |delta| of the kernels that ran their normal build in both passes |

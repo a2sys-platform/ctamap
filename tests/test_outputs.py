@@ -286,3 +286,20 @@ def test_occupancy_and_own_time_flags_without_paired_step():
     assert view.view_model(m)["pert"]["kernels"]["attn"]["flag_reasons"] == reasons["attn"]
     text = summary.render_text(report)
     assert "not measured" in text and "attn (occupancy_changed)" in text and "None µs" not in text
+
+
+def test_missing_or_invalid_samples_do_not_imply_a_timing_delta():
+    from ctamap import perturb, summary
+
+    m = small_map()
+    p = m["perturbation"] = perturb.compare(
+        {"a": [1000, 2000], "b": [1000, None], "c": [1000]},
+        {"a": [2100], "b": [2000, float("nan")], "c": [2000]},
+        [5000, 6000], [5500], own_unstamped={"c": [300]})
+    json.dumps(p, allow_nan=False)
+    assert not p["flagged"] and "delta_us" not in p["step"]
+    assert "unequal counts" in summary.render_text(summary.summarize(m))
+    rows = view.view_model(m)["pert"]["kernels"]
+    assert rows["a"]["unstamped_us"] == 1.5 and "delta_pct" not in rows["a"]
+    assert rows["b"]["n"] == [1, 1] and "delta_pct" not in rows["b"]
+    assert rows["c"]["own_sample_issue"] == "missing pass"

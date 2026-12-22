@@ -615,7 +615,7 @@ function notesHTML(){
  if(hasStep(p)){const s=p.step;h+="<p><b>Perturbation</b>: step unstamped <b>"+f2(s.unstamped_us)+
   " µs</b>, stamped "+f2(s.stamped_us)+" µs ("+(s.delta_pct==null?"-":(s.delta_pct>0?"+":"")+
   esc(s.delta_pct)+"%")+").</p>";}
- else h+="<p class='warn'>No paired step measurements.</p>";
+ else h+="<p class='warn'>No paired step measurements. "+sampleInfo(p?.step)+"</p>";
  if(p?.flagged?.length)h+="<p class='warn'>Flagged (timing threshold "+esc(p.threshold_pct)+"% or occupancy change): "+flagLabels(p)+"</p>";
  if(D.note)h+="<p class='muted'>"+esc(D.note)+"</p>";
  let ax=D.axis_ref?"Time axis: 0 = "+esc(D.axis_ref)+"'s first stamp; this view starts at "+f2(D.shift)+" µs":
@@ -661,9 +661,9 @@ function tables(){
    ["work","handoff","skew","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
  const p=D.pert;
  if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Kernel overhead<span class='sub'>CUPTI, median</span></h3>"+
-  "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>unstamped µs</th><th>stamped µs</th><th>Δ µs</th><th>Δ %</th>"+
+  "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>samples (before → after)</th><th>unstamped µs</th><th>stamped µs</th><th>Δ µs</th><th>Δ %</th>"+
   "<th>own delta %</th><th>regs</th><th>occupancy</th></tr>"+ks.map(([k,v])=>{const cg=v.codegen||{};return "<tr"+(v.flag?
-  " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+(v.unstamped_us?.toFixed(3)??"—")+"</td><td>"+
+  " class='warn'":"")+"><td>"+esc(k)+"</td><td>"+(v.stamped?"yes":"no")+"</td><td>"+sampleInfo(v)+"</td><td>"+(v.unstamped_us?.toFixed(3)??"—")+"</td><td>"+
   (v.stamped_us?.toFixed(3)??"—")+"</td><td>"+signed(v.delta_us,3)+"</td><td>"+signed(v.delta_pct,2)+"</td><td>"+(v.own_delta_pct==null?"-":esc(v.own_delta_pct))+
   "</td><td>"+(cg.regs?esc(cg.regs.join(" → ")):"-")+
   "</td><td>"+(cg.occupancy?esc(cg.occupancy.join(" → ")):"-")+"</td></tr>";}).join("")+"</table></div>";}
@@ -1163,7 +1163,7 @@ function hist(h,col,lab){if(!h)return "";const c=h.c,mx=Math.max(1,...c),W=380,H
   "<text x='"+W/2+"' y='"+(H+11)+"' font-size='10' text-anchor='middle' fill='currentColor' opacity='.6'>"+lab+"</text></svg>";return s;}
 const nlink=i=>"<a class='lnk' data-node='"+i+"'>"+esc(D.nodes[i].name)+"</a>";
 const signed=(v,d)=>Number.isFinite(v)?(v>0?"+":"")+v.toFixed(d):"—";
-function hasStep(p){return Number.isFinite(p?.step?.unstamped_us)&&Number.isFinite(p.step.stamped_us);}
+function hasStep(p){return !p?.step?.sample_issue&&Number.isFinite(p?.step?.unstamped_us)&&Number.isFinite(p.step.stamped_us);}
 function flagLabels(p){
  const labels={own_delta_pct:"own time",delta_pct:"duration",occupancy_changed:"occupancy"};
  return p.flagged.map(k=>{
@@ -1171,12 +1171,18 @@ function flagLabels(p){
   return esc(k)+(why?.length?" ("+why.map(r=>esc(labels[r]??r)).join(", ")+")":" (flagged)");
  }).join("; ");
 }
+function sampleInfo(v){
+ if(!v)return "";
+ const info=[v.n?.join(" → "),v.sample_issue,v.own_sample_issue&&"own: "+v.own_sample_issue];
+ return esc(info.filter(Boolean).join(" · "));
+}
 function kernelTiming(n){
  const ks=D.pert?.kernels||{};
  const key=[n.name,n.kernel,n.kind].find(k=>k!=null&&Object.hasOwn(ks,k));
  const v=key==null?null:ks[key],a=v?.unstamped_us,b=v?.stamped_us;
  if(!Number.isFinite(a)||!Number.isFinite(b))
   return "<p class='muted'>Kernel overhead · "+(!v?"No paired CUPTI timings":a==null?"Missing baseline":"Missing instrumented run")+"</p>";
+ if(v.sample_issue)return "<p>Kernel medians · "+a.toFixed(3)+" → "+b.toFixed(3)+" µs · "+sampleInfo(v)+"</p>";
  const delta=v.delta_us??(b-a),pct=a>0?(v.delta_pct??100*delta/a):null;
  const hint="Median CUPTI duration · "+key+(v.n?" · samples "+v.n.join(" → "):"");
  return '<p title="'+esc(hint)+'"><b>'+(v.stamped===false?"Control":"Kernel overhead")+"</b> · "+

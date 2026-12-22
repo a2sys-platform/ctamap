@@ -10,15 +10,36 @@ Rule: never present stamped µs as the decision number; decide on the unstamped 
 """
 from __future__ import annotations
 
+from math import isfinite
 from statistics import median
 from typing import Mapping, Optional, Sequence
 
 DEFAULT_THRESHOLD_PCT = 5.0
 
 
-def _med(xs) -> Optional[float]:
-    xs = [float(x) for x in xs if x is not None]
-    return float(median(xs)) if xs else None
+def _durations(before, after, *, own=False):
+    """Keep the two observed medians, but never infer a matched delta from incomplete samples."""
+    def valid(xs):
+        values = (float(x) for x in xs if x is not None)
+        return [x for x in values if isfinite(x) and (x >= 0 if own else x > 0)]
+
+    groups = [valid(before), valid(after)]
+    counts = list(map(len, groups))
+    row = {"n": counts}
+    for label, xs in zip(("unstamped_us", "stamped_us"), groups):
+        row[label] = round(median(xs) / 1000, 3) if xs else None
+    if counts != [len(before), len(after)]:
+        row["sample_issue"] = "invalid or missing durations"
+    elif not all(counts):
+        row["sample_issue"] = "missing pass"
+    elif counts[0] != counts[1]:
+        row["sample_issue"] = "unequal counts"
+    else:
+        a, b = map(median, groups)
+        row["delta_us"] = round((b - a) / 1000, 3)
+        if a:
+            row["delta_pct"] = round(100 * (b - a) / a, 2)
+    return row
 
 
 def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequence[float]],
@@ -37,19 +58,12 @@ def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequ
     flagged = []
     noise = []
     for k in sorted(set(unstamped) | set(stamped)):
-        a, b = _med(unstamped.get(k, ())), _med(stamped.get(k, ()))
-        row = {"stamped": k in sk, "unstamped_us": None if a is None else round(a / 1000.0, 3),
-               "stamped_us": None if b is None else round(b / 1000.0, 3), "n": [len(unstamped.get(k, ())),
-                                                                             len(stamped.get(k, ()))]}
-        oa = _med((own_unstamped or {}).get(k, ()))
-        ob = _med((own_stamped or {}).get(k, ()))
-        if oa and ob is not None:
-            row["own_unstamped_us"] = round(oa / 1000.0, 3)
-            row["own_stamped_us"] = round(ob / 1000.0, 3)
-            row["own_delta_pct"] = round(100.0 * (ob - oa) / oa, 2)
-        if a and b is not None:
-            row["delta_us"] = round((b - a) / 1000.0, 3)
-            row["delta_pct"] = round(100.0 * (b - a) / a, 2)
+        row = _durations(unstamped.get(k, ()), stamped.get(k, ()))
+        row["stamped"] = k in sk
+        if k in (own_unstamped or {}) or k in (own_stamped or {}):
+            own = _durations((own_unstamped or {}).get(k, ()), (own_stamped or {}).get(k, ()), own=True)
+            row.update(("own_" + name, value) for name, value in own.items())
+        if "delta_pct" in row and "own_sample_issue" not in row:
             if k in sk:
                 row["flag"] = abs(row.get("own_delta_pct", row["delta_pct"])) > threshold_pct
                 if row["flag"]:
@@ -65,12 +79,7 @@ def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequ
                 if k not in flagged:
                     flagged.append(k)
         kern[k] = row
-    a, b = _med(step_unstamped), _med(step_stamped)
-    step = {"unstamped_us": None if a is None else round(a / 1000.0, 3),
-            "stamped_us": None if b is None else round(b / 1000.0, 3), "n": [len(step_unstamped), len(step_stamped)]}
-    if a and b is not None:
-        step["delta_us"] = round((b - a) / 1000.0, 3)
-        step["delta_pct"] = round(100.0 * (b - a) / a, 2)
+    step = _durations(step_unstamped, step_stamped)
     return {"threshold_pct": threshold_pct, "step": step, "kernels": kern, "flagged": flagged,
             "unstamped_noise_pct": round(median(noise), 2) if noise else None,
             "note": "decide on step.unstamped_us; stamped times explain only"}
