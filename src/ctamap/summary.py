@@ -242,7 +242,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                       "full_bin_mean": {lab: stats.get(lab, {}).get("full_bin_mean") for lab in cmean},
                       "full_bin_pct": {lab: stats.get(lab, {}).get("full_bin_pct", 0) for lab in cmean},
                       "interval_ns": cnt.get("interval_ns"),
-                      **evidence(cnt)} if cnt else None),
+                      **evidence(cnt, ranks=m.get("rank_counters"))} if cnt else None),
         "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),

@@ -65,7 +65,7 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # ------------------------------------------------------------------------------------------- timeline (CPU)
 
 
-def evidence(c: Mapping) -> dict:
+def evidence(c: Mapping, *, ranks: Optional[Mapping] = None) -> dict:
     """Shared provenance for summaries and viewers; missing provenance is not same-pass proof."""
     meta = c.get("meta") or {}
     capture_pass = c.get("pass", meta.get("pass", "unknown"))
@@ -85,13 +85,27 @@ def evidence(c: Mapping) -> dict:
         else:
             warnings.append("Counter alignment has not been validated.")
     metrics = dict(zip(c.get("labels") or [], c.get("metrics") or []))
+    incompatible = {}
+    scope = meta.get("scope", "device")
+    for rank, strip in (ranks or {}).items():
+        if not strip.get("samples"):
+            continue
+        sources = dict(zip(strip.get("labels") or [], strip.get("metrics") or []))
+        remote_scope = (strip.get("meta") or {}).get("scope", "device")
+        for label in strip.get("labels") or []:
+            if label in c.get("labels", []) and (not metrics.get(label) or metrics[label] != sources.get(label)
+                                                  or scope != remote_scope):
+                incompatible.setdefault(label, {})[str(rank)] = {"metric": sources.get(label), "scope": remote_scope}
+    if incompatible:
+        warnings.append("Rank ranges omitted for different or unknown metrics or scopes: " + ", ".join(incompatible))
     if "hmma" in (metrics.get("tensor_pct") or ""):
         warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
-    return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+    return {"metrics_by_label": metrics, "pass": capture_pass, "scope": scope,
+            "incompatible_rank_metrics": incompatible,
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "compute_metrics": _compute_metrics(c, metrics),
             "missing_metrics": missing, "warnings": warnings}

@@ -180,7 +180,7 @@ class Overlay:
     def __init__(self, m: Mapping):
         c = MI.local_counters(m) or {}
         from .counters import evidence
-        self.evidence = evidence(c)
+        self.evidence = evidence(c, ranks=m.get("rank_counters"))
         self.me = Strips(c) if c.get("samples") else None
         self.labels = self.me.labels if self.me else []
         self.interval_ns = c.get("interval_ns")
@@ -210,8 +210,10 @@ class Overlay:
             per = {r: s.stats(ivs) or {} for r, s in self.ranks.items()}
             rk = {}
             for lab in self.labels:
+                if lab in self.evidence["incompatible_rank_metrics"]:
+                    continue
                 vals = [(v[lab]["mean"], r) for r, v in per.items() if lab in v]
-                if vals:
+                if len(vals) >= 2:
                     lo, hi = min(vals), max(vals)
                     rk[lab] = {"lo": lo[0], "hi": hi[0], "lo_rank": int(lo[1]), "hi_rank": int(hi[1]),
                                "n": len(vals)}

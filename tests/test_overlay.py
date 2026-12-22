@@ -327,3 +327,21 @@ def test_local_pm_requires_explicit_rank_not_matching_device_ordinal():
     for consumer in (overlay.Overlay, summary.summarize, view.view_model, perfetto.to_trace):
         with pytest.raises(ValueError, match="counter device mismatch"):
             consumer(m)
+
+
+def test_rank_range_requires_same_underlying_metric_and_scope():
+    from ctamap import view
+    m = synth()
+    other = m["rank_counters"]["1"]
+    other["metrics"][2] = "sm__pipe_tensor_op_hmma_cycles_active"
+    ov = overlay.Overlay(m)
+    row = ov.over([(0, 10)])
+    assert "tensor_pct" in row["counters"] and "tensor_pct" not in row["ranks"]
+    assert row["ranks"]["dram_read_pct"]["n"] == 2
+    for e in (ov.meta(), summary.summarize(m)["counters"], view.view_model(m)["counters"]["evidence"]):
+        assert e["incompatible_rank_metrics"]["tensor_pct"]["1"]["metric"] == other["metrics"][2]
+        assert any("Rank ranges omitted" in warning for warning in e["warnings"])
+    other["metrics"] = []
+    assert not overlay.Overlay(m).over([(0, 10)])["ranks"]
+    other.update(metrics=list(LABELS), meta={"scope": "sm"})
+    assert not overlay.Overlay(m).over([(0, 10)])["ranks"]

@@ -164,7 +164,7 @@ def _merge_unrecorded(node: Mapping, jobs: list) -> list:
              "note": f"roles from the {rec['n']} CTAs with warp records"}]
 
 
-def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
+def _strip_order(c: Optional[Mapping], *, ranks: Optional[Mapping] = None) -> Optional[dict]:
     """Counter strips with DRAM read first (Figure 5: the HBM strip right under the kernels)."""
     if not c or not c.get("labels"):
         return c or None
@@ -173,7 +173,7 @@ def _strip_order(c: Optional[Mapping]) -> Optional[dict]:
     order = [labs.index(x) for x in first] + [i for i, x in enumerate(labs) if x not in first]
     out = dict(c)
     from .counters import evidence
-    out["evidence"] = evidence(c)
+    out["evidence"] = evidence(c, ranks=ranks)
     out["labels"] = [labs[i] for i in order]
     if c.get("metrics") and len(c["metrics"]) == len(labs):
         out["metrics"] = [c["metrics"][i] for i in order]
@@ -238,7 +238,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         if e[0] in idx and e[1] in idx:
             preds.setdefault(idx[e[1]], []).append(idx[e[0]])
     colors = kind_colors(m, whole)
-    ctr = _strip_order(MI.local_counters(m))
+    ctr = _strip_order(MI.local_counters(m), ranks=m.get("rank_counters"))
     starts = None
     if ctr and ctr.get("samples"):
         ctr = dict(ctr)
