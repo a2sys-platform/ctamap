@@ -491,8 +491,15 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
 #define CTAMAP_LOOP_BEGIN() unsigned ctamap_count_ = 0
 #define CTAMAP_ITERATION() const unsigned ctamap_iter_ = ctamap_count_; \
   if (ctamap_count_ != ~0u) ++ctamap_count_
-#define CTAMAP_ITER(name) do { if (ctamap_iter_ < CTAMAP_LOOP_CAP) { \
-  CTAMAP_PHASE_AT(name##0, CTAMAP_LOOP_WIDTH * ctamap_iter_); } } while (0)
+// Loop.defines lays out contiguous repeats before loop_tail. Prove the offset
+// fits once at compile time instead of checking each indexed phase twice.
+#define CTAMAP_ITER(name) do {                                                                       \
+  static_assert(ctamap_ph_##name##0 + (CTAMAP_LOOP_CAP - 1) * CTAMAP_LOOP_WIDTH < ctamap_ph_loop_tail, \
+                "ctamap: iteration mark exceeds loop layout");                                       \
+  CTAMAP_ON_(if (ctamap_iter_ < CTAMAP_LOOP_CAP)                                                     \
+    ctamap::phase(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name##0 + CTAMAP_LOOP_WIDTH * ctamap_iter_,  \
+                  ctamap::now(ctamap_buf)));                                                         \
+} while (0)
 #define CTAMAP_LOOP_END() do { \
   if (ctamap_count_ > CTAMAP_LOOP_CAP) { CTAMAP_PHASE(loop_tail); } \
   CTAMAP_ON_(if (ctamap_s.ln == 27 || ctamap_s.ln == 28) { \
