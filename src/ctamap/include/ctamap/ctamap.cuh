@@ -356,10 +356,11 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_PHASE_AFTER(name, dep) \
   CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now_after(dep, ctamap_buf)))
 // phase number (ctamap_ph_<name0> + i) for a runtime i: names declared consecutively (arrive0, arrive1, ...)
-#define CTAMAP_PHASE_AT(name0, i)                                                                  \
-  CTAMAP_ON_(const unsigned ctamap_l_ = 1u + (unsigned)(ctamap_ph_##name0) + (unsigned)(i);        \
-             if (ctamap_l_ >= 5 && ctamap_l_ < (unsigned)ctamap_ph__end_)                                       \
-                 ctamap::phase(ctamap_buf, ctamap_s, ctamap_l_, ctamap::now(ctamap_buf)))
+#define CTAMAP_PHASE_AT(name0, i)                                                                    \
+  CTAMAP_ON_(const unsigned long long ctamap_i_ = (unsigned long long)(i);                           \
+             if (ctamap_i_ < (unsigned)(ctamap_ph__end_ - ctamap_ph_##name0))                        \
+               ctamap::phase(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name0 + (unsigned)ctamap_i_,     \
+                             ctamap::now(ctamap_buf)))
 // guarded forms for loops: the mark (and its clock read) runs only where cond is true; cond must be warp-uniform.
 // FIRST once: CTAMAP_PHASE_IF(x, i == 0); LAST once: CTAMAP_PHASE_IF(x, i == n - 1); sampled ACC every 4th pass:
 // CTAMAP_ACC_BEGIN_IF(x, (i & 3) == 0) ... CTAMAP_ACC_END_IF(x, (i & 3) == 0) (the record's count says how many).
