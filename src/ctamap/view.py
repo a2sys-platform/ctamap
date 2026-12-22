@@ -273,10 +273,21 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
                     phases = phase_spans(n, c)
                     ph = {lane: [[p, _r(a), _r(b)] for p, a, b in d["spans"]]
                           for lane, d in phases.items()}
-                    missing = {lane: [p for p, a, b in d["spans"]
-                                      if p != "waited" and b > a and not pm.contains_bin(a, b)]
-                               for lane, d in phases.items()} if pm else {}
-                    reps.append({"no_full_sample": missing,
+                    missing, partial = {}, {}
+                    for lane, data in phases.items() if pm else ():
+                        missing[lane] = []
+                        for phase, a, b in data["spans"]:
+                            if phase == "waited" or b <= a:
+                                continue
+                            if not pm.contains_bin(a, b):
+                                missing[lane].append(phase)
+                                continue
+                            means = []
+                            counter_means(ctr, a, b, starts, full_mean=means, windows=pm)
+                            absent = [label for label, mean in zip(ctr["labels"], means) if mean is None]
+                            if absent:
+                                partial.setdefault(lane, {})[phase] = absent
+                    reps.append({"no_full_sample": missing, "missing_metrics": partial,
                                  "cta": c, "sm": r[1], "s": _r(r[2]), "w": _r(r[3]), "m": _r(r[4]), "e": _r(r[5]),
                                  "cs": _r(cw.get("start")), "ce": _r(cw.get("end")), "ls": _r(ld.get("start")),
                                  "le": _r(ld.get("end")), "lroles": ld.get("roles", []),
@@ -1114,7 +1125,9 @@ function draw(){
  document.body.setAttribute("data-h",String(Math.ceil($("content").getBoundingClientRect().bottom+window.scrollY)));  // PNG export height
 }
 function partialPM(rp,lane,p){
- return rp.no_full_sample?.[lane]?.includes(p)?" · no full PM sample":"";
+ if(rp.no_full_sample?.[lane]?.includes(p))return " · no full PM sample";
+ const absent=rp.missing_metrics?.[lane]?.[p];
+ return Array.isArray(absent)?" · no full PM sample: "+absent.map(slab).join(", "):"";
 }
 function nodeTip(n){return laneText(n)+"\n"+n.name+" ("+n.kind+")\n"+f2(n.e-n.s)+" µs ["+axisTime(n.s)+", "+axisTime(n.e)+"], "+n.nt+
  (n.source==="cupti"?"\nOPAQUE: CUPTI interval only":n.opaque?"\nOPAQUE: no named phases":"")+(n.flag?"\nPERTURBED":"")+"\nclick: details";}
@@ -1229,8 +1242,8 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   if(rp.cta<0)rows.push(["kernel interval (CUPTI)",rp.e-rp.s,n.color]);
   ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm)+
    " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}
- if(n.jobs.some(j=>j.reps.some(r=>Object.values(r.no_full_sample||{}).some(v=>v.length))))
-  ph+="<p class='muted'>* No full device sample inside the phase after any stamp-clock margin. Adjacent work may contribute.</p>";
+ if(n.jobs.some(j=>j.reps.some(r=>Object.keys(r.missing_metrics||{}).length||Object.values(r.no_full_sample||{}).some(v=>v.length))))
+  ph+="<p class='muted'>* At least one metric lacks a full device sample after the stamp-clock margin. Hover for details.</p>";
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
  if(n.flow){
   const f=n.flow, lines=[];

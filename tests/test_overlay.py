@@ -223,3 +223,18 @@ def test_full_bin_time_is_per_metric_and_matches_view():
     assert c["tensor_pct"]["mean"] == 66
     assert full == [40, 0]
     assert ov.over([(0, 5), (6, 11)])["counters"]["tensor_pct"]["full_bin_pct"] == 20
+
+
+def test_full_sample_for_one_metric_does_not_certify_another():
+    from ctamap import view
+
+    m = synth()
+    for sample in m["counters"]["samples"]:
+        sample[-1] = None
+    rep = view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]
+    assert "main" not in rep["no_full_sample"]["compute"]
+    assert rep["missing_metrics"]["compute"]["main"] == ["tensor_pct"]
+    lanes = overlay.launch_detail(m, "l0.gemm")["jobs"][0]["lanes"]
+    main = next(r for lane in lanes if lane["lane"] == "compute" for r in lane["rows"] if r["phase"] == "main")
+    assert "tensor_pct" not in main["counters"]
+    assert main["counters"]["dram_read_pct"]["full_bin_mean"] is not None
