@@ -62,6 +62,13 @@ def compare(unstamped: Mapping[str, Sequence[float]], stamped: Mapping[str, Sequ
         row["stamped"] = k in sk
         if k in (own_unstamped or {}) or k in (own_stamped or {}):
             own = _durations((own_unstamped or {}).get(k, ()), (own_stamped or {}).get(k, ()), own=True)
+            if "sample_issue" not in own:
+                if "sample_issue" in row or own["n"] != row["n"]:
+                    own["sample_issue"] = "not matched to launch durations"
+                    own.pop("delta_us", None)
+                    own.pop("delta_pct", None)
+                elif "delta_pct" not in own:
+                    own["sample_issue"] = "zero baseline; percentage undefined"
             row.update(("own_" + name, value) for name, value in own.items())
         if "delta_pct" in row and "own_sample_issue" not in row:
             if k in sk:

@@ -229,6 +229,10 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                   if clk else None),
         "warp_clock": info.phase_clock_evidence(m),
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
+                          "sample_issues": {
+                              k: {key: v[key] for key in ("sample_issue", "own_sample_issue") if key in v}
+                              for k, v in (pert.get("kernels") or {}).items()
+                              if "sample_issue" in v or "own_sample_issue" in v},
                           "flag_reasons": {k: v["flag_reasons"] for k, v in (pert.get("kernels") or {}).items()
                                            if v.get("flag_reasons")},
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
@@ -314,6 +318,12 @@ def render_text(s: Mapping) -> str:
                  + (f", delta {delta}%" if delta is not None else ""))
     else:
         L.append("perturbation: not measured for both step passes")
+    issues = (pt or {}).get("sample_issues", {})
+    if issues:
+        L.append(f"  incomplete kernel comparisons: {len(issues)}; " + "; ".join(
+            f"{k}: " + ", ".join(("own: " if key == "own_sample_issue" else "") + msg
+                                 for key, msg in reasons.items())
+            for k, reasons in list(issues.items())[:5]))
     if pt and pt.get("flagged_kernels"):
         reasons = pt.get("flag_reasons", {})
         L.append("  flagged kernels: " + ", ".join(

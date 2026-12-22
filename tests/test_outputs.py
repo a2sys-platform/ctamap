@@ -303,3 +303,21 @@ def test_missing_or_invalid_samples_do_not_imply_a_timing_delta():
     assert rows["a"]["unstamped_us"] == 1.5 and "delta_pct" not in rows["a"]
     assert rows["b"]["n"] == [1, 1] and "delta_pct" not in rows["b"]
     assert rows["c"]["own_sample_issue"] == "missing pass"
+
+
+def test_consumer_overhead_needs_matched_producer_and_nonzero_own_reference():
+    from ctamap import cupti, perturb, summary
+
+    steps = [{"a": (0, 10), "c": (1, 30)}, {"a": (0, 5), "b": (1, 15), "c": (2, 30)}]
+    own = cupti.own_durations(steps, ["a", "b", "c"])
+    assert own["c"] == [None, 15]
+    p = perturb.compare(
+        dict(c=[29, 28], x=[12, 12], y=[15]), dict(c=[40, 40], x=[22, 22], y=[45]),
+        own_unstamped=dict(c=own["c"], x=[10], y=[0]), own_stamped=dict(c=[15, 15], x=[20], y=[10]))
+    assert not p["flagged"]
+    for row in p["kernels"].values():
+        assert row["own_sample_issue"] and "own_delta_pct" not in row
+    assert p["kernels"]["y"]["own_delta_us"] == .01
+    report = summary.summarize(dict(small_map(), perturbation=p))
+    assert set(report["perturbation"]["sample_issues"]) == {"c", "x", "y"}
+    assert "own: zero baseline" in summary.render_text(report)
