@@ -233,11 +233,18 @@ def test_stop_permission_error_requires_confirmed_child_exit(monkeypatch, exited
 @pytest.mark.parametrize("failure", [False, True])
 def test_manual_pm_windows_share_worker_and_keep_clock_gaps(tmp_path, monkeypatch, failure):
     from ctamap import counters, native_inject
-    monkeypatch.setattr(native_inject, 'child_env', lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
+    def prepare(run):
+        assert worker_launched
+        (tmp_path/'env-ready').touch()
+        return dict(os.environ, CTAMAP_RUN_DIR=run)
+
+    worker_launched = False
+    monkeypatch.setattr(native_inject, 'child_env', prepare)
     worker = tmp_path/'worker.py'
     worker.write_text("""import json, pathlib, sys, time
 for i, folder in enumerate([sys.argv[1], sys.argv[7]]):
     d = pathlib.Path(folder)
+    while not (d.parent.parent/'env-ready').exists(): time.sleep(.002)
     (d/'pm-ready').touch()
     while not (d/'arm').exists(): time.sleep(.002)
     if i and sys.argv[8]=='True':
@@ -269,6 +276,8 @@ for i in range(2):
     original = subprocess.Popen
     def launch(argv, **kwargs):
         if argv[1:3] == ['-m', 'ctamap.counter_capture']:
+            nonlocal worker_launched
+            worker_launched = True
             argv = [sys.executable, str(worker), *argv[3:], str(failure)]
         return original(argv, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', launch)
@@ -283,7 +292,7 @@ for i in range(2):
     else:
         assert rc == 0 and len(report['counters']['windows']) == 2
         stages = report['parent_wall_ns']
-        assert all(stages[k] > 0 for k in ('pm_drain', 'pm_combine', 'command_exit'))
+        assert all(stages[k] > 0 for k in ('collector_env', 'pm_ready_wait', 'pm_drain', 'pm_combine', 'command_exit'))
         assert 'map_build' not in stages
         t = counters.load_capture(run/'counters-device-0.json', 0)
         assert t.strips(1000, 6000)['samples'] == [[0, 1, 0], [5, 6, 1]]

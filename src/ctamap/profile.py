@@ -238,10 +238,17 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 [sys.executable, "-m", "ctamap.counter_capture", str(windows[0]),
                  ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus, *capacity],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            pm_wait("pm-ready", 120, windows[0])
         elapsed("prepare")
+        # Build the injection library while the PM worker initializes. Neither
+        # startup cost should consume the target command's warm-up delay.
+        env = injected_env(run)
+        elapsed("collector_env")
+        if pm_proc is not None:
+            pm_wait("pm-ready", 120, windows[0])
+            elapsed("pm_ready_wait")
+        remaining()
         command_start = time.monotonic()
-        proc = subprocess.Popen(list(cmd), env=injected_env(run), stdout=None if wait else log,
+        proc = subprocess.Popen(list(cmd), env=env, stdout=None if wait else log,
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
         if not manual:
             while proc.poll() is None:
