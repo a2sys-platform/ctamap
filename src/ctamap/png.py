@@ -123,7 +123,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     from matplotlib.patches import Patch, Rectangle
 
     from .overlay import phase_spans
-    from .view import _merge_unrecorded, _strip_order, launch_lanes
+    from .view import _merge_unrecorded, _strip_order, launch_lanes, role_label
 
     span = float(m.get("span_us") or 0.0)
     t0, t1 = (float(window[0]), float(window[1])) if window else (-0.005 * span, 1.005 * span)
@@ -132,28 +132,29 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     # ------------------------------------------------------------------ layout: launches packed into rows by time
     lanes, lane_of = launch_lanes(m)
-    groups, jobs = [[] for _ in lanes], {}
-    for n in m.get("nodes", []):
-        cs = [c for c in n.get("ctas", []) if c[2] is not None and c[5] is not None]
-        if not cs:
-            continue
-        a, b = min(c[2] for c in cs), max(c[5] for c in cs)
-        if vis(a, b):
-            groups[lane_of[n["name"]]].append((a, b, n["name"]))
-            jobs[n["name"]] = _merge_unrecorded(n, MI.cta_jobs(n))[:6]
+    groups, jobs = {}, {}
+    for name, n in nodes.items():
+        for k, j in enumerate(_merge_unrecorded(n, MI.cta_jobs(n))):
+            a, b = j["first_start"], j["last_end"]
+            if vis(a, b):
+                key = (name, k)
+                jobs[key] = j
+                groups.setdefault((role_label(n, j), lane_of[name]), []).append((a, b, key))
     row_of, row_labels = {}, []
-    for lane, group in zip(lanes, groups):
+    for (role, lane_id), group in sorted(groups.items()):
         packed, count = _pack(group, tracks)
-        row_of.update({name: len(row_labels) + r for name, r in packed.items()})
-        pid = lane["pid"]
-        row_labels.extend([lane["label"] + (f"\nPID {pid}" if pid is not None else "")] * count)
-    nrows = len(row_labels)
+        row_of.update({key: len(row_labels) + r for key, r in packed.items()})
+        lane = lanes[lane_id]
+        label = role
+        if lane["device"] is not None or lane["stream"] is not None:
+            label += "\n" + lane["label"]
+        if lane["pid"] is not None:
+            label += f" · PID {lane['pid']}"
+        row_labels.extend([label] * count)
     NAME_H, JOB_H, GAP = 1.0, 1.35, 0.35
-    row_top, y = [], 1.3  # the critical-path ribbon sits above row 0
-    for r in range(nrows):
-        row_top.append(y)
-        nj = max((len(jobs[k]) for k, rr in row_of.items() if rr == r), default=1)
-        y += NAME_H + nj * JOB_H + GAP
+    nrows = len(row_labels)
+    row_top = [1.3 + r * (NAME_H + JOB_H + GAP) for r in range(nrows)]
+    y = 1.3 + nrows * (NAME_H + JOB_H + GAP)
     lanes_h = max(y, 2.5)
     # counter strips: near-zero ones (max < 1 % in the view) are listed, not drawn
     cnt = _strip_order(m.get("counters")) or {}
@@ -193,45 +194,45 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     on_path = {}
     for s in m.get("path", []):
         on_path.setdefault(s["node"], []).append(s["cta"])
-    for name, r in row_of.items():
+    for key, r in row_of.items():
+        name, j = key[0], jobs[key]
         n = nodes[name]
         col = _color(n.get("kind", name))
-        y0 = row_top[r] + NAME_H
+        yy = row_top[r] + NAME_H
         pcs = list(dict.fromkeys(on_path.get(name, [])))
-        for k, j in enumerate(jobs[name]):
-            yy = y0 + k * JOB_H
-            ids = set(j["ids"])
-            if j["first_waited"] > j["first_start"]:
-                ax.add_patch(Rectangle((j["first_start"], yy), j["first_waited"] - j["first_start"], 1.0,
-                                       color="#e3e3e3", lw=0, zorder=1))
-            ax.add_patch(Rectangle((j["first_waited"], yy), j["last_end"] - j["first_waited"], 1.0, color=col,
-                                   alpha=0.3, lw=0, zorder=1))
-            for c in pcs:
-                if c in ids or (k == len(jobs[name]) - 1 and (name, c) not in rowy):
-                    rowy.setdefault((name, c), yy)
-            for c in [c for c in pcs if c in ids]:
-                ps = phase_spans(n, c)
-                comp = [x for x in (ps.get("compute") or {}).get("spans", []) if x[0] != "waited"]
-                if any(p not in MI.BASE_PHASES for p, _, _ in comp):
-                    for p, a, b in comp:
-                        if b <= a or not vis(a, b):
-                            continue
-                        ax.add_patch(Rectangle((a, yy), b - a, 0.72, color=_phase_color(p), lw=0, zorder=3))
-                        if tw(p, 6) < (b - a) * 0.95:
-                            ax.text(a + 0.004 * W * 0.2, yy + 0.4, p, fontsize=6, va="center", ha="left",
-                                    color="#111", zorder=6, clip_on=True)
-                    for p, a, b in [x for x in (ps.get("loader") or {}).get("spans", []) if x[0] != "waited"]:
-                        if b > a and vis(a, b):
-                            ax.add_patch(Rectangle((a, yy + 0.76), b - a, 0.24, color=_phase_color(p), lw=0,
-                                                   zorder=3))
+        ids = set(j["ids"])
+        if j["first_waited"] > j["first_start"]:
+            ax.add_patch(Rectangle((j["first_start"], yy), j["first_waited"] - j["first_start"], 1.0,
+                                   color="#e3e3e3", lw=0, zorder=1))
+        ax.add_patch(Rectangle((j["first_waited"], yy), j["last_end"] - j["first_waited"], 1.0, color=col,
+                               alpha=0.3, lw=0, zorder=1))
+        for c in pcs:
+            if c in ids:
+                rowy[name, c] = r
+        for c in [c for c in pcs if c in ids]:
+            ps = phase_spans(n, c)
+            comp = [x for x in (ps.get("compute") or {}).get("spans", []) if x[0] != "waited"]
+            if any(p not in MI.BASE_PHASES for p, _, _ in comp):
+                for p, a, b in comp:
+                    if b <= a or not vis(a, b):
+                        continue
+                    ax.add_patch(Rectangle((a, yy), b - a, 0.72, color=_phase_color(p), lw=0, zorder=3))
+                    if tw(p, 6) < (b - a) * 0.95:
+                        ax.text(a + 0.004 * W * 0.2, yy + 0.4, p, fontsize=6, va="center", ha="left",
+                                color="#111", zorder=6, clip_on=True)
+                for p, a, b in [x for x in (ps.get("loader") or {}).get("spans", []) if x[0] != "waited"]:
+                    if b > a and vis(a, b):
+                        ax.add_patch(Rectangle((a, yy + 0.76), b - a, 0.24, color=_phase_color(p), lw=0,
+                                               zorder=3))
     # ------------------------------------------------------------------ critical path
     prev = None
     labels_us = []
     for s in m.get("path", []):
-        yy = rowy.get((s["node"], s["cta"]))
-        if yy is None:
+        r = rowy.get((s["node"], s["cta"]))
+        if r is None:
             prev = None
             continue
+        yy = row_top[r] + NAME_H
         n = nodes.get(s["node"]) or {}
         a, b = s["start"], s["end"]
         if s.get("wait_producer") and vis(a - s["wait_producer"], a):
@@ -244,7 +245,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
             else:
                 ax.add_patch(Rectangle((a, yy - 0.06), b - a, 1.12, fill=False, hatch="////",
                                        ec=WAITC.get(s["kind"], "#999"), lw=0.6, zorder=5))
-            labels_us.append((b - a, a, b, row_of.get(s["node"])))
+            labels_us.append((b - a, a, b, r))
         if prev is not None and vis(prev[0], a):
             ax.plot([prev[0], a], [prev[1], yy + 0.5], color="#d62728", lw=0.7, zorder=5)
         prev = (b, yy + 0.5)
@@ -261,11 +262,11 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
         if _room(occ[r], xa, xa + w):
             ax.text(xa, row_top[r] + 0.55, t, fontsize=7, color="#d62728", fontweight="bold", va="center", zorder=7)
             occ[r].append((xa - 0.3 * w / max(len(t), 1), xa + w * 1.1))
-    spans = (span for group in groups for span in group)
-    for a, b, name in sorted(spans, key=lambda x: -(x[1] - x[0])):
-        r = row_of[name]
-        n = nodes[name]
-        full = f"{name}  [{MI.cta_count_text(n)}" + (f", {len(jobs[name])} jobs" if len(jobs[name]) > 1 else "") + "]"
+    spans = (span for group in groups.values() for span in group)
+    for a, b, key in sorted(spans, key=lambda x: -(x[1] - x[0])):
+        r = row_of[key]
+        name = key[0]
+        full = f"{name}  [{jobs[key]['n']} CTAs]" if not MI.is_cupti_only(nodes[name]) else name
         x0, x1 = max(a, t0), min(b, t1)
         for text in (full, name):
             w = tw(text, 7)
