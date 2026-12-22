@@ -53,8 +53,8 @@ layer index replaced by `*` (`l*.wo_a`, `layers.*.ffn.moe.w13`, `mtp*.wo_a`), to
 |---|---|
 | Where does the step's time go, what kind of fix does each piece need | `summary MAP` |
 | Path time / top segments / counters of kernel X only | `summary MAP --kernel RE` |
-| How much of the step is HBM nearly idle (per segment / kind too) | `summary MAP`: `dram_low`, column `rd<10%` |
-| HBM idle while nothing computes or the path waits (room to prefetch) | `summary MAP`: `hbm_idle_on_waits` |
+| How often are DRAM reads low (per segment / kind too) | `summary MAP`: `dram_low`, column `rd<10%` |
+| Low DRAM activity during compute gaps or path waits | `summary MAP`: `hbm_idle_on_waits` |
 | Which kernels on the path the map cannot see inside | `summary MAP`: `opaque`, `(opaque, CUPTI only)` on top segments |
 | One launch in detail (row groups, phases per lane, counters) | `summary MAP --launch KERNEL[:N]` |
 | Per-launch (per-layer) times of X: start, release, end, duration, CTAs, grid, on the path? | `launches MAP --kernel RE` (or `--name`, `--layer`) |
@@ -131,15 +131,15 @@ overlay_top_segments:
 overlay_phases (CTAs on the path; a phase runs from the previous mark to its own; ...):
   gemv_ws: 1 launches, 1 CTAs on the path; compute 4 warps (consumer), loader 1 warps (loader)
     compute mainloop        29.75   5/0     6/0    98/79    0/0    26/13    0/0     0/0
-hbm_idle_on_waits: 1.1 µs (1.6% of path) with DRAM read < 10% while no compute CTA works or the path waits, ...
+hbm_idle_on_waits: 1.1 µs (1.6% of path) with DRAM read < 10% (writes unknown) while no compute CTA works or the path waits, ...
 ```
 
 Two DRAM-idle figures answer two different questions; pick the one that matches yours:
 
 | Question | Read | Example 1 |
 |---|---|---|
-| How much of the step does HBM sit nearly idle, whatever runs? (is the step bandwidth-bound at all?) | `dram_low` (whole step), `rd<10%` column per segment / kind | 61.0 µs = 91 % of the step has low read bandwidth; check writes and individual phases before inferring a bottleneck |
-| How much HBM time is wasted while nothing computes or the path waits? (prefetch / overlap the next weights) | `hbm_idle_on_waits` (JSON key `hbm_idle`, `scope` says so) and its largest intervals | 1.1 µs: there is almost no such gap to fill |
+| How often is DRAM read traffic low? | `dram_low` (whole step), `rd<10%` column per segment / kind | 61.0 µs = 91 % of the step has low read bandwidth; check writes and individual phases before inferring a bottleneck |
+| Which waits have low DRAM traffic? | `hbm_idle_on_waits` (JSON key `hbm_idle`, `scope` says so) and its largest intervals | 1.1 µs: check coverage and writes before proposing prefetch |
 
 A small `hbm_idle_on_waits` does not mean HBM is busy: in example 1 it is 1.1 µs while DRAM read stays below 10 % for
 91 % of the step.
@@ -155,11 +155,11 @@ A small `hbm_idle_on_waits` does not mean HBM is busy: in example 1 it is 1.1 µ
   Low activity in the relevant compute pipes and HBM suggests checking dependency waits, instruction latency and
   parallelism, but cannot establish the cause without phase and dependency evidence.
 - `dram_low` and the `rd<10%` column: the share of the step (or of one segment / kind) with DRAM read below the
-  threshold, whatever ran. `hbm_idle_on_waits`: only the no-compute and path-wait times with DRAM read low, the time
-  the HBM could be streaming the next weights; its largest intervals name the path work around them (prefetch /
-  overlap candidates). `--hbm-low PCT` changes the threshold of both (default 10 %).
+  threshold, whatever ran. `hbm_idle_on_waits`: only compute gaps and path waits with both reads and writes low.
+  Check `covered_us` against `eligible_us`. With no write strip, `basis: read_only_proxy` cannot establish idle HBM.
+  `--hbm-low PCT` changes the threshold of both (default 10 %).
 - A wide `GPUs` range shows different measured activity. Check clock alignment, workload differences and phase marks before calling it rank skew; compare `rank_counters` in the viewer.
-- Phases shorter than one sample (2 µs) read their neighbours too; trust phases of several samples.
+- Phases shorter than one sample (see `interval_ns`) read their neighbours too; trust phases of several samples.
 
 ## Proposing
 

@@ -126,3 +126,31 @@ def test_process_local_stream_ids_cannot_create_cross_process_edges():
     assert [[r['name'] for r in step] for step in steps] == [['a', 'c'], ['b']]
     with pytest.raises(ValueError, match='multiple processes'):
         level0_map(rows, 'step', {})
+
+
+def test_two_adjacent_graph_replays_keep_separate_edges():
+    from ctamap.profile_build import steps_of
+    rows = [dict(kernel(str(node), 1, start, start + 10), pid=9, graph_node=node, correlation=replay)
+            for start, (replay, node) in enumerate([(1, 10), (1, 20), (2, 10), (2, 20)])]
+    _, groups = steps_of(rows, 20000)
+    assert [[r["correlation"] for r in group] for group in groups] == [[1, 1], [2, 2]]
+
+
+def test_missing_edges_leave_other_gpu_maps_available(tmp_path, monkeypatch):
+    from ctamap import profile_build as builder, summary, query, view, perfetto
+    import json
+    rows = [dict(kernel("slow", 1, 0, 100), pid=9), dict(kernel("fast", 2, 5, 90), pid=9)]
+    good = dict(kernel("good", 7, 1500, 2500), pid=10, device=5)
+    monkeypatch.setattr(builder, "records", lambda _: {0: rows, 5: [good]})
+    docs = {}
+    monkeypatch.setattr(builder, "outputs", lambda run, key, doc: docs.update({key: doc}))
+    with pytest.raises(ValueError, match="GPU 0"):
+        builder.main(["build", str(tmp_path)])
+    assert list(docs) == ["step.gpu5"]
+    doc = docs["step.gpu5"]
+    doc["counters"] = {"labels": ["fma_pct"], "samples": [[0, 1, 25]]}
+    assert query.map_head(doc)["rank"] is None
+    assert view.view_model(doc)["device"] == 5
+    assert "GPU 5" in json.dumps(perfetto.to_trace(doc))
+    text = summary.render_text(summary.summarize(doc))
+    assert "GPU 5" in text and "rank 0" not in text

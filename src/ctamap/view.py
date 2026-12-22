@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from bisect import bisect_right
 from typing import Mapping, Optional
 
@@ -106,7 +107,7 @@ def cta_stats(cs: list) -> Optional[dict]:
             "start": _q(start), "wait": _q(wait), "work": _q(work), "h_start": _hist(start), "h_work": _hist(work)}
 
 
-def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[list] = None) -> Optional[list]:
+def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[list] = None, *, coverage=None) -> Optional[list]:
     """Per counter strip (``c["labels"]`` order): [time-weighted mean %, max %] over [a, b], None where no sample
     overlaps. ``starts``: the samples' start times, sorted (pass them when calling per launch)."""
     if not c or not c.get("samples") or b <= a:
@@ -121,17 +122,17 @@ def counter_means(c: Optional[Mapping], a: float, b: float, starts: Optional[lis
         i += 1
         ov = min(b, r[1]) - max(a, r[0])
         if ov <= 0:
-            if b - a < 1e-9 or r[1] < a:
-                continue
-            ov = 1e-9  # a launch shorter than the sample, inside it
+            continue
         for q in range(nl):
             v = r[2 + q] if 2 + q < len(r) else None
-            if v is None:
+            if v is None or not math.isfinite(v):
                 continue
             acc[q] += float(v) * ov
             wt[q] += ov
             mx[q] = float(v) if mx[q] is None else max(mx[q], float(v))
     out = [[round(acc[q] / wt[q], 1), round(mx[q], 1)] if wt[q] > 0 else None for q in range(nl)]
+    if coverage is not None:
+        coverage.extend(round(100 * weight / (b - a), 3) for weight in wt)
     return out if any(x is not None for x in out) else None
 
 
@@ -225,6 +226,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                              "path_ctas": [c for c in dict.fromkeys(pcs) if c in ids]})
         ns = _r(min((r[2] for r in cs), default=0.0))
         ne = _r(max((r[5] for r in cs), default=0.0))
+        coverage = []
         nodes.append({"name": n["name"], "kind": n.get("kind", n["name"]), "kernel": MI.kernel_of(n),
                       "color": colors.get(n.get("kind", n["name"]), _color(n.get("kind", n["name"]))),
                       "grid": n.get("grid"), "n": len(cs), "nt": MI.cta_count_text(n),
@@ -233,7 +235,8 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                       "flag": n["name"] in flagged,
                       "jobs": jobs, "preds": preds.get(i, []),
                       "s": ns, "e": ne, "cta": cta_stats(cs),
-                      "ctr": counter_means(ctr, ns, ne, starts) if cs else None})
+                      "ctr": counter_means(ctr, ns, ne, starts, coverage=coverage) if cs else None,
+                      "counter_coverage_pct": coverage})
     path = []
     for s in m.get("path", []):
         pr = s.get("producer")
@@ -273,10 +276,11 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
                                                                         "wait_producer")}})
     gaps = MI.compute_gaps(m)
     pert = whole.get("perturbation") or None
+    identity = MI.gpu_identity(whole)
+    me = str(identity["rank"]) if identity["rank"] is not None else None
     rk = whole.get("ranks") or ranks
     rank_rows = []
     if rk:
-        me = str((whole.get("meta") or {}).get("rank", 0))
         for r, v in sorted(rk.items(), key=lambda kv: int(kv[0])):
             rank_rows.append({"rank": r, "me": r == me, "span": v.get("span_us"), "nc": v.get("no_compute_us"),
                               "pct": v.get("no_compute_pct"), "counters": bool(v.get("counters")),
@@ -291,7 +295,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: int = 6, m
         "gaps": gaps["gaps"], "nc_us": gaps["no_compute_us"], "nc_pct": gaps["pct"],
         "counters": ctr, "kinds": kinds, "opaque_us": round(opq["all"], 3), "opaque_cupti_us": round(opq["cupti"], 3),
         "rank_counters": {r: _strip_order(c) for r, c in m["rank_counters"].items()} if m.get("rank_counters") else None,
-        "rank": str((whole.get("meta") or {}).get("rank", 0)),
+        "rank": me, "device": identity["device"],
         "ranks": rank_rows, "opaque": op["hints"], "opaque_below": op["below"], "pert": pert,
         "clock": {k: ck.get(k) for k in ("latency_ns", "pairs", "residual_mad_ns")} if ck else None,
         "res": whole.get("timer_resolution_ns"), "missing": whole.get("missing_records", 0),
@@ -1003,8 +1007,9 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
    (cs.n>1?"<div style='margin-top:6px'>"+hist(cs.h_work,n.color,"work per CTA (released → end)")+"</div><div style='margin-top:4px'>"+
    hist(cs.h_start,T.faint,"CTA start after the first (waves)")+"</div>":""));}
  else h+=sec("CTA timing","","<p class='muted'>No CTA records: "+(n.source==="cupti"?"a CUPTI-only launch (stamp it, Level 1, to see its CTAs).":"none stored.")+"</p>");
- if(D.counters&&n.ctr)h+=sec("Counters during the launch","mean · max, % of peak",
-  barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+"</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
+ if(D.counters&&!n.ctr)h+=sec("Counters during the launch","No overlapping samples","");
+ if(D.counters&&n.ctr)h+=sec("Counters during the launch","Device mean · max, % of peak"+((n.e-n.s)*1000<D.counters.interval_ns?" · shorter than one sample, includes other work":""),
+  barRows(D.counters.labels.map((l,q)=>[esc(slab(l))+(n.ctr[q]?" <span class='muted'>max "+f1(n.ctr[q][1])+" · "+f1(n.counter_coverage_pct[q])+"% covered</span>":""),n.ctr[q]?n.ctr[q][0]:null,scol(l,q)]),100," %"));
  const pk=D.pert&&D.pert.kernels?(D.pert.kernels[n.name]||D.pert.kernels[n.kernel]||D.pert.kernels[n.kind]):null;
  if(pk)h+=sec("Perturbation","CUPTI, median","<div class='grid'>"+met("unstamped",f2(pk.unstamped_us),"µs")+met("stamped",f2(pk.stamped_us),"µs")+
   met("delta",pk.delta_pct==null?"-":esc(pk.delta_pct),"%")+"</div>");

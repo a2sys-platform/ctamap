@@ -24,7 +24,7 @@ FIX = {
     "producer-working": "consumer {node} resident while producer {prod} was still working; "
                         "overlapped time, not additional path cost",
     "slot": "inferred SM-slot admission delay at {node}; its cause is not established by timing alone",
-    "launch": "time before the first kernel started (launch latency / host)",
+    "launch": "interval from map start to first tracked release of {node}, including any initial CTA wait. Host latency is unknown",
     "skew": "inferred wait at {node} for a GPU that had not sent yet in this stamped run; "
             "verify without stamps before pursuing rank balancing (ctamap comm {node})",
 }
@@ -111,16 +111,9 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     flagged_us = sum(r["us"] for r in on_span if _seg_kind(r["segment"])[2] in flagged)
     cnt = m.get("counters") or {}
     from .counters import evidence
-    cmean = {}
-    if cnt.get("samples"):
-        for i, lab in enumerate(cnt.get("labels", [])):
-            acc = wsum = 0.0
-            for s in cnt["samples"]:
-                a, b, v = max(s[0], 0.0), min(s[1], span), s[2 + i]
-                if b > a and v is not None:
-                    acc += (b - a) * v
-                    wsum += b - a
-            cmean[lab] = round(acc / wsum, 1) if wsum else None
+    stats = overlay.Strips(cnt).stats([(0, span)], coverage=True) or {}
+    cmean = {lab: stats.get(lab, {}).get("mean") for lab in cnt.get("labels", [])}
+    coverage = {lab: stats.get(lab, {}).get("coverage_pct", 0) for lab in cmean}
     out = {
         "schema": SCHEMA,
         "map": {"meta": dict(m.get("meta") or {}), "nodes": len(nodes),
@@ -152,7 +145,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
-        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "interval_ns": cnt.get("interval_ns"),
+        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage, "interval_ns": cnt.get("interval_ns"),
                       **evidence(cnt)} if cnt else None),
         "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
@@ -250,11 +243,14 @@ def render_text(s: Mapping) -> str:
         L.append(f"clock: {c['ranks']} GPUs aligned by one latency {c['latency_ns']:.0f} ns over {c['pairs']} pairs, "
                  f"median |residual| {c['residual_mad_ns']} ns")
     else:
-        L.append("clock: single GPU (no alignment)")
+        L.append("clock: no cross-GPU latency fit reported")
     cn = s.get("counters")
     if cn:
         L.append("counters_mean_pct: " + ", ".join(f"{k} {v}" for k, v in cn["step_mean_pct"].items())
                  + f" (pass: {cn['pass']})")
+        partial = [f"{k} {v:g}%" for k, v in cn.get("coverage_pct", {}).items() if v < 100]
+        if partial:
+            L.append("partial counter coverage: " + ", ".join(partial))
         L.extend("counter evidence: " + message for message in cn.get("warnings", []))
     if s.get("overlay"):
         L += overlay.render_text(s["overlay"])

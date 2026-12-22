@@ -11,7 +11,7 @@ from pathlib import Path
 from . import mapjson
 from .profile_build import records, short
 from .view import render_html, _color
-from .counters import load as load_counters, evidence
+from .counters import load_capture, evidence
 
 
 def capture_model(run):
@@ -37,7 +37,11 @@ def capture_model(run):
         if report.get(key):
             errors.append(report[key])
     for path in sorted(run.glob("counters-device-*.json")):
-        timeline = load_counters(str(path))
+        try:
+            timeline = load_capture(path, int(path.stem.split("-")[-1]))
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append(f"{path.name}: {exc}")
+            continue
         strips = timeline.strips(origin, span * 1000)
         provenance = evidence(strips)
         # These are the original PM timestamps, not an inferred offset or a separate-run warp.
@@ -59,7 +63,15 @@ def map_window(m, origin_ns):
     if not all(key in axis for key in ("origin_ns", "device", "pid")):
         return None
     start = (int(axis["origin_ns"]) - int(origin_ns)) / 1000
-    return {"gpu": axis["device"], "pid": axis["pid"], "start": start,
+    identity = {}
+    if axis.get("target"):
+        identity["target"] = axis["target"]
+        inv = axis.get("invocation")
+        if inv:
+            identity.update(stream=inv.get("stream"), graph_node=inv.get("graph_node"),
+                            launch_start=(inv["start"] - origin_ns) / 1000,
+                            launch_end=(inv["end"] - origin_ns) / 1000)
+    return {**identity, "gpu": axis["device"], "pid": axis["pid"], "start": start,
             "end": start + m["span_us"], "correlations": axis.get("correlations", []),
             "error_us": (axis.get("stamp_clock", {}).get("error_bound_ns") or 0) / 1000}
 
@@ -101,7 +113,8 @@ const warnings=new Map();
 for(const message of D.errors){const match=/^GPU (\d+): (.*)$/.exec(message);const key=match?match[2]:message;if(!warnings.has(key))warnings.set(key,[]);if(match)warnings.get(key).push(match[1]);}
 $('#notice').textContent=(D.status!=='complete'?`Capture status: ${D.status}. Treat this as partial or unverified evidence.\n`:'')+Array.from(warnings,([message,gpus])=>(gpus.length?`GPU ${gpus.join(', ')}: `:'')+message).join('\n');
 for(const gpu of [...new Set(allLanes.map(l=>l.gpu))].sort((a,b)=>a-b)){const option=document.createElement('option');option.value=gpu;option.textContent=`GPU ${gpu}`;$('#gpu').append(option);}
-$('#gpu').onchange=()=>{const gpu=$('#gpu').value;D.lanes=allLanes.filter(l=>gpu==='all'||String(l.gpu)===gpu);tracks=allCounters.filter(c=>gpu==='all'||String(c.gpu)===gpu).flatMap(c=>c.labels.map((label,index)=>({c,label,index})));selected=null;$('#scroll').scrollTop=0;if(gpu!=='all'){const index=D.maps.findIndex(m=>String(m.device)===gpu);if(index>=0){$('#map-picker').value=index;showMap();}}draw();};
+$('#gpu').onchange=()=>{const gpu=$('#gpu').value;D.lanes=allLanes.filter(l=>gpu==='all'||String(l.gpu)===gpu);tracks=allCounters.filter(c=>gpu==='all'||String(c.gpu)===gpu).flatMap(c=>c.labels.map((label,index)=>({c,label,index})));selected=null;$('#detail').textContent='';$('#scroll').scrollTop=0;Array.from($('#map-picker').options).forEach((o,i)=>{o.disabled=gpu!=='all'&&String(D.maps[i].device)!==gpu;});
+if(gpu!=='all'){const index=D.maps.findIndex(m=>String(m.device)===gpu);if(index>=0){$('#map-picker').value=index;showMap();}else hideMap();}draw();};
 for(const lane of D.lanes){let end=-Infinity;lane.ends=lane.rows.map(r=>end=Math.max(end,r[1]));}
 function firstAfter(xs,v){let a=0,b=xs.length;while(a<b){let m=(a+b)>>1;if(xs[m]<v)a=m+1;else b=m;}return a;}
 function color(r){return D.symbols[r[2]].color;}
@@ -133,8 +146,11 @@ canvas.addEventListener('dblclick',e=>{const h=at(e);if(h){inspect(h);let pad=Ma
 $('#search').addEventListener('input',e=>{query=e.target.value.toLowerCase();draw();});$('#search').addEventListener('keydown',e=>{if(e.key==='Enter'){for(let i=0;i<D.lanes.length;i++){const r=D.lanes[i].rows.find(r=>D.symbols[r[2]].name.toLowerCase().includes(query));if(r){inspect({lane:i,row:r});const pad=Math.max(1,(r[1]-r[0])*2);change(r[0]-pad,r[1]+pad);break;}}}});
 $('#reset').onclick=fit;$('#zin').onclick=()=>zoom(.5);$('#zout').onclick=()=>zoom(2);
 D.maps.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=m.name;$('#map-picker').append(o);});
-function matchMap(l,r){const candidates=D.maps.map((m,i)=>({m,i})).filter(({m})=>{const w=m.window;if(!w||w.gpu!==l.gpu||w.pid!==l.pid||!w.correlations.includes(r[3]))return false;const e=w.error_us+.001;return (r[0]>=w.start-e&&r[1]<=w.end+e)||(w.start>=r[0]-e&&w.end<=r[1]+e);}).sort((a,b)=>(a.m.window.end-a.m.window.start)-(b.m.window.end-b.m.window.start));
- if(candidates.length){$('#map-picker').value=candidates[0].i;showMap();}else{$('#map-frame').hidden=true;$('#map-picker').selectedIndex=-1;$('#empty').textContent='No step map has verified GPU, process, correlation and interval identity for this invocation. This capture stores selected steps; another replay must not be used as its phase detail.';$('#empty').style.display='block';}}
+function matchMap(l,r){const candidates=D.maps.map((m,i)=>({m,i})).filter(({m})=>{const w=m.window;if(!w||w.gpu!==l.gpu||w.pid!==l.pid||!w.correlations.includes(r[3]))return false;if(w.target&&w.target!==D.symbols[r[2]].name)return false;
+ if(w.launch_start!=null)return w.stream===l.stream&&w.graph_node===r[4]&&w.launch_start===r[0]&&w.launch_end===r[1];
+ const e=w.error_us+.001;return (r[0]>=w.start-e&&r[1]<=w.end+e)||(w.start>=r[0]-e&&w.end<=r[1]+e);}).sort((a,b)=>Number(!!b.m.window.target)-Number(!!a.m.window.target)||(a.m.window.end-a.m.window.start)-(b.m.window.end-b.m.window.start));
+ if(candidates.length){$('#map-picker').value=candidates[0].i;showMap();}else hideMap();}
+function hideMap(){$('#map-frame').hidden=true;$('#map-picker').selectedIndex=-1;$('#empty').textContent='No step map has verified GPU, process, correlation and interval identity for this invocation. This capture stores selected steps; another replay must not be used as its phase detail.';$('#empty').style.display='block';}
 function showMap(){const m=D.maps[Number($('#map-picker').value)];if(m){$('#map-frame').hidden=false;$('#empty').style.display='none';$('#map-frame').srcdoc=m.html;}}
 $('#map-picker').onchange=showMap;if(D.maps.length)showMap();else{$('#map-picker').hidden=true;$('#map-frame').hidden=true;$('#empty').style.display='block';}
 new ResizeObserver(draw).observe(canvas.parentElement);draw();

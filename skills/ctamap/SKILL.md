@@ -18,16 +18,12 @@ How to use this skill:
 
 ## What the split means
 
-Every piece of the path is one of: **work** (the kernel computes: faster code or less work), **handoff** (the
-producer finished, the consumer is not yet released: different synchronization), **producer still working** (the
-consumer waits on a slow producer: the producer is the bottleneck), **slot** (no SM free: grid shape or overlap),
-**launch** (nothing started yet). Read the counters over the same interval before choosing a change: a main phase
-with low DRAM read and low tensor use is bound by latency, synchronization or too little parallelism; DRAM read near
-its roofline means fewer bytes win. Two DRAM-idle figures answer different questions: `dram_low` is the share of the
-whole step (and `rd<10%` of each segment) with DRAM nearly idle, whatever ran - is the step bandwidth-bound at all;
-`hbm_idle_on_waits` counts only the times nothing computes or the path waits - room to stream the next weights. A small
-`hbm_idle_on_waits` does not mean HBM is busy. A wide spread
-across GPUs on one item means the GPUs are not doing the same thing then (skew).
+Read **work** as elapsed time that may include stalls. Separate a still-working producer (overlapped time)
+from **handoff** after it finished. **Slot** is inferred admission delay. **Launch** can include initial CTA
+waits and does not measure host latency. Compare the relevant compute pipes with both DRAM directions.
+`rd<10%` measures reads only. `hbm_idle_on_waits` looks at waits and compute gaps. Check its `basis` and
+coverage before proposing prefetch. A read-only proxy cannot establish idle HBM. A phase shorter than one
+device-wide sample cannot be isolated. Check synchronization and workload before inferring skew.
 
 ## What a map cannot tell
 

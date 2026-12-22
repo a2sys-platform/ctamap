@@ -77,13 +77,14 @@ def strips_on_map(tl, warp: Mapping, src_base_ns: int, span_ns: float, pm_offset
     pass C intervals relative to ``src_base_ns`` (an int on the CUPTI clock) and pass S intervals relative to the map
     origin (``CtaStamp.s/e``). Each sample [t0, t1] (PM clock) + ``pm_offset_ns`` -> CUPTI clock - ``src_base_ns`` ->
     ``kernel_warp`` -> ns from the map origin -> µs."""
+    from .counters import sample_values
     rows = []
     for a, b, v in zip(tl.t0, tl.t1, tl.values):
         a2 = apply(warp, float(int(a) - src_base_ns) + pm_offset_ns)
         b2 = apply(warp, float(int(b) - src_base_ns) + pm_offset_ns)
-        if b2 < -pad_ns or a2 > span_ns + pad_ns:
+        if b2 <= -pad_ns or a2 >= span_ns + pad_ns or b2 <= a2:
             continue
-        rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + [round(x, 2) for x in v])
+        rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + sample_values(v))
     return {"labels": list(tl.labels), "metrics": list(tl.metrics), "interval_ns": tl.interval_ns,
             "offset_ns": pm_offset_ns, "pass": "separate", "samples": rows,
             "overflow": tl.overflow, "meta": dict(tl.meta),

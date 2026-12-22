@@ -15,12 +15,12 @@ one sample every ``interval_ns``).
   (a path segment, a kernel kind's work), the ``rd<X%`` column of the text tables.
 - ``hbm_idle(m, ov)``: a narrower question (JSON key kept for compatibility; text ``hbm_idle_on_waits``): only the
   times when no compute CTA on the GPU works (amber) or the path waits (handoff / slot / launch segments), and of
-  those the part with DRAM read below ``HBM_LOW_PCT``: total, the two parts, the largest intervals with the path work
+  those the part with both measured directions below ``HBM_LOW_PCT``: total, the two parts, the largest intervals with the path work
   before and after them. Time when a kernel computes with DRAM nearly idle is not in it (see ``dram_low``).
 - ``launch_detail(m, kernel, nth)``: one launch: its path segments, its counters, per CTA row group (job) the CTA-level
   wait / work / tail and, for CTAs with warp records, every phase per lane, each with counters.
 
-Counters are sampled every ``interval_ns`` (2 µs on H100 by default): a phase shorter than one sample reads its
+Counters are sampled every ``interval_ns``: a phase shorter than one sample reads its
 neighbours too. The overlay is device-wide: a counter during a phase is what the whole GPU did then, not that CTA.
 """
 from __future__ import annotations
@@ -56,7 +56,7 @@ class Strips:
             a[i, :len(r)] = [np.nan if v is None else float(v) for v in r[:2 + k]]
         self.t0, self.t1 = a[:, 0], a[:, 1]
         self.v = a[:, 2:]
-        self.ok = ~np.isnan(self.v)
+        self.ok = np.isfinite(self.v)
         self.mid = (self.t0 + self.t1) / 2
         w = (self.t1 - self.t0)[:, None]
         vz = np.where(self.ok, self.v, 0.0)
@@ -68,7 +68,7 @@ class Strips:
     def __len__(self) -> int:
         return len(self.t0)
 
-    def stats(self, ivs: Sequence[tuple]) -> Optional[dict]:
+    def stats(self, ivs: Sequence[tuple], *, coverage=False) -> Optional[dict]:
         """{label: {"mean", "min"}} over the intervals (µs), or None when no sample covers them. ``mean``: time-weighted
         over all intervals; ``min``: for one interval the lowest sample inside it, for several (launches) the lowest
         per-interval mean."""
@@ -79,6 +79,7 @@ class Strips:
         B = np.array([x[1] for x in ivs])
         i0 = np.searchsorted(self.t1, A, "right")  # first sample ending after a
         i1 = np.searchsorted(self.t0, B, "left")  # samples [i0, i1) start before b
+        requested = (B - A).sum()
         keep = i1 > i0
         if not keep.any():
             return None
@@ -106,6 +107,8 @@ class Strips:
             mean = float(T[k] / C[k])  # a sliver of a neighbouring sample can pull the mean below the min: clamp
             out[lab] = {"mean": round(mean, 1),
                         "min": round(min(float(mins[k]), mean), 1) if np.isfinite(mins[k]) else None}
+            if coverage:
+                out[lab]["coverage_pct"] = round(100 * float(C[k] / requested), 3)
         return out or None
 
 
@@ -119,7 +122,9 @@ class Overlay:
         self.me = Strips(c) if c.get("samples") else None
         self.labels = self.me.labels if self.me else []
         self.interval_ns = c.get("interval_ns")
-        self.rank = str((m.get("meta") or {}).get("rank", 0))
+        identity = MI.gpu_identity(m)
+        self.device = identity["device"]
+        self.rank = str(identity["rank"]) if identity["rank"] is not None else None
         self.ranks: dict = {}
         for r, rc in (m.get("rank_counters") or {}).items():
             if rc.get("samples"):
@@ -128,6 +133,7 @@ class Overlay:
             self.me = self.ranks[self.rank]
             self.labels = self.me.labels
             self.evidence = evidence(m["rank_counters"][self.rank])
+            self.interval_ns = self.me.interval_ns
 
     def __bool__(self) -> bool:
         return self.me is not None
@@ -135,8 +141,10 @@ class Overlay:
     def over(self, ivs: Sequence[tuple]) -> dict:
         """{"counters": {label: {"mean", "min"}} (this GPU), "ranks": {label: {"lo", "hi", "lo_rank", "hi_rank"}}
         (per-GPU means; only with rank_counters)}."""
-        ivs = list(ivs)
-        out = {"counters": (self.me.stats(ivs) if self.me else None) or {}}
+        ivs = [(a, b) for a, b in ivs if a is not None and b is not None and b > a]
+        out = {"counters": (self.me.stats(ivs, coverage=True) if self.me else None) or {}}
+        if self.interval_ns:
+            out["subsample_intervals"] = sum(0 < (b - a) * 1000 < self.interval_ns for a, b in ivs)
         if len(self.ranks) > 1:
             per = {r: s.stats(ivs) or {} for r, s in self.ranks.items()}
             rk = {}
@@ -152,7 +160,7 @@ class Overlay:
     def meta(self) -> dict:
         return {"labels": self.labels, "short": {lab: short(lab) for lab in self.labels},
                 "interval_ns": self.interval_ns, "gpus": len(self.ranks) or (1 if self.me else 0),
-                "rank": self.rank, **self.evidence}
+                "rank": self.rank, "device": self.device, **self.evidence}
 
 
 # ------------------------------------------------------------------------------------------- intervals
@@ -320,31 +328,48 @@ def dram_low(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT) -> Optional[dict
     step = [[0.0, span]]
     out = {"threshold_pct": thr, "step_us": round(span, 3),
            "covered_us": round(_len(_intersect(_union(zip(st.t0, st.t1)), step)), 3)}
-    lows = {}
+    lows, observed = {}, {}
     for lab, key in (("dram_read_pct", "read"), ("dram_write_pct", "write")):
         if lab in st.labels:
+            valid = st.ok[:, st.labels.index(lab)]
+            observed[key] = _intersect(_union(zip(st.t0[valid], st.t1[valid])), step)
+            if not observed[key]:
+                continue
             lows[key] = _intersect(low_intervals(st, lab, thr), step)
             out[key] = {"us": round(_len(lows[key]), 3),
                         "pct_of_step": round(100.0 * _len(lows[key]) / span, 1) if span else None}
     if len(lows) == 2:
+        observed["read_and_write"] = _intersect(observed["read"], observed["write"])
+    if observed.get("read_and_write"):
         both = _intersect(lows["read"], lows["write"])
         out["read_and_write"] = {"us": round(_len(both), 3),
                                  "pct_of_step": round(100.0 * _len(both) / span, 1) if span else None}
+    out["covered_us_by_metric"] = {key: round(_len(ivs), 3) for key, ivs in observed.items()}
     return out if lows else None
 
 
 def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) -> Optional[dict]:
-    """Of the times when no compute CTA works (amber) or the path waits, the part with DRAM read < ``thr`` %. Not the
+    """Of the times when no compute CTA works (amber) or the path waits, the part with low reads and writes.
+    When writes are absent, report only a labelled read proxy. Not the
     step's DRAM-idle time: a kernel computing with DRAM nearly idle is not counted (``dram_low`` counts it)."""
     if not ov or "dram_read_pct" not in ov.labels:
         return None
     span = float(m.get("span_us") or 0.0)
     low = _intersect(low_intervals(ov.me, "dram_read_pct", thr), [[0.0, span]])
+    writes = "dram_write_pct" in ov.labels
+    valid = ov.me.ok[:, ov.labels.index("dram_read_pct")].copy()
+    if writes:
+        valid &= ov.me.ok[:, ov.labels.index("dram_write_pct")]
+        low = _intersect(low, low_intervals(ov.me, "dram_write_pct", thr))
     nc = _union(tuple(g) for g in MI.compute_gaps(m)["gaps"])
     waits_by = [(float(s["start"]), float(s["end"]), s) for s in m.get("path", [])
                 if s["kind"] in ("handoff", "slot", "launch", "skew") and s["end"] > s["start"]]
     waits = _union((a, b) for a, b, _ in waits_by)
-    idle = _intersect(low, _union([tuple(x) for x in nc] + [tuple(x) for x in waits]))
+    eligible = _union(nc + waits)
+    covered = _intersect(eligible, _union(zip(ov.me.t0[valid], ov.me.t1[valid])))
+    if eligible and not covered:
+        return None
+    idle = _intersect(low, eligible)
     nc_part, w_part = _intersect(low, nc), _intersect(low, waits)
     works = sorted((float(s["start"]), float(s["end"]), s["node"]) for s in m.get("path", []) if s["kind"] == "work")
     rows = []
@@ -364,6 +389,8 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
             r["ranks"] = ov.over([(a, b)]).get("ranks", {}).get("dram_read_pct")
         rows.append(r)
     return {"threshold_pct": thr, "scope": "no-compute or path-wait times only (whole step: dram_low)",
+            "eligible_us": round(_len(eligible), 3), "covered_us": round(_len(covered), 3),
+            "basis": "read_and_write" if writes else "read_only_proxy",
             "us": round(_len(idle), 3), "pct_of_path": round(100 * _len(idle) / span, 2)
             if span else None, "no_compute_us": round(_len(nc_part), 3), "path_wait_us": round(_len(w_part), 3),
             "intervals": len(idle), "largest": rows}
@@ -391,6 +418,9 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
         ivs = kw.get(r["kind"], [])
         kind_rows.append({"kind": r["kind"], "work_us": round(_len(ivs), 3), "segments": len(ivs), **ov.over(ivs),
                           "dram_read_low_pct": low_share(ivs, rd_low) if has_rd else None})
+    for row in seg_rows + kind_rows:
+        if row["counters"].get("dram_read_pct", {}).get("coverage_pct", 0) < 100:
+            row["dram_read_low_pct"] = None
     nph = min(top, 5)
     phased = []
     nodes = {n["name"]: n for n in m.get("nodes", [])}
@@ -439,6 +469,10 @@ def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") 
     if ov.get("gpus", 0) > 1:
         r = o.get("ranks") or {}
         rk = "  |     " + "".join(f"  {_rk(r.get(lab)):>7}" for lab in RANK_TEXT if lab in ov["labels"])
+    if o.get("subsample_intervals"):
+        first = "~" + first
+    if any(v.get("coverage_pct", 100) < 100 for v in c.values()) or len(c) < len(ov["labels"]):
+        first = "?" + first
     name = first if len(first) <= width else first[:width - 2] + ".."
     return f"  {name:<{width}}{extra}{cells}{rk}"
 
@@ -446,11 +480,12 @@ def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") 
 def render_text(ov: Mapping) -> list:
     gp = ov.get("gpus", 0)
     iv = ov.get("interval_ns")
-    head = [f"overlay: hardware counters during each item, % of peak; mean/min on this GPU (rank {ov['rank']})"
+    head = [f"overlay: hardware counters during each item, % of peak; mean/min on this GPU ({MI.gpu_label(ov)})"
             + (f", one sample per {iv / 1000:.1f} µs, device-wide" if iv else ""),
             "  min = lowest sample inside the interval, or the lowest per-interval mean when the item spans several"
             + (f"; GPUs = range of the {gp} GPUs' means over the same interval" if gp > 1 else "")]
     L = list(head)
+    L.append("  ~ includes intervals shorter than one sample. ? incomplete metric coverage. Means use measured time only.")
     thr = ov.get("low_threshold_pct", HBM_LOW_PCT)
     lowcol = "dram_read_low_pct" in (ov["top_segments"][0] if ov["top_segments"] else {}) and "dram_read_pct" in \
         ov["labels"]
@@ -470,7 +505,8 @@ def render_text(ov: Mapping) -> list:
             parts.append(f"DRAM write < {thr:g}% {dl['write']['us']:.1f} µs ({dl['write']['pct_of_step']:.1f}%)")
         if dl.get("read_and_write"):
             parts.append(f"both {dl['read_and_write']['us']:.1f} µs ({dl['read_and_write']['pct_of_step']:.1f}%)")
-        cov = (f"; samples cover {dl['covered_us']:.1f} µs of it" if dl["covered_us"] < 0.99 * dl["step_us"] else "")
+        partial = [f"{k} {t:g} µs" for k, t in dl.get("covered_us_by_metric", {}).items() if t < dl["step_us"]]
+        cov = "; partial coverage: " + ", ".join(partial) if partial else ""
         L.append(f"dram_low (whole step, this GPU, whatever ran): {'; '.join(parts)}{cov}")
         if lowcol:
             L.append(f"  per item: column rd<{thr:g}% below = share of the item's time with DRAM read < {thr:g}%")
@@ -494,9 +530,11 @@ def render_text(ov: Mapping) -> list:
                 L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", W - 2, r, f"{r['us']:9.2f}"))
     h = ov.get("hbm_idle")
     if h:
-        L.append(f"hbm_idle_on_waits: {h['us']:.1f} µs ({h['pct_of_path'] or 0:.1f}% of path) with DRAM read < "
+        channels = "read and write" if h.get("basis") == "read_and_write" else "read only (writes unknown)"
+        L.append(f"hbm_idle_on_waits: {h['us']:.1f} µs ({h['pct_of_path'] or 0:.1f}% of path) with DRAM {channels} < "
                  f"{h['threshold_pct']:g}% while no compute CTA works or the path waits, in {h['intervals']} intervals")
-        L.append("  (only those times; DRAM idle while kernels run is in dram_low above; JSON key hbm_idle)")
+        if "covered_us" in h:
+            L.append(f"  measured {h['covered_us']:.3f} of {h['eligible_us']:.3f} µs eligible. Low reads alone cannot establish HBM idle.")
         L.append(f"  of it no compute {h['no_compute_us']:.1f} µs, path waits {h['path_wait_us']:.1f} µs (both counted "
                  f"once); largest, with the path work before .. after:")
         for r in h["largest"]:
@@ -550,7 +588,7 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             ds = sorted(b - a for a, b in ivs)
             cta_rows.append({"phase": ph, "ctas": len(ivs), "us_median": round(median(ds), 3),
                              "us_max": round(ds[-1], 3), **over(ivs)})
-        warp_ctas = [c for c in sorted(ids) if str(c) in (node.get("warps") or {})]
+        warp_ctas = [c for c in sorted(ids, key=lambda c: (c not in on_path, c)) if str(c) in (node.get("warps") or {})]
         lanes = []
         for c in warp_ctas[:3]:
             for lane, d in phase_spans(node, c).items():

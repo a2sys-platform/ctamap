@@ -166,7 +166,7 @@ def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequ
     (``KernelRec.graph_node_id``); ``graphs`` the entries ``cupti.GraphEdgeRecorder`` wrote (node ids and edges of
     every graph the process created or instantiated). A recorded graph matches when its kernel nodes are exactly the
     replay's nodes: by full id first, else by the id's low 32 bits (CUPTI gives the instantiated copy of a graph new
-    ids with the same local part). Several matches with different edges: None (the caller falls back to a chain)."""
+    ids with the same local part). Several matches with different edges: None (no dependency evidence)."""
     if not node_ids or any(not n for n in node_ids) or len(set(node_ids)) != len(node_ids):
         return None
     for key in (lambda n: int(n), lambda n: int(n) & _LOCAL):

@@ -96,7 +96,8 @@ def _pack(lanes: list, a: float, b: float) -> int:
 
 def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) -> dict:
     meta = m.get("meta") or {}
-    rank = int(meta.get("rank", 0) or 0)
+    identity = MI.gpu_identity(m)
+    rank = int(identity["rank"] if identity["rank"] is not None else identity["device"])
     pid = rank + 1
     sh_axis = float((m.get("axis") or {}).get("shift_us") or 0.0)
     sh = 0.0  # times stay on the map's axis (the one `ctamap launches` / `path` print); the shift is in the metadata
@@ -280,7 +281,7 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
                 e["ts"] = round(e["ts"] + zero_us, 3)
     return {"traceEvents": T.ev, "displayTimeUnit": "ns",
             "metadata": {"source": "ctamap", "schema": m.get("schema"), "note": m.get("note", ""), "units": "µs",
-                         "axis_shift_us": sh_axis, "window_us": list(W) if W else None, "rank": rank,
+                         "axis_shift_us": sh_axis, "window_us": list(W) if W else None, **identity,
                          "trace_zero_us": -zero_us}}
 
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import subprocess
 from dataclasses import dataclass, field
@@ -83,13 +84,24 @@ def evidence(c: Mapping) -> dict:
             warnings.append(f"Stamp-clock probe bound ±{bound:g} ns; PM sampling latency and systematic timing error remain unverified.")
         else:
             warnings.append("Counter alignment has not been validated.")
+    metrics = dict(zip(c.get("labels") or [], c.get("metrics") or []))
+    if "hmma" in (metrics.get("tensor_pct") or ""):
+        warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
     if c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
-    return {"pass": capture_pass, "scope": meta.get("scope", "device"),
+    return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "missing_metrics": missing, "warnings": warnings}
+
+
+def sample_values(row):
+    return [round(x, 2) if _finite(x) is not None else None for x in row]
+
+
+def _finite(x):
+    return float(x) if x is not None and math.isfinite(x) else None
 
 
 @dataclass
@@ -100,7 +112,7 @@ class Timeline:
     labels: list[str]
     t0: list[int]
     t1: list[int]
-    values: list[list[float]]  # samples x metrics
+    values: list[list[Optional[float]]]  # samples x metrics
     interval_ns: int = 0
     offset_ns: float = 0.0  # added to t0/t1 to put them on %globaltimer (align)
     overflow: bool = False
@@ -127,7 +139,7 @@ class Timeline:
 
     def to_json(self) -> dict:
         return {"metrics": self.metrics, "labels": self.labels, "t0": self.t0, "t1": self.t1,
-                "values": self.values, "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
+                "values": [[_finite(x) for x in row] for row in self.values], "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
                 "overflow": self.overflow, "meta": self.meta}
 
     def trim_to_acquisition(self, begin_ns: int, end_ns: int) -> None:
@@ -141,7 +153,7 @@ class Timeline:
             if begin_ns <= a < b <= end_ns:
                 keep.append(i)
             else:
-                rejected.append({"index": i, "start_ns": a, "end_ns": b, "values": values,
+                rejected.append({"index": i, "start_ns": a, "end_ns": b, "values": [_finite(x) for x in values],
                                  "reason": "outside acquisition bounds"})
         self.meta.update(acquisition_begin_ns=begin_ns, acquisition_end_ns=end_ns,
                          excluded_samples=rejected)
@@ -152,7 +164,7 @@ class Timeline:
     @classmethod
     def from_json(cls, d: Mapping) -> "Timeline":
         return cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
-                   [list(map(float, v)) for v in d["values"]], int(d.get("interval_ns", 0)),
+                   [list(map(_finite, v)) for v in d["values"]], int(d.get("interval_ns", 0)),
                    float(d.get("offset_ns", 0.0)), bool(d.get("overflow", False)), dict(d.get("meta", {})))
 
     def strips(self, origin_ns: int, span_ns: float, pad_ns: float = 0.0) -> dict:
@@ -162,9 +174,9 @@ class Timeline:
         rows = []
         for a, b, v in zip(self.t0, self.t1, self.values):
             a2, b2 = float(a - origin_ns) + self.offset_ns, float(b - origin_ns) + self.offset_ns
-            if b2 < lo or a2 > hi:
+            if b2 <= lo or a2 >= hi or b2 <= a2:
                 continue
-            rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + [round(x, 2) for x in v])
+            rows.append([round(a2 / 1000.0, 3), round(b2 / 1000.0, 3)] + sample_values(v))
         return {"labels": list(self.labels), "metrics": list(self.metrics), "interval_ns": self.interval_ns,
                 "offset_ns": self.offset_ns, "samples": rows,
                 "overflow": self.overflow, "meta": dict(self.meta)}
@@ -173,16 +185,17 @@ class Timeline:
         """Overlap-weighted mean of each metric over [start, end] (%globaltimer ns, relative to ``base_ns``); None
         without samples."""
         acc = [0.0] * len(self.metrics)
-        wsum = 0.0
+        wsum = [0.0] * len(self.metrics)
         for a, b, v in zip(self.t0, self.t1, self.values):
             a2, b2 = float(a - base_ns) + self.offset_ns, float(b - base_ns) + self.offset_ns
             w = min(b2, end_ns) - max(a2, start_ns)
             if w <= 0:
                 continue
-            wsum += w
             for i, x in enumerate(v):
-                acc[i] += w * x
-        return [x / wsum if wsum else None for x in acc]
+                if _finite(x) is not None:
+                    acc[i] += w * x
+                    wsum[i] += w
+        return [x / weight if weight else None for x, weight in zip(acc, wsum)]
 
 
 def align_offset(tl: Timeline, label: str, windows: Sequence[tuple[float, float]], search_ns: float = 200_000,
@@ -194,10 +207,10 @@ def align_offset(tl: Timeline, label: str, windows: Sequence[tuple[float, float]
     if label not in tl.labels:
         raise KeyError(label)
     k = tl.labels.index(label)
-    ser = [v[k] for v in tl.values]
-    if not ser:
+    valid = [((a + b) / 2.0, v[k]) for a, b, v in zip(tl.t0, tl.t1, tl.values) if _finite(v[k]) is not None]
+    if not valid:
         raise ValueError("no samples")
-    mids = [(a + b) / 2.0 for a, b in zip(tl.t0, tl.t1)]
+    mids, ser = zip(*valid)
     hi = max(ser)
     first_hot = next((m for m, x in zip(mids, ser) if x >= hi / 2), mids[0])
     guess = windows[0][0] - first_hot
@@ -258,8 +271,12 @@ def align_to_stamps(tl: Timeline, intervals: Sequence[tuple[float, float]], labe
     cnt = np.zeros(npm)
     for a, b, v in zip(tl.t0, tl.t1, tl.values):  # ints: exact differences
         i0, i1 = int((a - T0) / dt), max(int((b - T0) / dt), int((a - T0) / dt) + 1)
+        if _finite(v[k]) is None:
+            continue
         pm[i0:i1] += v[k]
         cnt[i0:i1] += 1
+    if not cnt.any():
+        raise ValueError("no valid samples for " + label)
     pm = np.where(cnt > 0, pm / np.maximum(cnt, 1), np.nan)
     pm = np.where(np.isnan(pm), np.nanmean(pm), pm)
     G0 = min(a for a, _ in intervals)
@@ -554,6 +571,16 @@ class PmSampler:
 def save(tl: Timeline, path: str) -> None:
     with open(path, "w") as f:
         json.dump(tl.to_json(), f)
+
+
+def load_capture(path, device: int) -> Timeline:
+    """Validate identity and provenance before putting PM data on a live capture axis."""
+    timeline = load(path)
+    if timeline.meta.get("device") != device:
+        raise ValueError(f"counter device mismatch for GPU {device}")
+    if timeline.offset_ns != 0 or timeline.meta.get("pass") != "same":
+        raise ValueError("capture PM samples must retain unmodified same-execution timestamps")
+    return timeline
 
 
 def load(path: str) -> Timeline:

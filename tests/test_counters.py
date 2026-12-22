@@ -183,13 +183,16 @@ def test_stamped_target_identity_requires_unique_enclosing_activity(tmp_path):
     from ctamap.profile_build import attach_sampled_counters
     probes = {'device': 0, 'pid': 7, 'kernel': 'probe', 'stamps': [100]}
     rows = [{'pid': 7, 'name': 'probe', 'start': 1000, 'end': 1200},
-            {'pid': 7, 'name': 'target', 'start': 1900, 'end': 4100, 'correlation': 42},
+            {'pid': 7, 'name': 'target', 'start': 1900, 'end': 4100, 'correlation': 42, 'stream': 5, 'graph_node': 81},
             {'pid': 8, 'name': 'target', 'start': 1900, 'end': 4100, 'correlation': 99}]
     def doc():
         return {'_origin_ns': 1000, 'span_us': 2, 'meta': {'target': 'target'}}
     m = doc()
     attach_sampled_counters(tmp_path, m, probes, {0: rows})
     assert m['capture_axis']['correlations'] == [42]
+    from ctamap.capture_view import map_window
+    window = map_window(m, 1000)
+    assert (window['stream'], window['graph_node'], window['launch_start'], window['launch_end']) == (5, 81, .9, 3.1)
     rows.append(dict(rows[1], correlation=43))
     m = doc()
     attach_sampled_counters(tmp_path, m, probes, {0: rows})
@@ -213,3 +216,44 @@ def test_probe_bound_is_distinguished_from_unverified_pm_latency():
     for bound in (None, -1, float('nan'), float('inf'), True):
         alignment['stamp_clock']['error_bound_ns'] = bound
         assert counters.evidence(data)['warnings'] == ['Counter alignment has not been validated.']
+
+
+def test_touching_samples_and_missing_metrics_are_not_observations(tmp_path):
+    import json
+    from ctamap import view, summary
+    from common import small_map
+    import pytest
+    from ctamap.profile_build import attach_pm_window
+    tl = counters.Timeline(["read", "write"], ["dram_read_pct", "dram_write_pct"],
+                           [1000, 2000, 3000], [2000, 3000, 4000],
+                           [[99, 0], [None, 80], [20, float("nan")]], meta={"device": 0, "pass": "same"})
+    assert tl.mean_in(2000, 4000) == [20, 80]
+    assert tl.strips(2000, 1000)["samples"] == [[0, 1, None, 80]]
+    assert view.counter_means(tl.strips(1000, 3000), 3, 4) is None
+    path = tmp_path / "counters-device-0.json"
+    counters.save(tl, path)
+    assert counters.load(path).values[-1] == [20, None]
+    with pytest.raises(ValueError, match="do not overlap"):
+        attach_pm_window(tmp_path, {"span_us": 1}, 0, 4000)
+    m = small_map()
+    attach_pm_window(tmp_path, m, 0, 2000)
+    result = summary.summarize(m)
+    json.dumps(result, allow_nan=False)
+    assert result["counters"]["coverage_pct"]["dram_read_pct"] == 0.1
+    assert result["overlay"]["hbm_idle"] is None
+    low = result["overlay"]["dram_low"]
+    assert low["covered_us_by_metric"]["read_and_write"] == 0
+    assert "read_and_write" not in low
+    assert all(r["dram_read_low_pct"] is None for r in result["overlay"]["top_segments"])
+
+
+def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
+    import pytest
+    from ctamap.capture_view import capture_model
+    from ctamap.profile_build import attach_pm_window
+    t = counters.Timeline(["m"], ["fma_pct"], [1000], [2000], [[81]], meta={"device": 1, "pass": "same"})
+    counters.save(t, tmp_path / "counters-device-0.json")
+    with pytest.raises(ValueError, match="device mismatch"):
+        attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
+    model = capture_model(tmp_path)
+    assert not model["counters"] and "device mismatch" in model["errors"][0]

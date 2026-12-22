@@ -379,3 +379,15 @@ def phase_clock_evidence(m: dict) -> dict:
     if "unknown" in clocks.values():
         warnings.append("Warp phase clock provenance is unknown; sub-kernel time alignment is not certified.")
     return {"by_node": clocks, "warnings": warnings}
+
+
+def gpu_identity(m: Mapping) -> dict:
+    """CUDA ordinals are process-local. Only a declared distributed rank identifies a rank."""
+    meta = m.get("meta") or {}
+    device = (m.get("capture_axis") or {}).get("device", meta.get("device"))
+    return {"device": device, "rank": meta.get("rank", 0 if device is None else None)}
+
+
+def gpu_label(identity: Mapping) -> str:
+    return " · ".join(f"{label} {identity[key]}" for label, key in (("GPU", "device"), ("rank", "rank"))
+                      if identity.get(key) is not None)

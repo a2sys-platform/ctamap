@@ -87,8 +87,8 @@ def steps_of(rows, gap_ns):
     by_corr = collections.defaultdict(list)
     for r in rows:
         by_corr[(r["pid"], r["correlation"])].append(r)
-    graphs = [g for g in by_corr.values() if len(g) > 1]
-    if len(graphs) >= 3:
+    graphs = [g for g in by_corr.values() if g[0]["correlation"] and all(r["graph_node"] for r in g)]
+    if graphs and (len(graphs) >= 3 or sum(map(len, graphs)) == len(rows)):
         return "cuda-graph replay", sorted(graphs, key=lambda g: g[0]["start"])
     # Stream and correlation IDs are process-local. An idle-gap step must not
     # turn overlapping work from unrelated processes into a serial dependency.
@@ -97,11 +97,12 @@ def steps_of(rows, gap_ns):
         by_pid[row['pid']].append(row)
     runs = []
     for process_rows in by_pid.values():
-        cur = []
+        cur, last_end = [], 0
         for row in sorted(process_rows, key=lambda r: (r['start'], r['end'])):
-            if cur and row['start'] - max(x['end'] for x in cur) >= gap_ns:
+            if cur and row['start'] - last_end >= gap_ns:
                 runs.append(cur)
                 cur = []
+            last_end = max(last_end, row['end'])
             cur.append(row)
         if cur:
             runs.append(cur)
@@ -203,6 +204,8 @@ def attach_sampled_counters(run, doc, probes, activity):
     rows = sorted((r for r in activity.get(device, [])
                    if r["pid"] == pid and r["name"] == probes["kernel"]), key=lambda r: r["start"])
     stamps = probes["stamps"]
+    if (doc.get("meta") or {}).get("device", device) != device:
+        raise ValueError("stamp map and clock probes name different devices")
     if not stamps or len(rows) != len(stamps):
         raise ValueError(f"clock probes: {len(rows)} activity records for {len(stamps)} stamps")
     fit = bound_stamp_offset([(stamp, r["start"], r["end"]) for stamp, r in zip(stamps, rows)])
@@ -220,6 +223,8 @@ def attach_sampled_counters(run, doc, probes, activity):
         if len(matches) == 1:
             doc["capture_axis"]["correlations"] = [matches[0]["correlation"]]
             doc["capture_axis"]["target"] = target
+            doc["capture_axis"]["invocation"] = {k: matches[0][k] for k in
+                ("start", "end", "stream", "graph_node") if k in matches[0]}
         else:
             doc["capture_axis"]["invocation_warning"] = (
                 f"{len(matches)} matching target invocations; automatic drill-down disabled")
@@ -230,15 +235,13 @@ def attach_sampled_counters(run, doc, probes, activity):
 
 def attach_pm_window(run, doc, device, origin, alignment=None):
     """Shared PM attachment for an activity map or a calibrated stamp map."""
-    from .counters import load
+    from .counters import load_capture
     path = run / f"counters-device-{device}.json"
     if not path.exists():
         return
     if doc.get("counters"):
         raise ValueError("raw map already has counters; refusing to replace their provenance")
-    timeline = load(str(path))
-    if timeline.offset_ns != 0 or timeline.meta.get("pass") != "same":
-        raise ValueError("capture PM samples must retain unmodified same-execution timestamps")
+    timeline = load_capture(path, device)
     strips = timeline.strips(origin, doc["span_us"] * 1000)
     if not strips["samples"]:
         raise ValueError("PM samples do not overlap the selected map")
@@ -255,6 +258,7 @@ def main(argv):
     a = ap.parse_args(argv[1:])
     run = Path(a.run)
     built, failed, table = 0, 0, []
+    errors = []
     edges_by_pid = graph_edges(run)
     activity = records(run)
     for dev, rows in sorted(activity.items()):
@@ -266,7 +270,13 @@ def main(argv):
         key = f"{a.key}.gpu{dev}"
         meta = {"level": 0, "device": dev, "steps_in_window": len(steps), "steps_like_this": same,
                 "kernels": count, "split": how, "edges": "chain in issue order"}
-        doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
+        try:
+            doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
+        except ValueError as exc:
+            # An unresolved Level 0 path must not suppress independent stamped maps or other GPUs.
+            failed += 1
+            errors.append(f"GPU {dev}: {exc}")
+            continue
         origin = min(r["start"] for r in step)
         doc["capture_axis"] = {"origin_ns": origin, "device": dev, "pid": step[0]["pid"],
                                "clock": "CUPTI activity timestamps",
@@ -302,8 +312,11 @@ def main(argv):
         for r, x in sorted(res["ranks"].items()):
             outputs(run, f"{key}_rank{r}", mapjson.load(x["map"]))
             built += 1
+    table.extend(errors)
     (run / "window.txt").write_text("\n".join(table) + "\n")
     print("\n".join(table))
+    if errors:
+        raise ValueError(" | ".join(errors))
     return 0 if built and not failed else 1
 
 
