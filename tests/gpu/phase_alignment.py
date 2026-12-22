@@ -16,7 +16,7 @@ from ctamap.counters import PmSampler, save
 from ctamap.profile_build import attach_sampled_counters, outputs
 from ctamap.build import strip_private
 
-timer_flags = ['CTAMAP_CTA_ACC=1'] if os.environ.get('CTAMAP_CTA_ACC') == '1' else []
+timer_flags = ['CTAMAP_LOCAL_HEADER=1'] if os.environ.get('CTAMAP_LOCAL_HEADER') == '1' else []
 
 
 def check_delayed_barrier(out):
@@ -92,6 +92,10 @@ if legacy_first:
 #define CTAMAP_PHASE_FIRST(name) CTAMAP_ON_(ctamap::keep_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 """)
 (out/'phase_alignment.cu').write_text(source)
+focus = os.environ.get('CTAMAP_PM_FOCUS', 'fma')
+compute_label = focus + '_pct'
+if focus == 'tensor':
+    timer_flags.append('CTAMAP_TEST_TENSOR=1')
 kernel=Kernel.build(source, 'phase_alignment', True, warps=8, defines=timer_flags)
 (out/'phase_alignment.cubin').write_bytes(kernel.cubin)
 disassembler=shutil.which('cuobjdump') or '/usr/local/cuda/bin/cuobjdump'
@@ -99,6 +103,12 @@ with (out/'phase_alignment.sass').open('w') as sass:
  subprocess.run([disassembler,'--dump-sass',str(out/'phase_alignment.cubin')],stdout=sass,stderr=subprocess.STDOUT,check=True)
 occupancy=kernel.attrs(threads)['occupancy']
 assert occupancy >= 1
+# Separate the pulse calibration from the saturation stress test. A simultaneous
+# full-grid drain can stall the ordered stamp's own load beyond one PM bin.
+if focus == 'tensor':
+    requested = int(os.environ.get('CTAMAP_PM_BLOCKS_PER_SM', '3'))
+    assert 0 < requested <= occupancy, (requested, occupancy)
+    occupancy = requested
 blocks *= occupancy
 session=Session([Slot('phase_alignment',grid=(blocks,),warps=8,
     phases=('sync0','compute0','sync1','memory0','sync2','compute1','sync3','memory1'),roles=('worker',))])
@@ -109,7 +119,7 @@ stream=torch.cuda.current_stream().cuda_stream
 args=[ptr(x),ptr(y),i32(x.numel()),ptr(bounds),ptr(session.ptr('phase_alignment'))]
 kernel.launch((blocks,),(threads,),args,stream,cooperative=True)
 torch.cuda.synchronize()
-sampler=PmSampler(0,interval_ns=2000,focus='fma')
+sampler=PmSampler(0,interval_ns=2000,focus=focus)
 tracer=KernelTracer()
 report={'timer_flags':timer_flags,'scope':'one kernel, four synchronized resource phases; independent globaltimer boundaries',
         'blocks':blocks,'threads':threads,'metrics':sampler.metrics,'legacy_first':legacy_first,'legacy_reference':legacy_reference,'runs':[]}
@@ -156,7 +166,7 @@ try:
       row['phases'].append({'name':('compute' if phase%2==0 else 'memory')+str(phase//2),
           'start_ns':lo,'end_ns':hi,'mean_pct':dict(zip(timeline.labels,values))})
     row['hot_time_outside_phase'] = {}
-    for label, phases in (('fma_pct', (0,2)), ('dram_read_pct', (1,3))):
+    for label, phases in ((compute_label, (0,2)), ('dram_read_pct', (1,3))):
       intervals=[(min(b[2*j] for b in raw_bounds)+fit['offset_ns'],
                   max(b[2*j+1] for b in raw_bounds)+fit['offset_ns']) for j in phases]
       row['hot_time_outside_phase'][label] = hot_time_outside(
@@ -176,6 +186,6 @@ for row in report['runs']:
  assert row['clock']['consistent'] and row['warp_boundary_max_error_ns']<2000, check
  for compute,memory in ((row['phases'][0],row['phases'][1]),(row['phases'][2],row['phases'][3])):
   assert min(compute['end_ns']-compute['start_ns'],memory['end_ns']-memory['start_ns'])>20000
-  assert compute['mean_pct']['fma_pct']>memory['mean_pct']['fma_pct']+10, check
+  assert compute['mean_pct'][compute_label]>memory['mean_pct'][compute_label]+10, check
   assert memory['mean_pct']['dram_read_pct']>compute['mean_pct']['dram_read_pct']+10, check
 print('IN_KERNEL_PHASE_COUNTER_ALIGNMENT_PASS')
