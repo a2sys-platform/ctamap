@@ -1198,7 +1198,8 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  if(n.flow){
   const f=n.flow, lines=[];
   for(const r of f.counts)lines.push(esc(r.phase)+" · "+esc(r.source)+"<br>"+
-   Object.entries(r.warps_by_count).map(([count,num])=>esc(count)+"× ("+esc(num)+" warps)").join(", "));
+   Object.entries(r.warps_by_count).map(([count,num])=>
+    (r.source==="phase_presence"?(count==="1"?"marked":"unmarked"):esc(count)+"×")+" ("+esc(num)+" warps)").join(", "));
   for(const r of f.declared_dependencies)lines.push(esc(r.producer)+" → "+esc(r.consumer)+" · "+esc(r.observed)+" observed, "+esc(r.reversed)+" reversed");
   for(const r of f.parallel)lines.push(esc(r.intervals.map(x=>x.join(":")).join(" ∩ "))+" · "+
     (r.observed_ctas?fu(r.median_overlap_us)+" µs median overlap · CTA "+esc(r.max_overlap_cta)+" max: "+(r.overlap_us.map(iv=>iv.map(fu).join("–")+" µs").join(", ")||"none"):"not recorded"));

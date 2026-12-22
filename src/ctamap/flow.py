@@ -76,7 +76,10 @@ def _blocked(spec, window):
     downstream = {window["wait_end"]}
     for _ in spec.get("requires", []):
         downstream.update(b for a, b in spec["requires"] if a in downstream)
-    return window["work_end"] in downstream
+    # A shared boundary timestamp alone is not a dependency. A declared
+    # edge to the start of work (even through intermediate marks) is.
+    return window["work_end"] in downstream or (
+        window["work_begin"] != window["wait_end"] and window["work_begin"] in downstream)
 
 
 def annotate(node, spec):
@@ -194,7 +197,8 @@ def measure(slot, ctas):
         simultaneous.append(row)
     return {"population": "all recorded warps", "warps": warps, "parallel": simultaneous,
             "scope": "Recorded warps. Series and dependencies declared by kernel. Parallel = observed interval "
-                     "intersection per CTA. Candidate cap assumes declared movable work; not a speedup. "
+                     "intersection per CTA. phase_presence is a stamp flag, not a repetition count. "
+                     "Candidate cap assumes declared movable work; not a speedup. "
                      "Issue to wait return does not measure DMA duration.",
             "counts": [dict(phase=k, source=source, warps_by_count={str(n): v for n, v in sorted(h.items())})
                        for (source, k), h in hist.items()],

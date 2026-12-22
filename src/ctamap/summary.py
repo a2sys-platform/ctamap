@@ -244,10 +244,11 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     measured = [n for n in nodes if len(n.get("phases", [])) > 4
                 and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))]
     if measured:
-        counted = sum(bool(flows.get(n["name"], {}).get("counts")) for n in measured)
+        counted = sum(any(r["source"] != "phase_presence" for r in flows.get(n["name"], {}).get("counts", []))
+                      for n in measured)
         out["map"]["phase_coverage"] = {
             "nodes_with_phases": len(measured), "nodes_with_any_counts": counted,
-            "scope": "Only listed counts are measured. A phase stamp does not establish repetition count, "
+            "scope": "phase_presence means marked or unmarked. A phase stamp does not establish repetition count, "
                      "data dependence or whether work can move before a wait."}
     from .commq import comm_query
     communication = comm_query(m, top=0)
@@ -316,7 +317,11 @@ def render_text(s: Mapping) -> str:
             continue
         L.append(f"phase counts: {name} ({flow['population']}; count × warps)")
         for row in flow["counts"]:
-            hist = ", ".join(f"{n} × {warps}" for n, warps in row["warps_by_count"].items())
+            if row["source"] == "phase_presence":
+                bins = row["warps_by_count"]
+                hist = f"{bins.get('1', 0)} marked, {bins.get('0', 0)} unmarked warps"
+            else:
+                hist = ", ".join(f"{n} × {warps}" for n, warps in row["warps_by_count"].items())
             L.append(f"  {row['phase']} [{row['source']}]: {hist}")
     L.append(f"decision: {s['decision_rule']}")
     comm = s.get("communication", {})

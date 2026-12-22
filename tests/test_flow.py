@@ -42,3 +42,26 @@ def test_archived_warp_specialized_map():
     assert f["parallel"][0]["overlap_us"] == [[34.786, 59.956]]
     assert f["parallel"][0]["median_overlap_us"] == pytest.approx(25.170)
     assert next(r for r in view.view_model(m)["nodes"] if r["flow"])["flow"] == f
+
+
+def test_dependency_to_work_start_blocks_overlap_even_when_end_unconstrained():
+    window = dict(issue="issue", wait_begin="pre", wait_end="ready",
+                  work_begin="start_op", work_end="result", movable=True)
+    spec = {"windows": [window], "requires": [["gate", "start_op"], ["ready", "gate"]]}
+    slot = Slot("op", phases=("issue", "pre", "ready", "gate", "start_op", "result"), flow=spec)
+    warp = WarpStamp(0, 0, (0, 0, None, 11000, 1000, 3000, 5000, 6000, 7000, 10000))
+    rows = [CtaStamp(0, 3, 0, 0, 0, None, 11000, (warp,))]
+    w = flow.measure(slot, rows)["windows"][0]
+    assert w["blocked_by_dependency"] and w["median_us"]["candidate_cap"] == 0
+    spec["requires"].pop()
+    assert flow.measure(slot, rows)["windows"][0]["median_us"]["candidate_cap"] == 2
+
+
+def test_presence_only_is_not_a_loop_count():
+    m = mapjson.load(str(Path(__file__).parents[1]/"examples/data/example1_map.json.gz"))
+    node = next(n for n in m["nodes"] if len(n.get("phases", [])) > 4)
+    node["phase_flow"] = dict(population="retained map warps only", counts=[
+        dict(phase="prepare", source="phase_presence", warps_by_count={"1": 2, "0": 3})])
+    result = summary.summarize(m)
+    assert result["map"]["phase_coverage"]["nodes_with_any_counts"] == 0
+    assert "2 marked, 3 unmarked warps" in summary.render_text(result)
