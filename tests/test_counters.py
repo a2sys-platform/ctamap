@@ -276,3 +276,18 @@ def test_device_mismatch_rejected_by_both_capture_paths(tmp_path):
         attach_pm_window(tmp_path, {"span_us": 1}, 0, 1000)
     model = capture_model(tmp_path)
     assert not model["counters"] and "device mismatch" in model["errors"][0]
+
+
+@pytest.mark.parametrize("n", [0, 4096, 4097])
+def test_saved_samples_match_in_memory_json_across_batches(tmp_path, n):
+    starts = [10**18 + 2000 * i for i in range(n)]
+    rows = [[1.25, None] for _ in starts]
+    if rows:
+        rows[-1] = [float("nan"), float("inf")]
+    timeline = counters.Timeline(["a", "b"], ["tensor", "read"], starts,
+                                 [t + 2000 for t in starts], rows, 2000, -0.5, True,
+                                 {"note": 'µs "quoted"\n', "device": 0})
+    path = tmp_path / "samples.json"
+    counters.save(timeline, path)
+    assert json.loads(path.read_text()) == timeline.to_json()
+    assert counters.load(path).to_json() == timeline.to_json()
