@@ -6,7 +6,8 @@ Example 1's step (scale -> pc_kernel -> reduce) with pc_kernel built as:
   removed) | L3-if (ACC on every 4th tile, FIRST as a t == 0 guard: marks run only on those passes) | L3-direct (the
   same marks as L3, each also stored to global memory at once: the older design, one store per mark per warp, i.e. per
   loop iteration for marks in loops)
-and reduce_kernel normal vs L1. Variants are interleaved in rounds (drift cancels); per variant: pc's own time (end -
+and reduce_kernel normal vs L1, plus both instrumented kernels at L1 or L3. scale_kernel remains at Level 0.
+Variants are interleaved in rounds to limit drift; per variant: pc's own time (end -
 max(start, scale end)) and the step span, medians over all reps, from CUPTI. Also the cost of the tools themselves:
 the unstamped step by CUDA events without CUPTI and with CUPTI activity tracing. Prints a table and OVERHEAD_OK."""
 import json
@@ -15,7 +16,8 @@ import sys
 from statistics import median
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "src"))
+if not os.environ.get("CTAMAP_TEST_INSTALLED"):
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "src"))
 
 import torch  # noqa: E402
 
@@ -49,7 +51,9 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
            "L3-noacc": Kernel.build(no_acc, "pc_kernel", True, 5),
            "L3-if": Kernel.build(guarded, "pc_kernel", True, 5),
            "L3-direct": Kernel.build(src, "pc_kernel", True, 5, defines=["CTAMAP_DIRECT=1"])}
-    rds = {"normal": Kernel.build(src, "reduce_kernel"), "L1": Kernel.build(src, "reduce_kernel", True, 2),
+    rds = {"normal": Kernel.build(src, "reduce_kernel"),
+           "L1": Kernel.build(src, "reduce_kernel", True, 2, defines=["CTAMAP_LEVEL=1"]),
+           "L3": Kernel.build(src, "reduce_kernel", True, 2),
            "L1-t1": Kernel.build(src, "reduce_kernel", True, 2, defines=["CTAMAP_TIMER=1"]),
            "L1-w1": Kernel.build(src, "reduce_kernel", True, 1)}
     cg = {k: codegen.compare(pcs["normal"].attrs(160), v.attrs(160)) for k, v in pcs.items() if k != "normal"}
@@ -87,11 +91,16 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
     with_tracer = [ev_time() for _ in range(5)]
     tr.collect()
     variants = [(p, "normal") for p in pcs] + [("normal", k) for k in ("L1", "L1-t1", "L1-w1")]
+    variants += [("L1", "L1"), ("L3", "L3")]
     res = {f"{p}|{r}": {"own": [], "span": [], "reduce_own": []} for p, r in variants}
     order = ["scale", "pc", "reduce"]
     launches = [("scale", "scale_kernel"), ("pc", "pc_kernel"), ("reduce", "reduce_kernel")]
-    for _ in range(rounds):
-        for p, r in variants:
+    for round_id in range(rounds):
+        # Rotate and reverse to avoid assigning one variant a fixed thermal position.
+        ordered = variants[round_id % len(variants):] + variants[:round_id % len(variants)]
+        if round_id % 2:
+            ordered = list(reversed(ordered))
+        for p, r in ordered:
             for _ in range(5):
                 step(p, r)
             torch.cuda.synchronize()
@@ -100,6 +109,8 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                 step(p, r)
             torch.cuda.synchronize()
             steps = cupti.match(tr.collect(), launches)
+            if len(steps) != per:
+                raise RuntimeError(f"Incomplete trace for {p}|{r}: {len(steps)} of {per} steps")
             own = cupti.own_durations(steps, order)
             d = res[f"{p}|{r}"]
             d["own"] += own["pc"]
@@ -116,6 +127,8 @@ def main(out_dir: str, iters: int = 200, rounds: int = 10, per: int = 20) -> int
                     "step_us": round(s / 1000, 3), "step_delta_pct": round(100 * (s / median(base["span"]) - 1), 2),
                     "n": len(d["own"])}
     out = {"iters": iters, "table": table, "codegen": cg,
+           "scope": {"workload": "synthetic producer-consumer", "always_level0": ["scale_kernel"],
+                     "instrumented": ["pc_kernel", "reduce_kernel"], "full_engine": False},
            "tools": {"step_us_events_no_cupti": round(median(no_tracer), 3),
                      "step_us_events_with_cupti": round(median(with_tracer), 3),
                      "cupti_tracing_delta_pct": round(100 * (median(with_tracer) / median(no_tracer) - 1), 2)}}
