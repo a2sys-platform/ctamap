@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #if CUPTI_API_VERSION == 26
@@ -26,26 +27,37 @@ using KernelActivity = CUpti_ActivityKernel10;
 #endif
 
 namespace {
+// Own the name: CUPTI's record and name pointers need not survive the callback.
+struct Row {
+  std::string name;
+  uint64_t start, end, graph_node;
+  uint32_t correlation, stream, device;
+  int32_t gx, gy, gz, bx, by, bz;
+};
 struct State {
   std::string run, error;
   std::mutex mu;
   std::atomic<uint64_t> begin{0}, end{0};
   std::atomic<bool> saved{false};
   uint64_t dropped = 0;
-  std::vector<std::string> rows, graphs;
+  std::vector<std::vector<Row>> batches;
+  std::vector<std::string> graphs;
   std::set<std::vector<uint64_t>> graph_keys;
   CUpti_SubscriberHandle subscriber{};
 };
 // Callbacks may outlive application static destructors. Keep state valid until process exit.
 State* state = nullptr;
 std::string quote(const char* text) {
-  std::ostringstream o; o << '"';
+  std::string out;
+  out.reserve((text ? std::strlen(text) : 0) + 2);
+  out += '"';
   for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text ? text : ""); *p; ++p) {
-    if (*p == '"' || *p == '\\') o << '\\' << char(*p);
-    else if (*p < 32) { char b[7]; snprintf(b, sizeof(b), "\\u%04x", *p); o << b; }
-    else o << char(*p);
+    if (*p == '"' || *p == '\\') out += '\\';
+    if (*p < 32) { char b[7]; snprintf(b, sizeof(b), "\\u%04x", *p); out += b; }
+    else out += char(*p);
   }
-  o << '"'; return o.str();
+  out += '"';
+  return out;
 }
 void write(const std::string& name, const std::string& data) {
   auto path = state->run + "/" + name, tmp = path + ".tmp";
@@ -69,7 +81,7 @@ void CUPTIAPI request(uint8_t** buffer, size_t* size, size_t* max_records) {
 }
 void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t* buffer, size_t size, size_t valid) {
   if (!state || state->saved.load()) { std::free(buffer); return; }
-  std::vector<std::string> rows;
+  std::vector<Row> rows;
   CUpti_Activity* record = nullptr;
   CUptiResult result;
   while ((result = cuptiActivityGetNextRecord(buffer, valid, &record)) == CUPTI_SUCCESS) {
@@ -79,16 +91,15 @@ void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t* buffer, size
     uint64_t begin = state->begin.load(), end = state->end.load();
     if (!begin || r->start < begin || (end && r->start > end)) continue;
     if (!r->end || r->end < r->start) { error("incomplete kernel activity record"); continue; }
-    std::ostringstream o;
-    o << '[' << quote(r->name) << ',' << r->start << ',' << r->end << ',' << r->correlationId << ','
-      << r->streamId << ',' << r->deviceId << ',' << r->graphNodeId << ",[" << r->gridX << ',' << r->gridY << ','
-      << r->gridZ << "],[" << r->blockX << ',' << r->blockY << ',' << r->blockZ << "]]";
-    rows.push_back(o.str());
+    if (rows.empty()) rows.reserve(valid / sizeof(KernelActivity));
+    rows.push_back({r->name ? r->name : "", r->start, r->end, r->graphNodeId,
+                    r->correlationId, r->streamId, r->deviceId, r->gridX, r->gridY, r->gridZ,
+                    r->blockX, r->blockY, r->blockZ});
   }
   if (result != CUPTI_ERROR_MAX_LIMIT_REACHED) check(result, "activity records");
   size_t dropped = 0; check(cuptiActivityGetNumDroppedRecords(context, stream, &dropped), "dropped records");
   { std::lock_guard<std::mutex> lock(state->mu); state->dropped += dropped;
-    state->rows.insert(state->rows.end(), rows.begin(), rows.end()); }
+    if (!rows.empty()) state->batches.push_back(std::move(rows)); }
   std::free(buffer);
 }
 template<class Fn> Fn driver(const char* name) {
@@ -148,10 +159,26 @@ void save() {
   std::lock_guard<std::mutex> lock(state->mu);
   std::string pid = std::to_string(getpid());
   std::string head = "\"pid\":" + pid + ",\"collector\":\"native\",\"dropped\":" + std::to_string(state->dropped);
-  write("kernels-" + pid + ".json", "{\"schema\":\"ctamap.kernels/1\"," + head +
-        ",\"fields\":[\"name\",\"start\",\"end\",\"correlation\",\"stream\",\"device\",\"graph_node\",\"grid\",\"block\"],\"records\":" + array(state->rows) + '}');
+  // Serialize only after the final activity flush, without constructing another full trace in memory.
+  auto path = state->run + "/kernels-" + pid + ".json", tmp = path + ".tmp";
+  std::ofstream out(tmp);
+  out << "{\"schema\":\"ctamap.kernels/1\"," << head
+      << ",\"fields\":[\"name\",\"start\",\"end\",\"correlation\",\"stream\",\"device\",\"graph_node\",\"grid\",\"block\"],\"records\":[";
+  size_t count = 0;
+  for (const auto& batch : state->batches) {
+    for (const auto& r : batch) {
+      if (count++) out << ',';
+      out << '[' << quote(r.name.c_str()) << ',' << r.start << ',' << r.end << ',' << r.correlation << ','
+          << r.stream << ',' << r.device << ',' << r.graph_node << ",[" << r.gx << ',' << r.gy << ','
+          << r.gz << "],[" << r.bx << ',' << r.by << ',' << r.bz << "]]";
+    }
+  }
+  state->batches.clear();
+  out << "]}";
+  out.close();
+  if ((!out || rename(tmp.c_str(), path.c_str())) && state->error.empty()) state->error = "kernel trace write failed";
   write("graphs-" + pid + ".json", "{\"schema\":\"ctamap.graphs/1\",\"pid\":" + pid + ",\"graphs\":" + array(state->graphs) + '}');
-  write("done-" + pid, '{' + head + ",\"records\":" + std::to_string(state->rows.size()) +
+  write("done-" + pid, '{' + head + ",\"records\":" + std::to_string(count) +
         ",\"error\":" + (state->error.empty() ? "null" : quote(state->error.c_str())) + '}');
 }
 void watch() {
