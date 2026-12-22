@@ -53,6 +53,39 @@ def test_host_selection_opens_only_final_set_unless_device_rejects(monkeypatch, 
     sampler.close()
 
 
+def test_reused_sampler_isolates_windows_and_charges_setup_once(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = iter([100, 200, 300, 400, 500, 600])
+    windows = iter([[(110, 120, 7)], [(190, 310, 9), (320, 330, 0)], []])
+
+    def read(handle, starts, ends, values, count):
+        rows = next(windows)
+        for i, (a, b, v) in enumerate(rows):
+            starts[i], ends[i], values[i] = a, b, v
+        return len(rows)
+
+    counts = iter([1, 2, 1])
+    native = SimpleNamespace(pms_open=lambda *args: 0, pms_timestamp=lambda: next(clock),
+                             pms_start=lambda h: 0, pms_stop=lambda h: 0, pms_decode=lambda h: 0,
+                             pms_read=read, pms_count=lambda h: next(counts), pms_overflow=lambda h: 0,
+                             pms_decode_stats=lambda h, stats: 0, pms_close=lambda h: None)
+    monkeypatch.setattr(counters._Lib, "_inst", SimpleNamespace(L=native, err=lambda: "short read"))
+    sampler = counters.PmSampler(metrics=[("test", "m")])
+    sampler.start()
+    first = sampler.stop()
+    sampler.start()
+    second = sampler.stop()
+    assert first.values == [[7]] and second.values == [[0]]
+    assert first.meta["acquisition_index"] == 1 and "sampler_setup_ns" in first.meta
+    assert second.meta["acquisition_index"] == 2 and "sampler_setup_ns" not in second.meta
+    assert second.meta["excluded_samples"][0]["start_ns"] == 190
+    sampler.start()
+    with pytest.raises(RuntimeError, match="expected 1 PM samples, read 0"):
+        sampler.stop()
+    sampler.close()
+
+
 def test_batch_probe_preserves_priority_and_retries_incompatible_tail(monkeypatch):
     calls = []
     def probe(metrics, device):

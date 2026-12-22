@@ -520,6 +520,7 @@ class PmSampler:
         loaded = perf_counter_ns()
         open_ns = 0
         self.selection = {}
+        self._acquisition = 0
         if focus not in ("tensor", "fma"):
             raise ValueError(f"unknown counter focus: {focus}")
         strips = list(STRIPS)
@@ -567,6 +568,7 @@ class PmSampler:
         self._begin_ns = self.timestamp()
         if self.lib.L.pms_start(self.h) < 0:
             raise RuntimeError(self.lib.err())
+        self._acquisition += 1
         self._stop_evt = threading.Event()
         self._drain_err = None
         self._thread = None
@@ -611,12 +613,15 @@ class PmSampler:
         t1 = (ctypes.c_uint64 * max(n, 1))()
         vals = (ctypes.c_double * max(n * m, 1))()
         k = L.pms_read(self.h, t0, t1, vals, n)
-        if k < 0 or k > n:
-            raise RuntimeError(f"invalid PM sample count {k}: {self.lib.err()}")
+        if k != n:
+            raise RuntimeError(f"expected {n} PM samples, read {k}: {self.lib.err()}")
         tl = Timeline([x for _, x in self.metrics], [x for x, _ in self.metrics], list(t0[:k]), list(t1[:k]),
                       [list(vals[i * m:(i + 1) * m]) for i in range(k)], self.interval_ns,
                       overflow=bool(L.pms_overflow(self.h)),
                       meta={"device": self.device, "scope": "device", **self.selection})
+        tl.meta["acquisition_index"] = self._acquisition
+        if self._acquisition > 1:
+            tl.meta.pop("sampler_setup_ns", None)
         fields = ("chunks", "image_bytes", "reset_ns", "decode_ns", "evaluate_ns")
         stats = (ctypes.c_uint64 * len(fields))()
         if L.pms_decode_stats(self.h, stats) < 0:
