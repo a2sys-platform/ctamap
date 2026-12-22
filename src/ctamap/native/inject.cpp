@@ -158,6 +158,7 @@ void watch() {
   using namespace std::chrono_literals;
   while (!exists("arm")) std::this_thread::sleep_for(10ms);
   uint64_t t = 0; check(cuptiGetTimestamp(&t), "begin timestamp"); state->begin = t;
+  write("armed-" + std::to_string(getpid()), "{\"begin_ns\":" + std::to_string(t) + "}");
   while (!exists("disarm")) std::this_thread::sleep_for(10ms);
   check(cuptiGetTimestamp(&t), "end timestamp"); state->end = t;
   std::this_thread::sleep_for(200ms);

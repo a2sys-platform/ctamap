@@ -11,10 +11,10 @@ import time
 
 import torch
 
-from ctamap.counters import PmSampler, save
+from ctamap.counters import PmSampler, save, base_metrics
 from ctamap.cupti import KernelTracer
 from ctamap.clocks import bound_stamp_offset
-from ctamap.nvrtc import Kernel, ptr
+from ctamap.nvrtc import ClockProbe
 from ctamap.overlay import Strips
 
 
@@ -26,15 +26,15 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     torch.cuda.set_device(args.device)
-    a = torch.randn((2048, 2048), dtype=torch.float16, device="cuda")
-    b = torch.randn_like(a)
-    c = torch.empty_like(a)
+    matrix_left = torch.randn((2048, 2048), dtype=torch.float16, device="cuda")
+    matrix_right = torch.randn_like(matrix_left)
+    matrix_output = torch.empty_like(matrix_left)
     source = torch.randn(32 * 1024 * 1024, device="cuda")
     target = torch.empty_like(source)
 
     def compute():
         for _ in range(12):
-            torch.mm(a, b, out=c)
+            torch.mm(matrix_left, matrix_right, out=matrix_output)
 
     def memory():
         for _ in range(12):
@@ -43,22 +43,17 @@ def main():
     compute()
     memory()
     torch.cuda.synchronize()
-    probe = Kernel.build(r"""extern "C" __global__ void ctamap_clock_probe(unsigned long long* out) {
-        unsigned long long t;
-        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-        if (threadIdx.x == 0) *out = t;
-    }""", "ctamap_clock_probe")
-    stamps = torch.zeros(32, dtype=torch.int64, device="cuda")
+    probe = ClockProbe(32, device=f"cuda:{args.device}")
     sampler = PmSampler(args.device, interval_ns=2000)
+    (out / "available-metrics.json").write_text(json.dumps(base_metrics(args.device)))
     tracer = KernelTracer()
     report = {"device": args.device, "gpu": torch.cuda.get_device_name(),
               "metrics": sampler.metrics, "alignment": "unmodified CUPTI timestamps", "runs": []}
     try:
-        for i in range(32):
-            probe.launch((1,), (32,), [ptr(stamps.data_ptr()+8*i)], torch.cuda.current_stream().cuda_stream)
+        probe.enqueue(torch.cuda.current_stream().cuda_stream)
         torch.cuda.synchronize()
         activity = sorted((k for k in tracer.collect() if "ctamap_clock_probe" in k.name), key=lambda k: k.start)
-        raw_stamps = stamps.cpu().tolist()
+        raw_stamps = probe.collect()["stamps"]
         if len(activity) != len(raw_stamps):
             raise RuntimeError(f"clock probe records: {len(activity)} of {len(raw_stamps)}")
         points = [(stamp, k.start, k.end) for stamp, k in zip(raw_stamps, activity)]

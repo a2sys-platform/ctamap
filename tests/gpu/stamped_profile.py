@@ -1,0 +1,65 @@
+"""Installed CLI fixture: selective warp marks plus PM, using the existing producer/consumer kernels."""
+import os
+from pathlib import Path
+import time
+
+import torch
+
+from ctamap import Slot
+from ctamap.session import Session
+from ctamap.nvrtc import ClockProbe, Kernel, ptr, i32, u64, f32
+
+
+def wait(path, seconds=90):
+    until = time.monotonic()+seconds
+    while not path.exists():
+        if time.monotonic() >= until:
+            raise TimeoutError(str(path))
+        time.sleep(.002)
+
+
+def main():
+    run = Path(os.environ['CTAMAP_RUN_DIR'])
+    torch.cuda.set_device(0)
+    source = (Path(__file__).parents[2]/'examples/01_producer_consumer/kernels.cu').read_text()
+    scale = Kernel.build(source, 'scale_kernel')
+    pc = Kernel.build(source, 'pc_kernel', True, warps=5)
+    reduce = Kernel.build(source, 'reduce_kernel')
+    normal = Kernel.build(source, 'pc_kernel')
+    session = Session([Slot('pc', grid=(264,), warps=5,
+                            phases=('load', 'compute', 'first_full', 'mainloop'), roles=('loader', 'consumer'))])
+    probe = ClockProbe(32)
+    rows = 264*8*16
+    x = torch.randn(rows*256, device='cuda')
+    weights = torch.randn(256, device='cuda')
+    y = torch.zeros(rows, device='cuda')
+    partial = torch.zeros(132, device='cuda')
+    stream = torch.cuda.current_stream().cuda_stream
+
+    def step(stamped):
+        scale.launch((264,), (256,), [ptr(x), u64(x.numel()), f32(1)], stream)
+        args = [ptr(x), ptr(weights), ptr(y), i32(8), i32(200)]
+        if stamped:
+            args.append(ptr(session.ptr('pc')))
+        (pc if stamped else normal).launch((264,), (160,), args, stream, pdl=True)
+        reduce.launch((132,), (256,), [ptr(y), ptr(partial), u64(rows), i32(2000)], stream, pdl=True)
+
+    for _ in range(3):
+        step(False)
+    session.zero()
+    torch.cuda.synchronize()
+    (run/'ready').touch()
+    wait(run/f'armed-{os.getpid()}')
+    probe.enqueue(stream, 0, 16)
+    step(True)
+    probe.enqueue(stream, 16, 16)
+    torch.cuda.synchronize()
+    session.save_raw(str(run/'focused.raw.json'), extra={
+        'clock_probes': probe.collect(), 'meta': {'device': 0, 'target': 'pc_kernel', 'level': 3}})
+    wait(run/'disarm')
+    wait(run/f'done-{os.getpid()}')
+    print('SELECTIVE_STAMP_WORKLOAD_PASS')
+
+
+if __name__ == '__main__':
+    main()

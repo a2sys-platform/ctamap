@@ -43,3 +43,22 @@ assert samples['meta']['alignment']['verified'] is False
 print('STANDALONE_PM_COLLECTION_PASS (alignment not yet certified)')
 PY
 fi
+if [[ ${CTAMAP_TEST_PM_STAMPS:-0} == 1 ]]; then
+  "$PY" -m ctamap.cli profile --counter-devices 0 --counter-interval-ns 2000 \
+    --arm-when "$OUT/stamped/ready" --window-ms 80 --collect-timeout-s 30 --max-s 180 \
+    --wait --out "$OUT/stamped" -- "$PY" "$REPO/tests/gpu/stamped_profile.py"
+  "$PY" - "$OUT/stamped" <<'PY'
+import gzip, json, sys
+from pathlib import Path
+run = Path(sys.argv[1])
+report = json.loads((run/'profile.json').read_text())
+assert report['status'] == 'complete', report
+m = json.load(gzip.open(run/'focused.map.json.gz'))
+assert len(m['nodes']) == 1 and m['nodes'][0]['warps'], m['nodes']
+assert m['counters']['samples'] and not m['counters']['overflow']
+fit = m['capture_axis']['stamp_clock']
+assert fit['consistent'] and fit['error_bound_ns'] < 2000, fit
+assert m['counters']['meta']['pass'] == 'same'
+print('INSTALLED_SELECTIVE_WARPS_AND_PM_PASS', json.dumps(fit))
+PY
+fi

@@ -161,3 +161,33 @@ class Kernel:
 def kernel_pair(src: str, name: str, warps: int = 4, **kw) -> tuple:
     """(normal, stamped) builds of one kernel."""
     return Kernel.build(src, name, False, **kw), Kernel.build(src, name, True, warps=warps, **kw)
+
+
+class ClockProbe:
+    """Prepare outside capture; enqueue probes inside capture to bound the stamp-to-CUPTI offset.
+
+    The same process's native collector must be armed. collect() returns the metadata
+    accepted by Session.save_raw(extra={'clock_probes': ...}). Probes perturb the workload;
+    place them before/after the kernel under study, not inside its measured interval.
+    """
+    def __init__(self, count=32, device='cuda'):
+        import torch
+        if count <= 0:
+            raise ValueError('clock probe count must be positive')
+        self.stamps = torch.zeros(count, dtype=torch.int64, device=device)
+        self.kernel = Kernel.build(r'''extern "C" __global__ void ctamap_clock_probe(unsigned long long* out) {
+            unsigned long long t;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+            if (threadIdx.x == 0) *out = t;
+        }''', 'ctamap_clock_probe')
+
+    def enqueue(self, stream, start=0, count=None):
+        count = self.stamps.numel()-start if count is None else count
+        if start < 0 or count < 0 or start+count > self.stamps.numel():
+            raise ValueError('clock probe range outside buffer')
+        for i in range(start, start+count):
+            self.kernel.launch((1,), (32,), [ptr(self.stamps.data_ptr()+8*i)], stream)
+
+    def collect(self):
+        return {'pid': os.getpid(), 'device': self.stamps.device.index,
+                'kernel': self.kernel.name, 'stamps': self.stamps.cpu().tolist()}
