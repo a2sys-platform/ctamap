@@ -39,7 +39,11 @@ def test_host_selection_opens_only_final_set_unless_device_rejects(monkeypatch, 
                              pms_close=lambda handle: None)
     monkeypatch.setattr(counters._Lib, "_inst", SimpleNamespace(L=native, err=lambda: "incompatible config"))
     monkeypatch.setattr(counters, "STRIPS", [("a", ["fast", "safe"]), ("b", ["read"]), ("c", ["write"])])
+    ticks = iter([0, 4, 10, 18, 31, 43])
+    monkeypatch.setattr(counters, "perf_counter_ns", lambda: next(ticks))
     sampler = counters.PmSampler()
+    assert sampler.selection["sampler_setup_ns"] == {
+        "library": 4, "selection": 19 if reject else 6, "open": 20 if reject else 8}
     if reject:
         assert sampler.selection["config_retry"] == "incompatible config"
         assert opened[-1] == b"safe,read,write"
