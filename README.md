@@ -149,11 +149,14 @@ docs/                  documentation
 only numpy; GPU features need torch, cuda-python and cupti-python of the same CUDA major version (the `gpu-cu12` /
 `gpu-cu13` extras); PM sampling needs CUPTI's headers (12.6 or later) and a C++ compiler.
 Current ordered timers were checked on H100 against independent timestamps at every recorded warp's phase
-starts and ends. The maximum error across three final repetitions was 1.664 µs. Three eight-GPU captures also
-passed combined warp, invocation and FMA/HBM checks at a 20 µs sampling interval. Per-capture clock bounds and
-unverified PM systematic error remain explicit. Relative to the same workload
-with Level 0 activity tracing, selective coarse Level 3 phases plus FMA/HBM sampling added 4.36–6.68%; full loop
-accumulation added 9.70–14.11%. PM alone added at most 0.43% (small negative measurements were noise).
+starts and ends. The optimized CUDA FIRST mark passed three single-GPU runs with a maximum observed
+gap of 1.152 µs against an adjacent reference. Three earlier eight-GPU captures at commit f2016c0
+passed combined warp, invocation and FMA/HBM checks at 20 µs sampling. PM systematic error remains unverified.
+With full loop accumulation and FMA/HBM sampling, reading FIRST only in the owning lane until its first
+timestamp reduced synthetic step overhead from 14.03% to 8.33% (20 compute iterations) and from 9.35% to
+7.42% (200). Coarse phases plus sampling cost 6.77% and 3.90%, respectively. All percentages use the
+same Level 0 activity baseline. In separate activity traces without PM, the instrumented kernel's own
+duration still increased by 23.31% and 16.76%.
 These are two synthetic workloads, not DSV end-to-end measurements. Start with Level 0 plus captured graph edges,
 add coarse phases to the kernel under study, and use loop accumulation only when needed. Decide optimization
 keeps on unstamped execution. See [measured evidence](docs/measurements/h100-20261222.json) and

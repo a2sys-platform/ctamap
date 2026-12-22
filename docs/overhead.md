@@ -1,7 +1,22 @@
 # Measured overhead
 
-Current timing note (2026-12-22): the historical tables below precede the ordered phase timer. Direct cycle-to-time conversion failed under changing frequency, and direct globaltimer reads could issue ahead of deferred barriers. Current CUDA/CuTe marks use globaltimer ns dependent on a volatile header-word load. H100 all-warp boundary validation passed three repetitions (maximum 1.664 µs in the final format check; `j-640506ba5714`). The added load changes instrumentation cost; do not apply the historical overhead percentages to this implementation. The final same-activity-baseline comparison measured coarse selected phases + PM at 4.36–6.68%, full loop accumulation + PM at 9.70–14.11%, and PM alone at up to 0.43% on two synthetic workloads. This is not a DSV end-to-end result. Current evidence is in `measurements/h100-20261222.json`.
+H100, 2026-12-22 (job `j-bc7d6793fea8`, installed header `9df33dd`).
 
+With full loop accumulation and FMA/HBM sampling, reading FIRST only in the owning lane until its first
+timestamp reduced synthetic step overhead from 14.03% to 8.33% (20 compute iterations) and from 9.35% to
+7.42% (200). Coarse phases plus sampling cost 6.77% and 3.90%, respectively. All percentages use the
+same Level 0 activity baseline. In separate activity traces without PM, the instrumented kernel's own
+duration still increased by 23.31% and 16.76%.
+
+Each variant ran in five interleaved rounds of 20 steps. The updated header was faster in all ten paired
+comparisons. It used 62 registers instead of 60, with four resident CTAs per SM and no spills. The test
+checked eight accumulations per warp and equal output across 1,320 warps. This benchmark covers a synthetic
+producer-consumer step. DSV overhead remains unmeasured.
+
+A late reference read exceeded 2 µs even with the original FIRST implementation. The test now reads the
+reference immediately after the mark, before the store predicate and repeated call. The maximum gap over
+three runs was 1.152 µs against the same 2 µs limit. See [evidence](measurements/h100-20261222.json)
+under `first_timer_validation` for controls and failures. Historical tables below predate the ordered timer.
 
 Stamps change what they measure; this page says by how much, for each level and for the design choices behind the
 kernel-side code. Every map also carries its own measurement (`perturbation`), so these numbers are a guide, not a
