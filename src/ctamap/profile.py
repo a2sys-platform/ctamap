@@ -377,7 +377,12 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             report["viewer_error"] = f"{type(exc).__name__}: {exc}"
             report["status"] = "failed"
             rc = rc or 1
-            with open(os.path.join(run, "profile.json"), "w") as f:
-                json.dump(report, f, indent=1)
+        # The page can only show pre-export timings. Keep the complete cost in
+        # the final receipt without rendering the page a second time.
+        elapsed("capture_export")
+        report["end_ns"] = time.time_ns()
+        pending = Path(run) / "profile.json.tmp"
+        pending.write_text(json.dumps(report, indent=1))
+        pending.replace(Path(run) / "profile.json")
     print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
     return rc

@@ -83,6 +83,10 @@ def test_build_failure_is_recorded_with_raw_evidence(tmp_path, monkeypatch):
     assert report["status"] == "failed"
     assert "missing stream dependencies" in report["build_error"]
     assert report["parent_wall_ns"]["map_build"] > 0
+    assert report["parent_wall_ns"]["capture_export"] > 0
+    capture = json.loads((run / "capture.json").read_text())
+    assert capture["status"] == "failed"
+    assert report["build_error"] in capture["errors"]
     assert (run / "command.log").exists()
 
 
