@@ -69,6 +69,29 @@ def check_proposals(props: list, prev: Mapping, cur: Mapping) -> list[dict]:
     return out
 
 
+def _iteration_changes(prior, node):
+    """Count changes by recorded CTA/warp ID, including shifts hidden by equal histograms."""
+    old = prior.get("warp_iterations") or {}
+    new = node.get("warp_iterations") or {}
+    if old == new:
+        return None
+    matched = changed = added = removed = 0
+    examples = []
+    for cta in sorted(old.keys() | new.keys(), key=int):
+        a, b = old.get(cta, {}), new.get(cta, {})
+        for warp in sorted(a.keys() | b.keys(), key=int):
+            if warp not in a:
+                added += 1
+            elif warp not in b:
+                removed += 1
+            else:
+                matched += 1
+                changed += a[warp] != b[warp]
+            if a.get(warp) != b.get(warp) and len(examples) < 3:
+                examples.append(dict(cta=int(cta), warp=int(warp), prev=a.get(warp), cur=b.get(warp)))
+    return dict(matched=matched, changed=changed, added_records=added, removed_records=removed, examples=examples)
+
+
 def _changes(prev, cur, kernel):
     """Report changes in what was measured separately from changes in path time."""
     def evidence(node):
@@ -91,10 +114,13 @@ def _changes(prev, cur, kernel):
         if kernel and not any(re.search(kernel, k) for k in (name, node.get("kind", ""), prior.get("kind", ""))):
             continue
         a, b = evidence(prior), evidence(node)
-        changed = [k for k in a if a[k] != b[k]]
-        if changed:
-            yield {"node": name, "changed": changed, **{k: node[k] for k in ("rank", "device") if k in node},
-                   **{k: {"prev": a[k], "cur": b[k]} for k in changed}}
+        changes = {k: {"prev": a[k], "cur": b[k]} for k in a if a[k] != b[k]}
+        iterations = _iteration_changes(prior, node)
+        if iterations:
+            changes["warp_iterations"] = iterations
+        if changes:
+            yield {"node": name, "changed": list(changes), **changes,
+                   **{k: node[k] for k in ("rank", "device") if k in node}}
 
 
 def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = None) -> dict:
@@ -173,11 +199,14 @@ def render_text(d: Mapping) -> str:
         lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}")
     for row in d.get("measurement_changes", []):
         lines.append(f"{row['node']}: changed measurement fields: " + ", ".join(row["changed"]))
+        if it := row.get("warp_iterations"):
+            lines.append(f"  iterations changed for {it['changed']}/{it['matched']} matched CTA/warp IDs; "
+                         f"records +{it['added_records']} -{it['removed_records']}")
     if d.get("groups"):
         g = d["groups"]
         f = lambda v: "-" if v is None else f"{v:.1f}"  # noqa: E731
         lines.append(f"by {g['by']}{' (kernel ' + g['kernel'] + ')' if g['kernel'] else ''}: µs on the path (work + "
-                     f"handoff + slot + launch), prev -> cur; work; producer-working (overlapped); launches on the "
+                     f"handoff + slot + launch + skew), prev -> cur; work; producer-working (overlapped); launches on the "
                      f"path ({len(g['rows'])} of {g['n']} groups, largest |delta| first):")
         lines.append(f"  {g['by']:<48} {'prev':>9} {'cur':>9} {'delta':>9} {'work p':>8} {'work c':>8} {'prodw p':>8} "
                      f"{'prodw c':>8} {'n p':>4} {'n c':>4}")

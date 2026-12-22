@@ -56,3 +56,16 @@ def test_diff_distinguishes_measurement_changes_from_timing():
     assert d["measurement_changes"][0]["changed"] == ["dependencies", "counts"]
     assert "changed measurement fields" in diff.render_text(d)
     assert not diff.compare(a, b, kernel="^no_match$")["measurement_changes"]
+
+
+def test_diff_detects_reassigned_iterations_without_treating_missing_as_zero():
+    a, b = small_map(), small_map()
+    a["nodes"][0]["warp_iterations"] = {"0": {"0": 3, "1": 5}, "1": {"0": 0}}
+    b["nodes"][0]["warp_iterations"] = {"0": {"0": 5, "1": 3}, "2": {"0": 0}}
+    d = diff.compare(a, b)
+    row, = d["measurement_changes"]
+    it = row["warp_iterations"]
+    assert it["changed"] == it["matched"] == 2
+    assert it["added_records"] == it["removed_records"] == 1
+    assert it["examples"][-1] == {"cta": 1, "warp": 0, "prev": 0, "cur": None}
+    assert "2/2 matched CTA/warp IDs" in diff.render_text(d)
