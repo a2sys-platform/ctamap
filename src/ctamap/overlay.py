@@ -345,15 +345,17 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
     for kind in kinds:
         agg: dict = {}
         launches, lanes, recorded = set(), {}, set()
+        path_launches, path_count = set(), 0
         intervals = {}
         for (name, cta), windows in work.items():
             n = nodes.get(name)
             if n is None or n.get("kind", n["name"]) != kind:
                 continue
+            path_launches.add(name)
+            path_count += 1
             ps = phase_spans(n, cta)
             if not ps:
                 continue
-            launches.add(name)
             for lane, d in ps.items():
                 ln = lanes.setdefault(lane, {"warps": 0, "roles": set()})
                 ln["warps"] = max(ln["warps"], d["warps"])
@@ -362,6 +364,7 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
                     continue
                 c0 = min(x[1] for x in d["spans"])
                 for ph, a, b in d["spans"]:
+                    launches.add(name)
                     recorded.add((name, cta))
                     intervals.setdefault((lane, ph), []).extend(d["warp_intervals"][ph])
                     on_path = _len(_intersect([(a, b)], windows))
@@ -378,6 +381,7 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
                          "at_us": round(sum(x for _, _, x, _ in v) / len(v), 3), **o})
         rows.sort(key=lambda r: (r["lane"] != "compute", r["at_us"]))
         out.append({"kind": kind, "launches": len(launches), "ctas": len(recorded),
+                    "path_launches": len(path_launches), "path_ctas": path_count,
                     "lanes": {k: {"warps": v["warps"], "roles": sorted(v["roles"])} for k, v in lanes.items()},
                     "rows": rows})
     return out
@@ -545,7 +549,7 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
         if r["kind"] in has_warps and len(phased) < nph:
             phased.append(r["kind"])
     return {**ov.meta(), "low_threshold_pct": hbm_low, "top_segments": seg_rows, "by_kind": kind_rows,
-            "phase_scope": "us is mean per recorded CTA; path_work_overlap_us sums overlap with that CTA's path work. "
+            "phase_scope": "Only recorded CTAs on path work segments; us is mean per recorded CTA; path_work_overlap_us sums overlap with that CTA's path work. "
                            "Lanes may overlap. Means include partial device-wide bins. A full sample needs at least one "
                            "valid metric and both edges inside the phase after any stamp margin. No PM lag correction.",
             "phases": kind_phases(m, ov, phased), "hbm_idle": hbm_idle(m, ov, hbm_low, top=max(3, min(top, 8))),
@@ -682,7 +686,8 @@ def render_text(ov: Mapping) -> list:
                  "path CTA lane medians; PM uses actual warp spans; waited = resident before release):")
         for k in ov["phases"]:
             lanes = ", ".join(f"{ln} {d['warps']} warps ({'+'.join(d['roles'])})" for ln, d in k["lanes"].items())
-            L.append(f"  {k['kind']}: {k['launches']} launches, {k['ctas']} CTAs on the path; {lanes}")
+            L.append(f"  {k['kind']}: phases recorded in {k['launches']}/{k.get('path_launches', k['launches'])} "
+                     f"launches, {k['ctas']}/{k.get('path_ctas', k['ctas'])} CTAs on the path; {lanes}")
             width = 13 + _width([r["phase"] for r in k["rows"]], 10, 32)
             L.append(table_header(ov, "  lane    phase", width, f"{'µs':>9}{'full/n':>11}"))
             for r in k["rows"]:

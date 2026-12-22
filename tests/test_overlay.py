@@ -59,6 +59,11 @@ def test_summary_overlay_synthetic():
         (290 * 50 + 10 * 5 + 250 * 5) / 550, abs=0.1)
     ph = {k["kind"]: k for k in ov["phases"]}
     assert set(ph) == {"big_gemm", "attn"}
+    # l1.gemm is timed on the path but has no warp marks.
+    gemm = ph["big_gemm"]
+    assert gemm["launches"] == gemm["ctas"] == 1
+    assert gemm["path_launches"] == gemm["path_ctas"] == 2
+    assert "1/2 launches, 1/2 CTAs" in summary.render_text(s)
     rows = {(r["lane"], r["phase"]): r for r in ph["big_gemm"]["rows"]}
     assert rows[("compute", "main")]["us"] == 40.0 and rows[("loader", "end")]["us"] == 180.0
     assert rows[("compute", "main")]["counters"]["dram_read_pct"]["mean"] == 50.0
