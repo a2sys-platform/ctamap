@@ -65,3 +65,35 @@ def test_separate_pass_warp_retains_overflow_and_does_not_claim_accuracy():
     assert result['alignment']['error_ns'] is None
     assert result['alignment']['warp']['stretch'] == 2
     assert result['missing_metrics'] == timeline.meta['missing_metrics']
+
+
+def test_cli_counter_worker_reuses_sampler_and_preserves_raw_clock(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ctamap import counter_capture
+    events = []
+    driver = SimpleNamespace(**{name: (lambda *args: 0) for name in (
+        'cuInit', 'cuDevicePrimaryCtxRetain', 'cuCtxSetCurrent', 'cuDevicePrimaryCtxRelease')})
+    monkeypatch.setattr(counter_capture.ctypes, 'CDLL', lambda name: driver)
+
+    class Sampler:
+        metrics = [(label, label) for label in ('dram_read_pct', 'dram_write_pct', 'tensor_pct')]
+        def __init__(self, device, interval_ns):
+            self.device = device
+        def timestamp(self):
+            return 10000
+        def start(self):
+            events.append('start')
+        def stop(self):
+            events.append('stop')
+            return counters.Timeline(['m'], ['dram_read_pct'], [1200], [1400], [[55]])
+        def close(self):
+            events.append('close')
+    monkeypatch.setattr(counter_capture, 'PmSampler', Sampler)
+    (tmp_path/'pm-start').touch()
+    (tmp_path/'disarm').touch()
+    assert counter_capture.collect(tmp_path, [0], 2000) == 0
+    timeline = counters.load(str(tmp_path/'counters-device-0.json'))
+    assert timeline.t0 == [1200] and timeline.t1 == [1400]
+    assert timeline.meta['pass'] == 'same'
+    assert timeline.meta['alignment']['verified'] is False
+    assert events == ['start', 'stop', 'close']

@@ -105,9 +105,13 @@ def stop(proc, grace_s: float = 30.0) -> int:
 
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
-                build: bool = True, max_s: float = 0.0, collector: str = "native") -> int:
+                build: bool = True, max_s: float = 0.0, collector: str = "native",
+                counter_devices=(), counter_interval_ns: int = 20000) -> int:
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
+        return 2
+    if counter_interval_ns <= 0 or any(d < 0 for d in counter_devices) or len(set(counter_devices)) != len(counter_devices):
+        print("ctamap profile: counter devices must be distinct nonnegative indices and interval positive", file=sys.stderr)
         return 2
     run = os.path.abspath(out or os.path.join("ctamap-runs", time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"))
     if os.path.exists(run) and os.listdir(run):
@@ -118,6 +122,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
               "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
     log = open(os.path.join(run, "command.log"), "ab")
     proc = None
+    pm_proc = None
     t0 = time.monotonic()
     deadline = t0 + max_s if max_s > 0 else None
 
@@ -133,6 +138,17 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         budget = remaining()
         time.sleep(seconds if budget is None else min(seconds, budget))
         remaining()
+
+    def pm_wait(name, timeout):
+        until = time.monotonic() + timeout
+        while not os.path.exists(os.path.join(run, name)):
+            error = os.path.join(run, "pm-error")
+            if os.path.exists(error):
+                with open(error) as f:
+                    raise RuntimeError(json.load(f)["error"])
+            if pm_proc.poll() is not None or time.monotonic() >= until:
+                raise RuntimeError(f"counter worker did not produce {name}")
+            pause(0.02)
     previous_term = signal.getsignal(signal.SIGTERM)
 
     def cancelled(signum, frame):
@@ -148,16 +164,27 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
             injected_env = child_env
         else:
             raise ValueError(f"unknown collector: {collector}")
+        if counter_devices:
+            report["counter_devices"] = list(counter_devices)
+            pm_proc = subprocess.Popen(
+                [sys.executable, "-m", "ctamap.counter_capture", run,
+                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto"],
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            pm_wait("pm-ready", 120)
+        command_start = time.monotonic()
         proc = subprocess.Popen(list(cmd), env=injected_env(run), stdout=None if wait else log,
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
         if not manual:
             while proc.poll() is None:
                 if arm_when and os.path.exists(arm_when):
                     break
-                if not arm_when and time.monotonic() - t0 >= delay_s:
+                if not arm_when and time.monotonic() - command_start >= delay_s:
                     break
                 pause(0.1)
             if proc.poll() is None:
+                if pm_proc is not None:
+                    open(os.path.join(run, "pm-start"), "w").close()
+                    pm_wait("pm-started", 30)
                 open(os.path.join(run, "arm"), "w").close()
                 report["arm_ns"] = time.time_ns()
                 pause(window_ms / 1000.0)
@@ -166,6 +193,13 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
                 pause(0.2)
+        if pm_proc is not None:
+            open(os.path.join(run, "disarm"), "w").close()
+            pm_wait("pm-done", collect_timeout_s)
+            with open(os.path.join(run, "pm-done")) as f:
+                report["counters"] = json.load(f)
+            if report["counters"]["errors"]:
+                raise RuntimeError("; ".join(report["counters"]["errors"]))
         budget = remaining()
         report["hook"] = wait_collected(
             run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
@@ -191,6 +225,10 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        if pm_proc is not None:
+            open(os.path.join(run, "disarm"), "w").close()
+            if pm_proc.poll() is None:
+                stop(pm_proc)
         if proc is not None and proc.poll() is None:
             stop(proc)
         signal.signal(signal.SIGTERM, previous_term)

@@ -507,6 +507,10 @@ def main(argv=None) -> int:
     p.add_argument("--max-s", type=float, default=0.0, help="overall capture/command deadline in seconds, plus stop grace (0: none)")
     p.add_argument("--key", default="step", help="map key of the Level 0 maps")
     p.add_argument("--no-build", action="store_true")
+    p.add_argument("--counter-devices", type=int, nargs="+", default=[],
+                   help="CUDA device indices for simultaneous device-wide PM sampling")
+    p.add_argument("--counter-interval-ns", type=int, default=20000,
+                   help="PM sampling period in ns; raw clocks retained until alignment is verified")
     p.add_argument("--collector", choices=("python", "native"), default="native",
                    help="native CUDA injection (default; Linux, CUPTI 12.8/13.0), or explicit Python startup hook")
     p.set_defaults(fn=None)
@@ -520,7 +524,7 @@ def main(argv=None) -> int:
         from .profile import run_profile
 
         return run_profile(cmd, a.out, a.delay_s, a.window_ms, a.arm_when, a.manual, a.wait, a.collect_timeout_s,
-                           a.key, not a.no_build, a.max_s, a.collector)
+                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns)
     return a.fn(a)
 
 

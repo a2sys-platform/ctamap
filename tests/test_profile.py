@@ -135,3 +135,46 @@ def test_deadline_bounds_every_wait(tmp_path, monkeypatch, mode):
     assert report["timed_out"] and report["status"] == "failed"
     assert report["exit"] is not None
     assert (run / "disarm").exists()
+
+
+def test_counter_worker_is_ready_before_command_and_starts_before_arm(tmp_path, monkeypatch):
+    from ctamap import native_inject
+    monkeypatch.setattr(native_inject, 'child_env', lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
+    worker = tmp_path / 'pm.py'
+    worker.write_text('''import pathlib, sys, time, json
+r=pathlib.Path(sys.argv[1])
+(r/'pm-ready').write_text('{}')
+while not (r/'pm-start').exists(): time.sleep(.005)
+assert not (r/'arm').exists()
+(r/'pm-started').write_text('{}')
+while not (r/'disarm').exists(): time.sleep(.005)
+(r/'pm-done').write_text(json.dumps({'files':['counters-device-0.json'], 'errors':[]}))
+''')
+    engine = tmp_path / 'engine.py'
+    engine.write_text('''import os, pathlib, time
+r=pathlib.Path(os.environ['CTAMAP_RUN_DIR'])
+assert (r/'pm-ready').exists()
+pid=str(os.getpid())
+(r/('seen-'+pid)).write_text('{}')
+while not (r/'disarm').exists(): time.sleep(.005)
+assert (r/'pm-started').exists()
+(r/('done-'+pid)).write_text('{}')
+time.sleep(.1)
+''')
+    original = subprocess.Popen
+    def launch(argv, **kwargs):
+        if argv[1:3] == ['-m', 'ctamap.counter_capture']:
+            argv = [sys.executable, str(worker), *argv[3:]]
+        return original(argv, **kwargs)
+    monkeypatch.setattr(subprocess, 'Popen', launch)
+    run = tmp_path / 'run'
+    assert P.run_profile([sys.executable, str(engine)], str(run), delay_s=.1, window_ms=30,
+                         collect_timeout_s=2, max_s=5, build=False, counter_devices=[0]) == 0
+    result = json.loads((run/'profile.json').read_text())
+    assert result['counters']['files'] == ['counters-device-0.json']
+    assert result['counter_devices'] == [0]
+
+
+def test_invalid_counter_devices_never_start_workload(tmp_path):
+    assert P.run_profile(['must-not-run'], str(tmp_path/'run'), counter_devices=[0, 0]) == 2
+    assert not (tmp_path/'run').exists()

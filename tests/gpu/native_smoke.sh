@@ -25,3 +25,21 @@ assert not any(a in fills and b in fills for a,b,*_ in native['edges']), native[
 assert len(native['edges'])==2, native['edges']
 print('NATIVE_AND_PYTHON_INJECTION_PASS')
 PY
+if [[ ${CTAMAP_TEST_PM_CLI:-0} == 1 ]]; then
+  "$PY" -m ctamap.cli profile --counter-devices 0 --counter-interval-ns 20000 \
+    --arm-when "$OUT/pm-native/ready" --window-ms 50 --collect-timeout-s 30 --max-s 150 \
+    --wait --out "$OUT/pm-native" -- "$OUT/native-smoke"
+  "$PY" - "$OUT/pm-native" <<'PY'
+import json, sys
+from pathlib import Path
+run = Path(sys.argv[1])
+report = json.loads((run / 'profile.json').read_text())
+assert report['status'] == 'complete', report
+assert report['counters']['files'] == ['counters-device-0.json'], report
+samples = json.loads((run / report['counters']['files'][0]).read_text())
+assert len(samples['t0']) > 10 and not samples['overflow'], samples
+assert samples['meta']['pass'] == 'same', samples['meta']
+assert samples['meta']['alignment']['verified'] is False
+print('STANDALONE_PM_COLLECTION_PASS (alignment not yet certified)')
+PY
+fi
