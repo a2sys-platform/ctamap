@@ -114,12 +114,20 @@ def _timeline(run):
         failed |= not len(timeline) or timeline.overflow
         strips = timeline.strips(origin, span * 1000)
         provenance = evidence(strips, span)
+        provenance["recorded_launches"] = len(per_device.get(device, ()))
+        if rows and not provenance["recorded_launches"]:
+            provenance["warnings"].append("No kernel records for this GPU; PM samples are device-wide.")
         if device in kernel_windows:
             windows = kernel_windows[device]
             provenance["kernel_union_us"] = round(_len(windows), 3)
             provenance["kernel_unmeasured_us"] = {
                 label: round(_len(_intersect(windows, provenance["unmeasured_us"].get(label, []))), 3)
                 for label in strips["labels"]}
+            uncovered = [label for label, duration in provenance["kernel_unmeasured_us"].items()
+                         if duration == provenance["kernel_union_us"]]
+            if uncovered and strips["samples"]:
+                provenance["warnings"].append(
+                    "No valid PM samples overlap recorded kernels on this GPU for: " + ", ".join(uncovered))
         # These are the original PM timestamps, not an inferred offset or a separate-run warp.
         counters.append({"gpu": timeline.meta.get("device"), "source": path.name,
                          **strips, "evidence": provenance})
@@ -314,6 +322,7 @@ function draw(){
  ctx.fillStyle='#9aa9ba';ctx.fillText(`0–100% · ${(c.interval_ns||0)/1000} µs/sample`,12,y+31);
  const missing=c.evidence.kernel_unmeasured_us?.[label];
  if(missing!=null)ctx.fillText(`PM missing in kernels: ${missing.toFixed(3)} µs`,12,y+46,LEFT-18);
+ else if(!c.evidence.recorded_launches)ctx.fillText("No kernel records",12,y+46);
  ctx.save();ctx.beginPath();ctx.rect(LEFT,y,width,50);ctx.clip();
  for(const r of c.evidence.unmeasured_us?.[label]||[]){
   const a=x(Math.max(lo,r[0])),b=x(Math.min(hi,r[1]));if(b<=a)continue;

@@ -219,3 +219,19 @@ def test_counter_gaps_during_kernel_union_exclude_idle_and_other_devices(tmp_pat
     e = capture_model(tmp_path)['counters'][0]['evidence']
     assert e['kernel_union_us'] == 6
     assert e['kernel_unmeasured_us'] == {'A': 2, 'B': 4}
+
+
+def test_other_gpu_activity_cannot_substitute_for_local_pm_coverage(tmp_path):
+    from ctamap.counters import Timeline, save
+    rows = [['k', a, b, 1, 1, gpu, 0, [1]*3, [32,1,1]]
+            for a, b, gpu in [(1000, 2000, 0), (2000, 4000, 1)]]
+    (tmp_path/'kernels-1.json').write_text(json.dumps(dict(pid=1, records=rows)))
+    for device in range(3):
+        save(Timeline(['m'], ['M'], [2000], [4000], [[0]], meta={'device': device, 'pass': 'same'}),
+             str(tmp_path/f'counters-device-{device}.json'))
+    idle, active, absent = [c['evidence'] for c in capture_model(tmp_path)['counters']]
+    assert idle['kernel_unmeasured_us'] == {'M': 1}
+    assert any("No valid PM samples overlap" in w for w in idle['warnings'])
+    assert active['kernel_unmeasured_us'] == {'M': 0}
+    assert absent['recorded_launches'] == 0 and 'kernel_unmeasured_us' not in absent
+    assert any("No kernel records" in w for w in absent['warnings'])
