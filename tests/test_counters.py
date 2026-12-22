@@ -31,6 +31,22 @@ def test_missing_and_incompatible_metrics_remain_explained(monkeypatch):
     assert diagnostics['missing_metrics']['l2']['detail'] == 'requires two passes'
 
 
+def test_batch_probe_preserves_priority_and_retries_incompatible_tail(monkeypatch):
+    calls = []
+    def probe(metrics, device):
+        calls.append(tuple(metrics))
+        if 'x' in metrics and 'a' in metrics:
+            return 'incompatible'
+    monkeypatch.setattr(counters, 'accepts', probe)
+    strips = [(k, [k]) for k in 'abcdef']
+    assert counters.pick_metrics(strips=strips) == [(k, k) for k in 'abcdef']
+    assert len(calls) == 2
+    strips[4] = ('e', ['x', 'e'])
+    assert counters.pick_metrics(strips=strips) == [(k, k) for k in 'abcdef']
+    strips[1] = ('b', [])
+    assert counters.pick_metrics(strips=strips) == [(k, k) for k in 'acdef']
+
+
 def test_viewer_strips_preserve_overflow_and_measurement_provenance():
     timeline = counters.Timeline(['metric'], ['compute'], [1000], [2000], [[30]],
                                 overflow=True, meta={'scope': 'device', 'missing_metrics': {'hbm': 'unavailable'},

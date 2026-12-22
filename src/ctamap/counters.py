@@ -455,7 +455,21 @@ def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = 
     are tested with the complete set, not merely accepted in isolation.
     """
     chosen, missing = [], {}
-    for label, cands in strips:
+    # Each successful probe opens and tears down a hardware session. Try the
+    # high-priority prefix and the L2/link tail in batches; never skip a
+    # preferred alternative after a failed batch (including on another chip).
+    skip_until = 0
+    for i, (label, cands) in enumerate(strips):
+        if i < skip_until:
+            continue
+        if i == 0 or i == len(strips) - 3:
+            group = strips[i:i + 3]
+            if len(group) == 3 and all(options for _, options in group):
+                batch = [(name, options[0]) for name, options in group]
+                if accepts([m for _, m in chosen + batch], device) is None:
+                    chosen.extend(batch)
+                    skip_until = i + len(batch)
+                    continue
         reasons = []
         for metric in cands:
             reason = accepts([m for _, m in chosen] + [metric], device)
