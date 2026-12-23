@@ -341,7 +341,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         try:
             loop = Loop(src)
             phases, roles, limit = loop.phases, list(loop.jobs), 46
-            marked = set(re.findall(r"\bCTAMAP_ITER\s*\(\s*(\w+)\s*\)", s))
+            marked = set(re.findall(r"\bCTAMAP_ITER(?:_ISSUE)?\s*\(\s*(\w+)\s*\)", s))
             if marked != set(loop.flow["series"]):
                 raise ValueError("iteration marks disagree with loop declaration")
             for mark in ("LOOP_BEGIN", "ITERATION", "LOOP_END"):
@@ -446,7 +446,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         # loops
         loops = _loop_spans(s, a + 1, b)
         for m in marks:
-            if m.group(1) in ("CTAMAP_PHASE", "CTAMAP_PHASE_AFTER") and any(x <= m.start() <= y for x, y in loops):
+            if m.group(1) in ("CTAMAP_PHASE", "CTAMAP_PHASE_AFTER", "CTAMAP_PHASE_ISSUE") and any(x <= m.start() <= y for x, y in loops):
                 F("E006", m.start(), f"CTAMAP_PHASE({m.group(2)}) inside a loop: use CTAMAP_PHASE_LAST, "
                                      "CTAMAP_PHASE_FIRST or CTAMAP_ACC_BEGIN/END")
             if m.group(1) in ("CTAMAP_START", "CTAMAP_END") and any(x <= m.start() <= y for x, y in loops):

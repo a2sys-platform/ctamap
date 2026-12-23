@@ -15,7 +15,7 @@
 // so the host Slot of each kernel gives the whole list in the same order. A CTA's main is the lowest recorded warp's.
 //
 // Cost model (stamped build only). Each warp's 32-word record is held as one 64-bit register per lane.
-// Each mark uses an ordered load from each CTA's reserved zero header word followed by a dependent %globaltimer read,
+// By default each mark uses an ordered load from each CTA's reserved zero header word followed by a dependent %globaltimer read,
 // then a compare/select into the owning lane. The load prevents a timer from issuing ahead of a deferred barrier;
 // it adds latency and can change scheduling. No new CTA barrier or atomic is added. END stores 256 bytes per warp
 // with one coalesced write. CTAMAP_EARLY=1 computes the address and identity at START. Compiler register allocation
@@ -240,12 +240,8 @@ __device__ __forceinline__ void keep(long long* buf, St& s, unsigned L, long lon
 __device__ __forceinline__ void phase(long long*, St& s, unsigned L, long long v, bool first = false) {
   unsigned lo = (unsigned)s.r, hi = (unsigned)((unsigned long long)s.r >> 32);
   const unsigned mark = (unsigned)v | 0x80000000u;
-  // Mask the fixed lane, not each dynamic phase index. The two banks then
-  // have disjoint owners (5..28 and 29..52); anchors match neither.
-  constexpr unsigned first_lane = CTAMAP_LANE_GT_START - CTAMAP_MAX_NAMED;
-  const unsigned owner = s.ln - first_lane < CTAMAP_MAX_NAMED ? s.ln : 64u;
-  if (owner == L && (!first || !lo)) lo = mark;
-  if (owner + CTAMAP_MAX_NAMED == L && (!first || !hi)) hi = mark;
+  if (L < CTAMAP_LANE_GT_START && s.ln == L && (!first || !lo)) lo = mark;
+  if (L >= CTAMAP_LANE_GT_START && s.ln + CTAMAP_MAX_NAMED == L && (!first || !hi)) hi = mark;
   s.r = (long long)(((unsigned long long)hi << 32) | lo);
 }
 #else
@@ -285,6 +281,13 @@ __device__ __forceinline__ void place(St& s) {  // record address + identity wor
   s.o = slot(id, s.ln);
   s.r = sel(s.r, s.ln, 0, s.r | ident(id));
 }
+// A local issue marker only. Never substitute this for a release, wait,
+// completion, or publication boundary: there is no hardware dependency.
+__device__ __forceinline__ long long issue_now() {
+  long long g;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g) :: "memory");
+  return g;
+}
 __device__ __forceinline__ St begin(long long* buf) {
   St s;
   s.ln = lane();
@@ -293,9 +296,8 @@ __device__ __forceinline__ St begin(long long* buf) {
   s.on = CTAMAP_GUARD ? warp() < (unsigned)CTAMAP_WARPS : true;
   const long long c = clk();
 #if defined(CTAMAP_ENTRY_CLOCK) && CTAMAP_ENTRY_CLOCK
-  // Only before any user work, barrier, or PDL wait. All subsequent reads stay ordered.
-  long long g;
-  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g) :: "memory");
+  // Only before any user work, barrier, or PDL wait. Completion marks stay ordered.
+  const long long g = issue_now();
 #else
   const long long g = now(buf);
 #endif
@@ -354,6 +356,8 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_MAIN(dep) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 3, ctamap::now_after(dep, ctamap_buf)))
 #define CTAMAP_ROLE(name) CTAMAP_ON_(ctamap::keep_role(ctamap_s, (long long)(ctamap_role_##name) + 1))
 #define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+#define CTAMAP_PHASE_ISSUE(name) \
+  CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + ctamap_ph_##name, ctamap::issue_now()))
 #define CTAMAP_PHASE_LAST(name) CTAMAP_PHASE(name)
 #define CTAMAP_PHASE_FIRST(name) \
   CTAMAP_ON_(ctamap::mark_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
@@ -410,12 +414,14 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #endif
 #if CTAMAP_LEVEL < 3
 #undef CTAMAP_PHASE
+#undef CTAMAP_PHASE_ISSUE
 #undef CTAMAP_PHASE_FIRST
 #undef CTAMAP_PHASE_AFTER
 #undef CTAMAP_PHASE_AT
 #undef CTAMAP_ACC_BEGIN
 #undef CTAMAP_ACC_END
 #define CTAMAP_PHASE(name) ((void)0)
+#define CTAMAP_PHASE_ISSUE(name) ((void)0)
 #define CTAMAP_PHASE_FIRST(name) ((void)0)
 #define CTAMAP_PHASE_AFTER(name, dep) ((void)0)
 #define CTAMAP_PHASE_AT(name0, i) ((void)0)
@@ -436,6 +442,7 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_MAIN(dep) ((void)0)
 #define CTAMAP_ROLE(name) ((void)0)
 #define CTAMAP_PHASE(name) ((void)0)
+#define CTAMAP_PHASE_ISSUE(name) ((void)0)
 #define CTAMAP_PHASE_LAST(name) ((void)0)
 #define CTAMAP_PHASE_FIRST(name) ((void)0)
 #define CTAMAP_PHASE_AFTER(name, dep) ((void)0)
@@ -497,12 +504,14 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
   if (ctamap_count_ != ~0u) ++ctamap_count_
 // Loop.defines lays out contiguous repeats before loop_tail. Prove the offset
 // fits once at compile time instead of checking each indexed phase twice.
-#define CTAMAP_ITER(name) do {                                                                       \
+#define CTAMAP_ITER(name) CTAMAP_ITER_MARK_(name, ctamap::now(ctamap_buf))
+#define CTAMAP_ITER_ISSUE(name) CTAMAP_ITER_MARK_(name, ctamap::issue_now())
+#define CTAMAP_ITER_MARK_(name, timestamp) do {                                                      \
   static_assert(ctamap_ph_##name##0 + (CTAMAP_LOOP_CAP - 1) * CTAMAP_LOOP_WIDTH < ctamap_ph_loop_tail, \
                 "ctamap: iteration mark exceeds loop layout");                                       \
   CTAMAP_ON_(if (ctamap_iter_ < CTAMAP_LOOP_CAP)                                                     \
     ctamap::phase(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name##0 + CTAMAP_LOOP_WIDTH * ctamap_iter_,  \
-                  ctamap::now(ctamap_buf)));                                                         \
+                  (timestamp)));                                                                     \
 } while (0)
 #define CTAMAP_LOOP_END() do { \
   if (ctamap_count_ > CTAMAP_LOOP_CAP) { CTAMAP_PHASE(loop_tail); } \
@@ -514,5 +523,6 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
 #define CTAMAP_LOOP_BEGIN() ((void)0)
 #define CTAMAP_ITERATION() ((void)0)
 #define CTAMAP_ITER(name) ((void)0)
+#define CTAMAP_ITER_ISSUE(name) ((void)0)
 #define CTAMAP_LOOP_END() ((void)0)
 #endif
