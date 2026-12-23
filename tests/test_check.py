@@ -283,3 +283,16 @@ def test_ptxas_stack_is_not_local_allocation_or_spill_traffic():
     assert row["local_bytes_delta"] == 96 and row["spill_stores"] == [None, 0]
     line = codegen.resource_line(row)
     assert "ptxas stack B — → 64" in line and "ptxas spill loads B — → 8" in line
+
+
+def test_final_phase_is_a_collective_exit():
+    src = """CTAMAP_PHASES(store);
+    __global__ void k(float* x CTAMAP_PARAM) {
+        CTAMAP_START();
+        CTAMAP_PHASE_MAIN_END(store, x[0]);
+    }"""
+    assert not check_cuda(src).findings
+    assert "E005" in codes(check_cuda(src.replace("store,", "missing,")))
+    divergent = src.replace("CTAMAP_PHASE_MAIN_END", "if (threadIdx.x == 0) CTAMAP_PHASE_MAIN_END")
+    assert "E008" in codes(check_cuda(divergent))
+    assert "E003" in codes(check_cuda(src.replace("x[0]);", "x[0]); x[0]++;")))

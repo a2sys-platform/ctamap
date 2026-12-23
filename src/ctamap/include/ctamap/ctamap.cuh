@@ -309,15 +309,25 @@ __device__ __forceinline__ St begin(long long* buf) {
   return s;
 }
 // The warp end: clock anchor, ordered globaltimer, and one coalesced store (lane ln writes word ln).
-__device__ __forceinline__ void finish(long long* buf, St& s) {
-  const long long c = clk();
-  const long long g = now(buf);
+__device__ __forceinline__ void finish_at(long long* buf, St& s, long long c, long long g) {
   s.r = sel(s.r, s.ln, 4, c);
   s.r = sel(s.r, s.ln, CTAMAP_LANE_GT_END, g);
 #if !CTAMAP_EARLY
   place(s);
 #endif
   if (s.o != ~0u) buf[s.o] = s.r;
+}
+__device__ __forceinline__ void finish(long long* buf, St& s) {
+  const long long c = clk();
+  finish_at(buf, s, c, now(buf));
+}
+// Register result only, never a memory or barrier completion. Same reserved NaN as AFTER.
+__device__ __forceinline__ unsigned result_clock(float dep) {
+  unsigned t;
+  asm volatile("{ .reg .pred p; setp.ne.b32 p, %1, 2143289345; "
+               "@p mov.u32 %0, %%globaltimer_lo; @!p mov.u32 %0, 0; }"
+               : "=r"(t) : "r"(__float_as_int(dep)) : "memory");
+  return t;
 }
 }  // namespace ctamap
 
@@ -387,6 +397,14 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 // ACC_BEGIN and ACC_END of a name must pair up on every pass (a BEGIN without its END leaves the sum undefined)
 #define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 #define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+// Only when the last phase, main and end are the same program point.
+#define CTAMAP_PHASE_MAIN_END(name, dep)                                                     \
+  CTAMAP_ON_(const auto ctamap_c_ = ctamap::clk();                                            \
+             const auto ctamap_g_ = ctamap::now_after(dep, ctamap_buf);                       \
+             if (CTAMAP_LEVEL >= 3)                                                           \
+               ctamap::phase(ctamap_buf, ctamap_s, 1 + ctamap_ph_##name, ctamap_g_);         \
+             ctamap::keep(ctamap_buf, ctamap_s, 3, ctamap_g_);                                \
+             ctamap::finish_at(ctamap_buf, ctamap_s, ctamap_c_, ctamap_g_))
 #define CTAMAP_END() CTAMAP_ON_(ctamap::finish(ctamap_buf, ctamap_s))
 // communication marks (docs/instrumenting-kernels.md "Communication kernels"): phases sent / wait / received, declared
 // in CTAMAP_PHASES; never inside a spin / poll loop. Level 1 marks (the cross-GPU clock fit and the wait split need
@@ -453,6 +471,7 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_ACC_BEGIN_IF(name, cond) ((void)0)
 #define CTAMAP_ACC_END_IF(name, cond) ((void)0)
 #define CTAMAP_END() ((void)0)
+#define CTAMAP_PHASE_MAIN_END(name, dep) ((void)0)
 #define CTAMAP_SENT() ((void)0)
 #define CTAMAP_WAIT() ((void)0)
 #define CTAMAP_RECEIVED() ((void)0)
@@ -506,6 +525,7 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
 // fits once at compile time instead of checking each indexed phase twice.
 #define CTAMAP_ITER(name) CTAMAP_ITER_MARK_(name, ctamap::now(ctamap_buf))
 #define CTAMAP_ITER_ISSUE(name) CTAMAP_ITER_MARK_(name, ctamap::issue_now())
+#define CTAMAP_ITER_RESULT(name, dep) CTAMAP_ITER_MARK_(name, ctamap::result_clock(dep))
 #define CTAMAP_ITER_MARK_(name, timestamp) do {                                                      \
   static_assert(ctamap_ph_##name##0 + (CTAMAP_LOOP_CAP - 1) * CTAMAP_LOOP_WIDTH < ctamap_ph_loop_tail, \
                 "ctamap: iteration mark exceeds loop layout");                                       \
@@ -524,5 +544,6 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
 #define CTAMAP_ITERATION() ((void)0)
 #define CTAMAP_ITER(name) ((void)0)
 #define CTAMAP_ITER_ISSUE(name) ((void)0)
+#define CTAMAP_ITER_RESULT(name, dep) ((void)0)
 #define CTAMAP_LOOP_END() ((void)0)
 #endif

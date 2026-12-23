@@ -26,12 +26,11 @@ extern "C" __global__ void sum_rows(int *data, int n CTAMAP_PARAM) {
     int value = data[threadIdx.x + 32 * i];
     CTAMAP_ITER(fetch);
     sum += value;
-    CTAMAP_ITER(update);
+    CTAMAP_ITER_RESULT(update, float(sum));
   }
   CTAMAP_LOOP_END();
   data[threadIdx.x] = sum;
-  CTAMAP_PHASE_AT(write, 0);  // last declared phase
-  CTAMAP_END();
+  CTAMAP_PHASE_MAIN_END(write, float(sum));
 }
 """
 
@@ -56,7 +55,7 @@ def run():
         assert data[:32].tolist() == [n] * 32
         w = parse(buf.tolist(), layout).ctas[0][0].warps[0]
         assert w.iterations == n
-        assert w.t[-1] is not None
+        assert w.t[-1] is not None and w.t[-1] == w.t[2] == w.t[3]
         result["counts"].append(w.iterations)
     print("counted loop", result)
     if os.getenv("OASIS_OUT_DIR"):

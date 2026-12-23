@@ -297,6 +297,7 @@ def _cond_spans(s: str, a: int, b: int):
     return out
 
 
+_END = re.compile(r"\s*CTAMAP_(?:END\s*\(\s*\)|PHASE_MAIN_END\s*\(\s*\w+\s*,\s*[^;]+\))\s*;")
 _MARK = re.compile(r"\b(CTAMAP_[A-Z_]+)\s*\(")
 
 
@@ -342,6 +343,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
             loop = Loop(src)
             phases, roles, limit = loop.phases, list(loop.jobs), 46
             marked = set(re.findall(r"\bCTAMAP_ITER(?:_ISSUE)?\s*\(\s*(\w+)\s*\)", s))
+            marked.update(re.findall(r"\bCTAMAP_ITER_RESULT\s*\(\s*(\w+)\s*,", s))
             if marked != set(loop.flow["series"]):
                 raise ValueError("iteration marks disagree with loop declaration")
             for mark in ("LOOP_BEGIN", "ITERATION", "LOOP_END"):
@@ -379,7 +381,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         stm = _statements(s, a + 1, b)
         if not stm or not re.fullmatch(r"CTAMAP_START\s*\(\s*\)\s*;", stm[0][2]):
             F("E002", stm[0][0] if stm else a, "the first statement must be CTAMAP_START();")
-        if not stm or not re.fullmatch(r"CTAMAP_END\s*\(\s*\)\s*;", stm[-1][2]):
+        if not stm or not _END.fullmatch(stm[-1][2]):
             last = " ".join(stm[-1][2].split()) if stm else ""
             hint = ("; a '...' placeholder is not code (it joins the statements around it): replace it before checking"
                     if "..." in last else "")
@@ -397,7 +399,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
             j = k - 1
             while j > a and s[j] not in ";{}":
                 j -= 1
-            if not re.fullmatch(r"\s*CTAMAP_END\s*\(\s*\)\s*;", s[j + 1:prev_end + 1]):
+            if not _END.fullmatch(s[j + 1:prev_end + 1]):
                 F("E003", pos, "a return not preceded by CTAMAP_END();")
         for m in re.finditer(r"\bexit\s*;", nocomment[a:b]):
             F("E003", a + m.start(), "PTX exit: the warp leaves without CTAMAP_END()")
@@ -449,9 +451,9 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
             if m.group(1) in ("CTAMAP_PHASE", "CTAMAP_PHASE_AFTER", "CTAMAP_PHASE_ISSUE") and any(x <= m.start() <= y for x, y in loops):
                 F("E006", m.start(), f"CTAMAP_PHASE({m.group(2)}) inside a loop: use CTAMAP_PHASE_LAST, "
                                      "CTAMAP_PHASE_FIRST or CTAMAP_ACC_BEGIN/END")
-            if m.group(1) in ("CTAMAP_START", "CTAMAP_END") and any(x <= m.start() <= y for x, y in loops):
+            if m.group(1) in ("CTAMAP_START", "CTAMAP_END", "CTAMAP_PHASE_MAIN_END") and any(x <= m.start() <= y for x, y in loops):
                 F("E003" if m.group(1) == "CTAMAP_END" else "E002", m.start(), f"{m.group(1)} inside a loop")
-            if m.group(1) not in ("CTAMAP_START", "CTAMAP_END") and _in_poll_loop(s, src, a + 1, b, m.start(), poll_re):
+            if m.group(1) not in ("CTAMAP_START", "CTAMAP_END", "CTAMAP_PHASE_MAIN_END") and _in_poll_loop(s, src, a + 1, b, m.start(), poll_re):
                 F("E011", m.start(), f"{m.group(1)} inside a spin / poll loop: it slows the polling it measures; "
                                      "mark CTAMAP_RECEIVED() after the loop")
         acc: dict = {}
@@ -470,7 +472,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                 continue
             for m in marks:
                 if x <= m.start() <= y:
-                    if m.group(1) == "CTAMAP_END":
+                    if m.group(1) in ("CTAMAP_END", "CTAMAP_PHASE_MAIN_END"):
                         F("E008", m.start(), f"CTAMAP_END() under a lane-divergent condition ({cond.strip()})")
                     elif m.group(1) not in ("CTAMAP_START",):
                         F("W103", m.start(), f"{m.group(1)} under a lane-divergent condition ({cond.strip()}): "
