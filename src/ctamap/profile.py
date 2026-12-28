@@ -453,4 +453,6 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         pending.write_text(json.dumps(report, indent=1))
         pending.replace(Path(run) / "profile.json")
     print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
+    for error in report["collection_errors"]:
+        print(f"ctamap profile: {error}", file=sys.stderr)
     return rc

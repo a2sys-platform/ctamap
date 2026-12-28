@@ -6,6 +6,10 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 
 ## Unreleased (branch comm-handoff)
 
+- **One CUPTI per process** (#24): the collectors take the CUPTI wheel that PyTorch loads before the CUDA toolkit's copy.
+  Two copies made a profiled server fail to start or exit. If a second copy is loaded anyway, the native collector refuses,
+  names both libraries, and the profiled program keeps running. `CUPTI_HOME`, when set, is the only place searched, and an
+  unusable one is an error. `ctamap profile` prints why a collector failed instead of waiting for the full timeout.
 - **Communication marks outside poll loops** (docs/instrumenting-kernels.md "Communication kernels"): `CTAMAP_SENT()`,
   `CTAMAP_WAIT()`, `CTAMAP_RECEIVED()` (+ `_IF`) in `ctamap.cuh`, `st.sent / wait / received` in `ctamap.cute`; Level 1.
   Per-peer marks inside a poll loop serialised the polls and made a stamped all-reduce report its transit + poll as

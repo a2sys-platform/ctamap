@@ -241,12 +241,17 @@ std::string own_cupti() {
   if (!dladdr(reinterpret_cast<void*>(&cuptiGetVersion), &info) || !info.dli_fname) return "";
   return realpath(info.dli_fname, path) ? path : info.dli_fname;
 }
+// "seen" too: profile waits for processes it has seen, and this one will not finish.
+void refuse(const std::string& text) {
+  const std::string pid = std::to_string(getpid());
+  write("seen-" + pid, "{\"collector\":\"native\"}");
+  write("error-" + pid, "{\"error\":" + quote(text.c_str()) + '}');
+}
 bool one_cupti() {
   std::string own = own_cupti(), other = own.empty() ? "" : other_cupti(own);
   if (other.empty()) return true;
-  std::string text = "two CUPTI libraries in one process: the collector uses " + own + ", the process loaded " + other +
-                     "; set CUPTI_HOME to the one the process loads";
-  write("error-" + std::to_string(getpid()), "{\"error\":" + quote(text.c_str()) + '}');
+  refuse("two CUPTI libraries in one process: the collector uses " + own + ", the process loaded " + other +
+         "; set CUPTI_HOME to the one the process loads");
   return false;
 }
 void watch() {
@@ -295,8 +300,9 @@ extern "C" int InitializeInjection() {
     if (!one_cupti()) return;
     uint32_t api = 0;
     if (!check(cuptiGetVersion(&api), "CUPTI version") || !same_records(api)) {
-      write("error-" + std::to_string(getpid()), "{\"error\":\"CUPTI runtime API " + std::to_string(api) + " does not match the collector build header " +
-            std::to_string(CUPTI_API_VERSION) + "\"}"); return;
+      refuse("CUPTI runtime API " + std::to_string(api) + " from " + own_cupti() + " does not match the collector build header " +
+             std::to_string(CUPTI_API_VERSION) + "; the library may come from LD_LIBRARY_PATH");
+      return;
     }
     // Graph creation can predate the requested window. Only defer kernel activity.
     state->window_activity = exists("window-activity");
@@ -305,7 +311,7 @@ extern "C" int InitializeInjection() {
               check(cuptiEnableDomain(1, state->subscriber, CUPTI_CB_DOMAIN_RESOURCE), "resource callbacks") &&
               (state->window_activity || check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "kernel activity")) &&
               check(cuptiActivityFlushPeriod(100), "flush period");
-    if (!ok) { write("error-" + std::to_string(getpid()), "{\"error\":" + quote(state->error.c_str()) + '}'); return; }
+    if (!ok) { refuse(state->error); return; }
     write("seen-" + std::to_string(getpid()), "{\"collector\":\"native\"}");
     std::thread(watch).detach();
   });

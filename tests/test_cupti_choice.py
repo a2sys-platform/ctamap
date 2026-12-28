@@ -26,6 +26,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_HOME", str(tmp_path / "cuda"))
     cupti(tmp_path / "cuda/extras/CUPTI", "lib64")
     monkeypatch.setattr(counters, "_cupti_wheels", lambda: [])
+    monkeypatch.setattr(counters, "_torch_cuda", lambda: None)
     return tmp_path
 
 
@@ -68,21 +69,47 @@ def test_native_versions_match_the_collector_source():
     assert all(f"CUPTI_API_VERSION == {api}" in source for api in native_inject.APIS)
 
 
-@pytest.mark.parametrize("version, first", [("cuda: Optional[str] = '12.8'", "cuda_cupti"), ("cuda = '13.0'", "cu13"),
-                                            ("cuda = None", "cuda_cupti")])
-def test_with_two_wheels_torch_decides(tmp_path, monkeypatch, version, first):
-    parent = types.ModuleType("nvidia")
-    monkeypatch.setitem(sys.modules, "nvidia", parent)
-    for name, so in (("cuda_cupti", "libcupti.so.12"), ("cu13", "libcupti.so.13")):
-        m = types.ModuleType(f"nvidia.{name}")
-        m.__path__ = [str(cupti(tmp_path / name, so=so))]
-        monkeypatch.setattr(parent, name, m, raising=False)
-        monkeypatch.setitem(sys.modules, f"nvidia.{name}", m)
-    (tmp_path / "torch").mkdir()
-    (tmp_path / "torch/version.py").write_text(f"__version__ = '2.9.1'\n{version}\n")
-    monkeypatch.setattr(util, "find_spec", lambda name: SimpleNamespace(submodule_search_locations=[str(tmp_path / name)]))
-    roots = counters._cupti_wheels()
-    assert roots[0] == str(tmp_path / first) and len(roots) == 2
+@pytest.mark.parametrize("major, first", [("12", "w12"), ("13", "w13"), (None, "w12")])
+def test_with_two_wheels_torch_decides(machine, monkeypatch, major, first):
+    wheels = [str(cupti(machine / "w12")), str(cupti(machine / "w13", so="libcupti.so.13"))]
+    monkeypatch.setattr(counters, "_cupti_wheels", lambda: wheels)
+    monkeypatch.setattr(counters, "_torch_cuda", lambda: major)
+    assert counters.cupti_dirs()[0] == str(machine / first / "include")
+
+
+def test_a_wheel_for_another_cuda_comes_after_the_toolkit(machine, monkeypatch):
+    monkeypatch.setattr(counters, "_cupti_wheels", lambda: [str(cupti(machine / "w12"))])
+    monkeypatch.setattr(counters, "_torch_cuda", lambda: "13")
+    assert counters.cupti_dirs()[1] == str(machine / "cuda/extras/CUPTI/lib64")
+
+
+@pytest.mark.parametrize("line, major", [("cuda: Optional[str] = '12.8'", "12"), ("cuda = '13.0'", "13"), ("cuda = None", None)])
+def test_torch_cuda_is_read_without_importing_torch(tmp_path, monkeypatch, line, major):
+    (tmp_path / "version.py").write_text(f"__version__ = '2.9.1'\n{line}\n")
+    monkeypatch.setattr(util, "find_spec", lambda name: SimpleNamespace(submodule_search_locations=[str(tmp_path)]))
+    assert counters._torch_cuda() == major
+
+
+def test_a_torch_stand_in_without_a_spec(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+    sys.modules["torch"].__spec__ = None
+    assert counters._torch_cuda() is None
+
+
+def test_an_unusable_cupti_home_is_an_error(machine, monkeypatch):
+    monkeypatch.setenv("CUPTI_HOME", str(machine / "typo"))
+    with pytest.raises(RuntimeError, match="typo.*fix or unset CUPTI_HOME"):
+        counters.cupti_dirs()
+
+
+def test_native_build_asks_for_the_versions_it_reads(tmp_path, monkeypatch):
+    def dirs(apis=None):
+        raise LookupError(apis)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(native_inject, "cupti_dirs", dirs)
+    with pytest.raises(LookupError) as e:
+        native_inject.build(tmp_path)
+    assert e.value.args[0] == native_inject.APIS
 
 
 def test_the_report_says_why_a_collector_failed(tmp_path):

@@ -36,8 +36,8 @@ ctamap view capture
 ```
 
 The default collector uses CUDA injection, including CUDA child processes. It requires Linux, a C++ compiler,
-CUDA headers and CUPTI 12.8 or 13.0: `CUPTI_HOME` if set, else the CUPTI wheel (`nvidia-cuda-cupti`,
-`nvidia-cuda-cupti-cu12`) of the Python that runs `ctamap`, else the CUDA toolkit. It must be the CUPTI the profiled
+CUDA headers and CUPTI 12.8 or 13.0: `CUPTI_HOME` alone if set, else the CUPTI wheel (`nvidia-cuda-cupti`,
+`nvidia-cuda-cupti-cu12`) of the Python that runs `ctamap` if it fits torch's CUDA version, else the CUDA toolkit. It must be the CUPTI the profiled
 process loads: if that process uses another Python environment, set `CUPTI_HOME`. Other record ABIs fail explicitly;
 the collector never guesses their layout. `--collector python` selects the separate Python startup collector.
 For a slow-starting engine, use `--arm-when <ready-file>` instead of guessing a delay. The capture's `index.html`
