@@ -411,7 +411,9 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         if not x:
                             ts.append(None)
                             continue
-                        if may_issue and k >= len(BASE_PHASES) and _u(x) >> 32 == ISSUE_TAG:
+                        if magic == WARP_MAGIC and k >= len(BASE_PHASES) and _u(x) >> 32 == ISSUE_TAG:
+                            if not may_issue:  # a device function built with another CTAMAP_ISSUE than its kernel
+                                raise ValueError(f"{sl.name}: ISSUE stamp in a record of a build without CTAMAP_ISSUE")
                             if q[LANE_GT_END] - gs >= 1 << 32:
                                 raise ValueError(f"{sl.name}: ambiguous ISSUE timer range")
                             x = gs + ((x - gs) & 0xffffffff)  # the low half; recover the epoch across rollover

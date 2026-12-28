@@ -100,13 +100,10 @@ def test_issue_mark_stamps_its_own_phase_with_the_same_time(tmp_path, packed, st
     assert [i - R.HDR_WORDS for i, (x, y) in enumerate(zip(ordered[1], issue[1])) if x != y] == [0, 6]
     magic = [(x[R.HDR_WORDS] >> 48) & 0xFFFF for x in (ordered[1], issue[1])]
     assert magic == ([R.PACKED_MAGIC, 0xC7A8] if packed else [R.WARP_MAGIC, 0xC7A7]) and R.ISSUE_MAGICS[magic[1]] == magic[0]
-    # an ISSUE stamp under the ordered magic is a corrupt record, as before ISSUE marks existed
+    # an ISSUE stamp under the ordered magic (a device function built with another CTAMAP_ISSUE) is refused
     issue[1][R.HDR_WORDS] = ordered[1][R.HDR_WORDS]
-    if packed:
-        with pytest.raises(ValueError, match="invalid packed phase"):
-            parse(issue[1], issue[0])
-    else:
-        assert "b" not in times(*issue)
+    with pytest.raises(ValueError, match="invalid packed phase" if packed else "without CTAMAP_ISSUE"):
+        parse(issue[1], issue[0])
 
 
 def test_issue_marks_do_not_compile_without_the_option(tmp_path):

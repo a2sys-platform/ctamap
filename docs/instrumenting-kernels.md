@@ -160,7 +160,8 @@ An ordinary mark first reads the CTA's reserved header word, so its time is take
 operations before it. `CTAMAP_PHASE_ISSUE` and `CTAMAP_ITER_ISSUE` leave that read out. They cost less
 ([overhead.md](overhead.md)) and record the time of **submission**: loads, stores, copies and barriers before the mark
 may still be running. Enable them per translation unit with `#define CTAMAP_ISSUE 1` before the include, or
-`-DCTAMAP_ISSUE=1`; without it they do not compile at Level 3.
+`-DCTAMAP_ISSUE=1`; without it they do not compile at Level 3. A kernel and the separately compiled device functions it
+passes its stamps to need the same value; the parser refuses a record that mixes them.
 
 **An ISSUE mark moves the boundary between two phases** to where the work was submitted, so work still in flight there
 is timed in the phases after it. It also changes how much the marks disturb the kernel, which moves every phase. A phase
