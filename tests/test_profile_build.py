@@ -42,6 +42,14 @@ def test_representative_parallel_step_uses_last_completion_not_last_start():
     assert (count, repetitions) == (2, 3)
 
 
+def test_step_between_two_pm_windows_is_not_selected():
+    steps = [[kernel('a', 1, t, t + n)] for t, n in [(10, 30), (150, 35), (310, 40)]]
+    assert pick(steps)[0] is steps[1]
+    chosen, count, repetitions = pick(steps, [(0, 50), (50, 100), (300, 400)])
+    assert chosen is steps[2] and (count, repetitions) == (1, 3)
+    assert pick(steps, [(500, 600)])[0] is steps[1]
+
+
 def test_rewalk_preserves_explicitly_independent_kernels(tmp_path):
     from ctamap import mapjson
     from ctamap.cli import main

@@ -528,7 +528,8 @@ def main(argv=None) -> int:
     p.add_argument("--counter-focus", choices=("tensor", "fma"), default="tensor",
                    help="prioritize tensor or full FMA pipe counters alongside HBM in one execution")
     p.add_argument("--counter-windows", type=int, default=1,
-                   help="reuse PM sessions: --manual --wait, arm/disarm pm-0 through pm-(N-1) inside the run window")
+                   help="reuse PM sessions: --manual --wait, arm/disarm pm-0 through pm-(N-1) inside the run window; "
+                        "wait for each pm-N/pm-started before launching, armed-PID alone does not cover PM start")
     p.add_argument("--counter-image-samples", type=int,
                    help="PM decode capacity per device for short captures; leave headroom above window/period. "
                         "Smaller images reduce setup cost; saturated captures fail.")

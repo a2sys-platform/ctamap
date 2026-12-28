@@ -16,6 +16,7 @@ For each map: <key>.map.json.gz, <key>.summary.json, <key>.summary.txt, <key>.ht
 window's kernels by kind (time, count, share of the window) and its step lengths. Exit 0 when a map was built.
 """
 import argparse
+import bisect
 import collections
 import json
 from pathlib import Path
@@ -142,11 +143,38 @@ def steps_of(rows, gap_ns):
 
 
 
-def pick(steps):
-    """Of the steps with the most common kernel count, the one of median length."""
+def pick(steps, sampled=()):
+    """Of the steps with the most common kernel count, the one of median length.
+
+    With PM ``sampled`` intervals (sorted, disjoint), only the best covered of those steps compete: a step between two
+    PM windows has no samples to draw."""
     count = collections.Counter(len(s) for s in steps).most_common(1)[0][0]
     same = sorted((s for s in steps if len(s) == count), key=span_ns)
-    return same[len(same) // 2], count, len(same)
+    share = [covered(s, sampled) for s in same]
+    best = [s for s, c in zip(same, share) if c >= 0.99 * max(share)]
+    return best[len(best) // 2], count, len(same)
+
+
+def covered(step, sampled):
+    """Share of the step's span inside the sampled intervals."""
+    lo, hi = min(r["start"] for r in step), max(r["end"] for r in step)
+    i = bisect.bisect_left(sampled, (lo, lo))
+    i = max(0, i - 1)  # the interval that starts before the step may reach into it
+    total = 0
+    while i < len(sampled) and sampled[i][0] < hi:
+        total += max(0, min(hi, sampled[i][1]) - max(lo, sampled[i][0]))
+        i += 1
+    return total / max(1, hi - lo)
+
+
+def pm_intervals(run, device):
+    """The device's PM sample intervals; none without a usable capture (attach_pm_window reports why)."""
+    from .counters import load_capture
+    try:
+        timeline = load_capture(run / f"counters-device-{device}.json", device)
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return list(zip(timeline.t0, timeline.t1))
 
 
 def span_ns(rows):
@@ -348,14 +376,14 @@ def main(argv, report=None):
         table += window_table(dev, rows, how, steps)
         if not steps:
             continue
-        step, count, same = pick(steps)
+        step, count, same = pick(steps, pm_intervals(run, dev))
         key = f"{a.key}.gpu{dev}"
         names = [row["name"] for row in step]
         matches = sum(len(group) == count and [r["name"] for r in group] == names for group in steps)
         meta = {"level": 0, "device": dev, "split": how,
                 "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
                 "steps_in_window": len(steps), "same_kernel_name_order": matches,
-                "selection": "most frequent kernel count (first in tie), upper median span",
+                "selection": "most frequent kernel count (first in tie), best PM coverage if sampled, upper median span",
                 "steps_like_this": same, "steps_like_this_basis": "kernel count only",
                 "kernels": count, "edges": "chain in issue order"}
         try:
