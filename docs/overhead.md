@@ -2,32 +2,34 @@
 
 ## Ordered against ISSUE marks on two short kernels
 
-H100, 2026-12-29, job `7cd9187e`, ctamap `fd3259f`. Two 512-thread DSV indexer kernels, each launched alone (12-27 µs, one
+H100, 2026-12-29, job `fe524987`, ctamap `794b868`. Two 512-thread DSV indexer kernels, each launched alone (12-27 µs, one
 CTA per SM, 128 registers) on synthetic keys. 12 interleaved rounds of 20 launches, CUPTI medians, no PM sampling.
-Build options: `CTAMAP_LOCAL_HEADER=1 CTAMAP_EARLY=0 CTAMAP_WARPS=16`, `CTAMAP_ENTRY_CLOCK=1`, packed counted-loop marks.
+Build options: `CTAMAP_LOCAL_HEADER=1 CTAMAP_EARLY=0 CTAMAP_WARPS=16`, `CTAMAP_ENTRY_CLOCK=1`, packed counted-loop marks;
+`CTAMAP_ISSUE=1` for the ISSUE build.
 Added kernel time at 4K / 153.6K context:
 
 | marks | ratio-2 kernel | block-score kernel |
 |---|---|---|
-| all marks ordered | 18.7 / 15.2 % | 20.7 / 17.0 % |
-| the three load-submission marks as `*_ISSUE`, the others ordered | 17.0 / 12.6 % | 11.7 / 10.1 % |
-| `CTAMAP_LEVEL=1` | 6.2 / 2.4 % | 6.0 / 2.1 % |
-| `CTAMAP_LEVEL=1`, CTA mode (`CTAMAP_WARPS=1 CTAMAP_GUARD=1`) | 1.4 / 0.1 % | 2.8 / 1.9 % |
+| all marks ordered | 19.3 / 15.9 % | 20.9 / 17.2 % |
+| the three load-submission marks as `*_ISSUE`, the others ordered | 17.8 / 13.0 % | 11.9 / 9.9 % |
+| `CTAMAP_LEVEL=1` | 6.4 / 2.2 % | 6.1 / 1.9 % |
+| `CTAMAP_LEVEL=1`, CTA mode (`CTAMAP_WARPS=1 CTAMAP_GUARD=1`) | 1.4 / 0.4 % | 3.0 / 1.5 % |
 
-Two controls ran in the same rounds. The header before ISSUE marks (`2cb3d1f`) compiles the ordered source to the same
-machine code and measured within 0.2 points of it. ISSUE marks without the label in the record have the same instruction
-count and measured within 0.3 points. An earlier run of the same comparison (job `1bb16604`) differed by up to 0.8 points
-per cell. Every build gave the same output.
+Two controls ran in the same rounds. The header before ISSUE marks (`c605992`) compiles the ordered source to the same
+machine code and measured within 0.3 points of it. ISSUE marks without a label or a magic of their own have the same
+instruction count and measured within 0.3 points. Two earlier runs of the comparison (jobs `1bb16604`, `7cd9187e`)
+differed from this one by up to 0.8 points per cell. Every build gave the same output.
 
-ISSUE marks also change the phase shares: over all recorded warps, 2.6 to 4.1 % of the time sits in another phase than
-with ordered marks (two halves of the ordered captures differ by 0.4 to 0.6 %). At 153.6K the ratio-2 kernel's
-`load_prefetch` reads 13.3 % ordered and 14.4 % ISSUE, the phase after it 37.5 % and 34.0 %. Part of this is the
-smaller overhead and part is time assigned to another phase; the capture cannot separate the two. So quote shares
-together with the build they came from, and never mix the two builds in one comparison.
+ISSUE marks also change the phase shares: over all recorded warps, 2.8 to 4.2 % of the time sits in another phase than
+with ordered marks (two halves of the ordered captures differ by 0.3 to 0.6 %). The share of `load_prefetch`, which ends
+in an ISSUE mark, grew in all four cases, for example from 13.3 to 14.3 % on the ratio-2 kernel at 153.6K, where the
+phase after it went from 37.4 to 34.0 %. Two effects are mixed here: the boundary moved to the submission, and the
+kernel runs with less overhead. The capture cannot separate them. So quote shares together with the build they came
+from, and never mix the two builds in one comparison.
 
 For kernels this short, take times from the unstamped build or a Level 1 CTA-mode capture, and phase shares from a
 second capture with all marks ordered. CTA mode records warp 0 only. Join the two per kernel, not per CTA: in three of
-the four cases, two launches named the same last CTA at most 14 % of the time, even with the same build.
+the four cases, two launches named the same last CTA at most 19 % of the time, even with the same build.
 
 ### Marking fewer passes, warps or CTAs
 
@@ -35,6 +37,14 @@ These numbers come from an earlier job (`a12d60ac`, 2026-12-29, same kernels and
 was not merged (`44ad1f5`: ISSUE marks plus two further shortcuts). The sampling was an edit in the benchmark; **ctamap
 has no option for it.** Against full marks with that same header, marking every 2nd, 4th or 8th loop pass saved at most
 1.2 points. Marking one warp in four cost 1 to 10 points more, and one CTA in eight from 1.5 points less to 4 more.
+
+### Ordered marks before and after this change
+
+`tests/gpu/overhead.py` ran in the same job on `c605992` and `794b868`, in the order before, after, after, before (200 and
+20 loop iterations, 19 builds each). Step overhead of a build changed by at most 0.3 points, and the instrumented
+kernel's own time by at most 0.4; repeats of the same commit differ by up to 0.4 and 0.5. Level 3 marks cost 7.3 % of the
+step before and 7.1 % after at 200 iterations, and 5.8 % before and 5.7 % after at 20. All 40 ordered and unmarked
+kernel builds of the examples and CUDA templates have the same machine code with both headers.
 
 ## Ordered timer and shared boundaries
 

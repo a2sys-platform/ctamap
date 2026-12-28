@@ -259,6 +259,7 @@ def test_issue_mark_after_the_previous_pass_barrier():
 @pytest.mark.parametrize("body, code", [
     ("h(x CTAMAP_FWD); CTAMAP_PHASE_ISSUE(b);", None),  # the helper's own ordered mark follows its barrier
     ("late(x CTAMAP_FWD); CTAMAP_PHASE_ISSUE(b);", "E012"),  # its barrier comes last
+    ("early(x CTAMAP_FWD); CTAMAP_PHASE_ISSUE(b);", "W106"),  # it can return right after its barrier
     ("__syncthreads(); plain(x); CTAMAP_PHASE_ISSUE(b);", "E012"),  # a helper without either changes nothing
     ("if (n) { __syncthreads(); } else { CTAMAP_PHASE_ISSUE(b); }", None),
     ("if (n) __syncthreads(); else CTAMAP_PHASE_ISSUE(b);", None),
@@ -277,6 +278,7 @@ def test_issue_mark_after_the_previous_pass_barrier():
 def test_issue_mark_follows_branches_and_helpers(body, code):
     src = KERNEL.replace("__global__", """__device__ void h(float* x CTAMAP_FWD_PARAM) { __syncthreads(); CTAMAP_PHASE(a); }
 __device__ void late(float* x CTAMAP_FWD_PARAM) { CTAMAP_PHASE(a); __syncthreads(); }
+__device__ void early(float* x CTAMAP_FWD_PARAM) { __syncthreads(); if (x[0]) return; CTAMAP_PHASE(a); }
 __device__ void plain(float* x) { x[0] = 1; }
 __global__""") % body
     assert [f.code for f in check_cuda(src).findings if f.code in ("E012", "W106")] == ([code] if code else [])
