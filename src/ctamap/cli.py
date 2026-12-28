@@ -249,7 +249,8 @@ def cmd_phases(a) -> int:
     def run():
         d = Q.phase_table(m, _flt(a), by=a.by, launch=a.launch, counters=a.counters)
         if a.vs:
-            d = Q.compare_phases(d, Q.phase_table(mapjson.load(a.vs), _flt(a), by=a.by, launch=a.launch))
+            d = Q.compare_phases(d, Q.phase_table(mapjson.load(a.vs), _flt(a), by=a.by, launch=a.launch,
+                                                 counters=a.counters))
         return d
 
     return _emit(a, _query(a, run), Q.render_phases)
@@ -259,13 +260,10 @@ def cmd_view(a) -> int:
     from .view import render_html
 
     if os.path.isdir(a.map):
-        from .capture_view import render_capture
+        from .capture_view import write_capture
         if a.launch or a.window:
             raise ValueError("--launch and --window select a step map, not a capture directory")
-        out = a.out or os.path.join(a.map, "index.html")
-        with open(out, "w") as f:
-            f.write(render_capture(a.map, title=a.title or "ctamap capture"))
-        print(out)
+        print(write_capture(a.map, title=a.title or "ctamap capture", out=a.out))
         return 0
     m = mapjson.load(a.map)
     out = a.out or (a.map.split(".json")[0] + ".html")
@@ -516,7 +514,9 @@ def main(argv=None) -> int:
     p.add_argument("--delay-s", type=float, default=10.0, help="arm the window this long after the start")
     p.add_argument("--window-ms", type=float, default=300.0)
     p.add_argument("--arm-when", default="", help="FILE: arm when it appears (instead of --delay-s)")
-    p.add_argument("--manual", action="store_true", help="the program or the user writes <run>/arm and <run>/disarm")
+    p.add_argument("--window-activity", action="store_true",
+                   help="native manual capture: wait for armed-PID before launch, synchronize all profiled GPUs before disarm, then wait for done-PID")
+    p.add_argument("--manual", action="store_true", help="write <run>/arm, wait for armed-PID for each collector before launching, then write <run>/disarm")
     p.add_argument("--wait", action="store_true", help="wait for the command to exit (default: stop it after the "
                                                        "window was collected)")
     p.add_argument("--collect-timeout-s", type=float, default=900.0, help="wait this long for every hooked process (and an engine's stamped steps: seen-/done-<id> files) after the window")
@@ -527,10 +527,17 @@ def main(argv=None) -> int:
                    help="CUDA device indices for simultaneous device-wide PM sampling")
     p.add_argument("--counter-focus", choices=("tensor", "fma"), default="tensor",
                    help="prioritize tensor or full FMA pipe counters alongside HBM in one execution")
+    p.add_argument("--counter-windows", type=int, default=1,
+                   help="reuse PM sessions: --manual --wait, arm/disarm pm-0 through pm-(N-1) inside the run window; "
+                        "wait for each pm-N/pm-started before launching, armed-PID alone does not cover PM start")
+    p.add_argument("--counter-image-samples", type=int,
+                   help="PM decode capacity per device for short captures; leave headroom above window/period. "
+                        "Smaller images reduce setup cost; saturated captures fail.")
     p.add_argument("--counter-interval-ns", type=int, default=20000,
                    help="PM sampling period in ns; raw clocks retained until alignment is verified")
-    p.add_argument("--collector", choices=("python", "native"), default="native",
-                   help="native CUDA injection (default; Linux, CUPTI 12.8/13.0), or explicit Python startup hook")
+    p.add_argument("--collector", choices=("python", "native", "stamps"), default="native",
+                   help="native CUDA injection (default; Linux, CUPTI 12.8/13.0), Python startup hook, or stamps "
+                        "(--manual --wait; engine writes *.raw.json to CTAMAP_RUN_DIR; no Activity injection)")
     p.set_defaults(fn=None)
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = []
@@ -542,7 +549,8 @@ def main(argv=None) -> int:
         from .profile import run_profile
 
         return run_profile(cmd, a.out, a.delay_s, a.window_ms, a.arm_when, a.manual, a.wait, a.collect_timeout_s,
-                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns, a.counter_focus)
+                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns, a.counter_focus,
+                           a.window_activity, counter_image_samples=a.counter_image_samples, counter_windows=a.counter_windows)
     return a.fn(a)
 
 

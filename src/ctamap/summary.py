@@ -14,8 +14,10 @@ from typing import Mapping, Optional
 
 from . import info, overlay
 from .diff import segments
+from .flow import evidence_lines
 from .mapjson import inverted_segments
-from .perturb import flagged_kinds
+from .codegen import resource_line
+from .perturb import comparison_lines, flagged_kinds, paired_lines
 
 SCHEMA = "ctamap.summary/1"
 FIX = {
@@ -71,7 +73,7 @@ def segment_matcher(m: Mapping, kernel: Optional[str]):
     return ok
 
 
-def _boundaries(m, rows, gaps):
+def _boundaries(m, rows, gaps, excluded):
     """Join measured handoffs by launch name, never by adjacency in a stream."""
     kinds = {n["name"]: n.get("kind", n["name"]) for n in m["nodes"]}
     by_name = {r["name"]: r for r in rows}
@@ -80,6 +82,8 @@ def _boundaries(m, rows, gaps):
     for seg in m.get("path", []):
         src = (seg.get("producer") or [None])[0]
         dst = seg["node"]
+        if dst in excluded:
+            continue  # An excluded collective's input cannot reappear as another launch's output.
         if seg["kind"] == "handoff" and not seg.get("transit") and src in by_name and dst not in by_name:
             exits.setdefault(src, []).append((kinds.get(dst, dst), seg))
             name = src
@@ -195,7 +199,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     pert = m.get("perturbation") or None
     flagged = sorted(flagged_kinds(m)) if pert else []
     flagged_us = sum(r["us"] for r in on_span if _seg_kind(r["segment"])[2] in flagged)
-    cnt = m.get("counters") or {}
+    cnt = info.local_counters(m) or {}
     from .counters import evidence
     stats = overlay.Strips(cnt).stats([(0, span)], coverage=True) or {}
     cmean = {lab: stats.get(lab, {}).get("mean") for lab in cnt.get("labels", [])}
@@ -217,7 +221,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         "overlapped_waits": overlapped,
         "by_kind": by_kind[:top],
         "no_compute": {"us": gaps["no_compute_us"], "pct": gaps["pct"], "gaps": gaps["n_gaps"],
-                       "longest_us": round(longest, 3)},
+                       "longest_us": round(longest, 3), "scope": info.compute_scope(m)},
         "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["hints"]
                    if not krx or krx.search(h["kernel"])],
         "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["below"]
@@ -228,11 +232,25 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                    or None}
                   if clk else None),
         "warp_clock": info.phase_clock_evidence(m),
-        "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
+        "perturbation": ({"step": pert.get("step"), "step_comparisons": pert.get("step_comparisons", {}),
+                          "codegen": {k: v["codegen"] for k, v in (pert.get("kernels") or {}).items()
+                                      if v.get("codegen")},
+                          "kernel_comparisons": pert.get("kernel_comparisons", {}),
+                          "threshold_pct": pert.get("threshold_pct"),
+                          "sample_issues": {
+                              k: {key: v[key] for key in ("sample_issue", "own_sample_issue") if key in v}
+                              for k, v in (pert.get("kernels") or {}).items()
+                              if "sample_issue" in v or "own_sample_issue" in v},
+                          "flag_reasons": {k: v["flag_reasons"] for k, v in (pert.get("kernels") or {}).items()
+                                           if v.get("flag_reasons")},
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
-        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage, "interval_ns": cnt.get("interval_ns"),
-                      **evidence(cnt)} if cnt else None),
+        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage,
+                      "full_bin_count": {lab: stats.get(lab, {}).get("full_bin_count", 0) for lab in cmean},
+                      "full_bin_mean": {lab: stats.get(lab, {}).get("full_bin_mean") for lab in cmean},
+                      "full_bin_pct": {lab: stats.get(lab, {}).get("full_bin_pct", 0) for lab in cmean},
+                      "interval_ns": cnt.get("interval_ns"),
+                      **evidence(cnt, span, ranks=m.get("rank_counters"))} if cnt else None),
         "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
@@ -241,11 +259,20 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
              and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))}
     if flows:
         out["phase_flow"] = flows
+    measured = [n for n in nodes if len(n.get("phases", [])) > 4
+                and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))]
+    if measured:
+        counted = sum(any(r["source"] != "phase_presence" for r in flows.get(n["name"], {}).get("counts", []))
+                      for n in measured)
+        out["map"]["phase_coverage"] = {
+            "nodes_with_phases": len(measured), "nodes_with_any_counts": counted,
+            "scope": "phase_presence means marked or unmarked. A phase stamp does not establish repetition count, "
+                     "data dependence or whether work can move before a wait."}
     from .commq import comm_query
     communication = comm_query(m, top=0)
     if communication["rows"]:
         totals = communication["totals"]
-        boundaries = _boundaries(m, communication["rows"], gaps["gaps"])
+        boundaries = _boundaries(m, communication["rows"], gaps["gaps"], communication["path_coverage"]["excluded"])
         handoff_out = sum(g["handoff_out"] for g in boundaries)
         out["communication"] = {
             "path_coverage": communication["path_coverage"],
@@ -284,21 +311,56 @@ def render_text(s: Mapping) -> str:
     mp = s["map"]
     L.append(f"nodes: {mp['nodes']} (stamped {mp['stamped_nodes']}, cupti-only {mp['cupti_nodes']}, unseen "
              f"{mp['unseen_nodes']}); missing records {mp['missing_records']}; timer step {mp['timer_resolution_ns']} ns"
-             + (f"; {mp['inverted_segments']} path segments end before they start (edge not a full dependency)"
+             + (f"; {mp['inverted_segments']} path segments end before they start (signed totals; check dependency and timestamp order)"
                 if mp["inverted_segments"] else ""))
     L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + "
              + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + "slot "
              f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
              f"{p['producer_working_us']:.1f}")
     pt = s.get("perturbation")
-    if pt and pt.get("step"):
-        st = pt["step"]
-        L.append(f"perturbation: step unstamped {st.get('unstamped_us')} µs, stamped {st.get('stamped_us')} µs, "
-                 f"delta {st.get('delta_pct')}%; kernels over {pt['threshold_pct']}%: "
-                 f"{', '.join(pt['flagged_kernels']) or 'none'}")
-    else:
-        L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+    st = (pt or {}).get("step") or {}
+    if st.get("sample_issue"):
+        L.append(f"perturbation: not measured as a pair: {st['sample_issue']} (valid step samples: {st['n']})")
+    elif st.get("unstamped_us") is not None and st.get("stamped_us") is not None:
+        delta = st.get("delta_pct")
+        L.append(f"perturbation: step unstamped {st['unstamped_us']} µs, stamped {st['stamped_us']} µs"
+                 + (f", delta {delta}%" if delta is not None else ""))
+    elif st or not (pt or {}).get("step_comparisons"):
+        L.append("perturbation: not measured for both step passes")
+    L.extend(comparison_lines(pt))
+    for name, cg in ((pt or {}).get("codegen") or {}).items():
+        if line := resource_line(cg):
+            L.append(f"kernel {name} · original → stamped · {line}")
+    for name, comparisons in ((pt or {}).get("kernel_comparisons") or {}).items():
+        L.extend(f"kernel {name} · {line}" for line in paired_lines(comparisons))
+    issues = (pt or {}).get("sample_issues", {})
+    if issues:
+        L.append(f"  incomplete kernel comparisons: {len(issues)}; " + "; ".join(
+            f"{k}: " + ", ".join(("own: " if key == "own_sample_issue" else "") + msg
+                                 for key, msg in reasons.items())
+            for k, reasons in list(issues.items())[:5]))
+    if pt and pt.get("flagged_kernels"):
+        reasons = pt.get("flag_reasons", {})
+        L.append("  flagged kernels: " + ", ".join(
+            k + (" (" + ", ".join(reasons[k]) + ")" if k in reasons else "") for k in pt["flagged_kernels"]))
     L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
+    coverage = mp.get("phase_coverage")
+    if coverage:
+        L.append(f"phase count coverage: {coverage['nodes_with_any_counts']}/{coverage['nodes_with_phases']} "
+                 f"nodes with phases. {coverage['scope']}")
+    for name, flow in s.get("phase_flow", {}).items():
+        for line in evidence_lines(flow):
+            L.append(f"phase flow: {name} ({flow.get('population', 'unknown population')}) {line}")
+        if not flow.get("counts"):
+            continue
+        L.append(f"phase counts: {name} ({flow.get('population', 'unknown population')}; count × warps)")
+        for row in flow["counts"]:
+            if row["source"] == "phase_presence":
+                bins = row["warps_by_count"]
+                hist = f"{bins.get('1', 0)} marked, {bins.get('0', 0)} unmarked warps"
+            else:
+                hist = ", ".join(f"{n} × {warps}" for n, warps in row["warps_by_count"].items())
+            L.append(f"  {row['phase']} [{row['source']}]: {hist}")
     L.append(f"decision: {s['decision_rule']}")
     comm = s.get("communication", {})
     if "boundary_cost_us" in comm:
@@ -335,6 +397,8 @@ def render_text(s: Mapping) -> str:
     nc = s["no_compute"]
     L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
              f"{nc['longest_us']:.1f} µs")
+    if scope := nc.get("scope"):
+        L.append(f"  non-loader warp spans: {scope['warp_nodes']} nodes; CTA fallback: {scope['cta_nodes']}. {scope['note']}")
     if s["opaque"]:
         L.append(f"opaque (kernels on the path the map cannot see inside, >= {100 * info.OPAQUE_FRAC:.0f}% of the path; "
                  "CUPTI only: stamp it (Level 1); stamped: add Level 2-3 marks): " + "; ".join(
@@ -352,9 +416,18 @@ def render_text(s: Mapping) -> str:
     if cn:
         L.append("counters_mean_pct: " + ", ".join(f"{k} {v}" for k, v in cn["step_mean_pct"].items())
                  + f" (pass: {cn['pass']})")
+        if cn.get("scope_note"):
+            L.append(cn["scope_note"])
+        L.extend(f"  {k}: {meaning}" for k, meaning in cn.get("compute_metrics", {}).items())
         partial = [f"{k} {v:g}%" for k, v in cn.get("coverage_pct", {}).items() if v < 100]
         if partial:
             L.append("partial counter coverage: " + ", ".join(partial))
+        if cn.get("full_bin_mean"):
+            L.append("full-bin device mean: " + ", ".join(
+                f"{k} {v:g}%" if v is not None else f"{k} —" for k, v in cn["full_bin_mean"].items()))
+        if cn.get("full_bin_pct"):
+            L.append("time in full bins after stamp margin: " +
+                     ", ".join(f"{k} {v:g}%" for k, v in cn["full_bin_pct"].items()))
         L.extend("counter evidence: " + message for message in cn.get("warnings", []))
     if s.get("overlay"):
         L += overlay.render_text(s["overlay"])

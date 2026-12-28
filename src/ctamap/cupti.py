@@ -31,7 +31,7 @@ class KernelRec:
 
 
 class KernelTracer:
-    def __init__(self, buffer_bytes: int = 32 * 1024 * 1024):
+    def __init__(self, buffer_bytes: int = 32 * 1024 * 1024, *, enabled: bool = True):
         try:
             from cupti import cupti  # noqa: PLC0415 - optional dependency
         except ImportError as ex:
@@ -58,8 +58,14 @@ class KernelTracer:
                 self.records.extend(rows)
 
         cupti.activity_register_callbacks(requested, completed)
-        cupti.activity_enable(cupti.ActivityKind.CONCURRENT_KERNEL)
-        self.enabled = True
+        self.enabled = False
+        if enabled:
+            self.start()
+
+    def start(self) -> None:
+        if not self.enabled:
+            self.cupti.activity_enable(self.cupti.ActivityKind.CONCURRENT_KERNEL)
+            self.enabled = True
 
     def collect(self) -> list:
         self.cupti.activity_flush_all(1)
@@ -228,13 +234,14 @@ def own_durations(steps: Sequence[dict], order: Sequence[str]) -> dict:
     without the time it sat resident waiting (its plain duration includes that wait)."""
     out: dict = {}
     for s in steps:
-        prev = None
-        for k in order:
+        for i, k in enumerate(order):
             if k not in s:
                 continue
             a, b = s[k]
-            out.setdefault(k, []).append(b - max(a, prev) if prev is not None else b - a)
-            prev = b
+            # A missing producer must not silently turn resident wait into own time.
+            producer = s.get(order[i - 1]) if i else None
+            own = b - max(a, producer[1]) if producer else (None if i else b - a)
+            out.setdefault(k, []).append(own)
     return out
 
 

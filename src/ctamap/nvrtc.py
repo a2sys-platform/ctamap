@@ -7,12 +7,13 @@ launcher works as long as it appends the stamp pointer as the last kernel argume
     ks = Kernel.build(src, "my_kernel", stamped=True, warps=8)          # -DCTAMAP=1 -DCTAMAP_WARPS=8
     k.launch(grid, block, [ptr(x), i32(n)], stream=torch.cuda.current_stream().cuda_stream)
     ks.launch(grid, block, [ptr(x), i32(n), ptr(stamp_slice)], ...)
-    k.attrs()   # registers, local memory (spills), static shared memory, ptxas log
+    k.attrs()   # registers, local memory, static shared memory, ptxas log
 """
 from __future__ import annotations
 
 import ctypes
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
@@ -67,11 +68,28 @@ def f32(x) -> tuple:
     return (float(x), ctypes.c_float)
 
 
+def target_arch(arch=None):
+    if arch or os.getenv("CTAMAP_ARCH"):
+        return arch or os.environ["CTAMAP_ARCH"]
+    cu = _cu()
+    _ck(cu.cuInit(0), "cuInit (set CTAMAP_ARCH for offline compilation)")
+    ctx = _ck(cu.cuCtxGetCurrent(), "current context")
+    dev = _ck(cu.cuCtxGetDevice() if int(ctx) else cu.cuDeviceGet(0), "CUDA device")
+    attr = cu.CUdevice_attribute
+    major, minor = (_ck(cu.cuDeviceGetAttribute(a, dev), "compute capability") for a in
+                    (attr.CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                     attr.CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR))
+    return f"sm_{major}{minor}"
+
+
 def compile_cubin(src: str, defines: Sequence[str] = (), arch: Optional[str] = None,
                   include_dirs: Sequence[str] = (), name: str = "kernel.cu", extra: Sequence[str] = ()) -> tuple:
     """(cubin bytes, compile log incl. ptxas -v) of ``src``."""
     nv = _nvrtc()
-    arch = arch or os.environ.get("CTAMAP_ARCH", "sm_90")
+    arch = target_arch(arch)
+    if "/*CTAMAP_LOOP" in src and "CTAMAP=1" in defines and not any(d.startswith("CTAMAP_LOOP_TAG=") for d in defines):
+        from .loop import Loop
+        defines = [*defines, *Loop(src).defines()]
     prog = _ck(nv.nvrtcCreateProgram(src.encode(), name.encode(), 0, [], []), "nvrtcCreateProgram")
     opts = [f"--gpu-architecture={arch}", "-std=c++17", "--ptxas-options=-v", "-lineinfo",
             f"-I{INCLUDE}", *[f"-I{d}" for d in include_dirs], *[f"-D{d}" for d in defines], *extra]
@@ -132,8 +150,13 @@ class Kernel:
         if block_threads:
             out["occupancy"] = int(_ck(cu.cuOccupancyMaxActiveBlocksPerMultiprocessor(self.func, block_threads,
                                                                                     dyn_smem), "occupancy"))
-        out["ptxas"] = [ln.strip() for ln in self.log.splitlines() if "ptxas" in ln and self.name in ln
-                        or "registers" in ln or "spill" in ln]
+        from .codegen import PTXAS_FIELDS, ptxas_info
+        out["ptxas"] = []
+        usage = ptxas_info(self.log, self.name, diagnostics=out["ptxas"])
+        out.update({k: usage.get(k) for k in PTXAS_FIELDS})
+        out["ptxas_status"] = ("no_log" if not self.log.strip() else
+                               "entry_not_found" if not out["ptxas"] else
+                               "complete" if all(k in usage for k in PTXAS_FIELDS) else "incomplete")
         return out
 
     def launch(self, grid, block, args: Sequence[tuple], stream=0, smem: int = 0, pdl: bool = False,
@@ -174,20 +197,25 @@ def kernel_pair(src: str, name: str, warps: int = 4, **kw) -> tuple:
 class ClockProbe:
     """Prepare outside capture; enqueue probes inside capture to bound the stamp-to-CUPTI offset.
 
-    The same process's native collector must be armed. collect() returns the metadata
+    For enqueue(), arm the native collector. For bracket(), use an idle Python tracer. collect() returns the metadata
     accepted by Session.save_raw(extra={'clock_probes': ...}). Probes perturb the workload;
     place them before/after the kernel under study, not inside its measured interval.
     """
-    def __init__(self, count=32, device='cuda'):
+    def __init__(self, count=32, device='cuda', *, window=None):
         import torch
         if count <= 0:
             raise ValueError('clock probe count must be positive')
+        # CUPTI identifies probes by process, GPU and kernel name. Give independent
+        # windows distinct symbols so even a missing record cannot shift later matches.
+        if window is not None and (type(window) is not int or window < 0):
+            raise ValueError('clock probe window must be a nonnegative integer')
+        name = 'ctamap_clock_probe' + ('' if window is None else f'_w{window}')
         self.stamps = torch.zeros(count, dtype=torch.int64, device=device)
         self.kernel = Kernel.build(r'''extern "C" __global__ void ctamap_clock_probe(unsigned long long* out) {
             unsigned long long t;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
             if (threadIdx.x == 0) *out = t;
-        }''', 'ctamap_clock_probe')
+        }'''.replace('ctamap_clock_probe', name), name)
 
     def enqueue(self, stream, start=0, count=None):
         count = self.stamps.numel()-start if count is None else count
@@ -199,3 +227,37 @@ class ClockProbe:
     def collect(self):
         return {'pid': os.getpid(), 'device': self.stamps.device.index,
                 'kernel': self.kernel.name, 'stamps': self.stamps.cpu().tolist()}
+
+    @contextmanager
+    def bracket(self, tracer, stream):
+        """Use with KernelTracer(enabled=False), without injection. Synchronize the
+        workload before leaving the block. Save the yielded dict after exit as
+        clock_probes. Only the two calibration runs enable kernel activity.
+        """
+        if tracer.enabled or os.environ.get("CUDA_INJECTION64_PATH"):
+            raise RuntimeError("clock bracketing requires an idle, exclusive activity tracer")
+        count = self.stamps.numel()
+        if count < 2:
+            raise ValueError("clock bracketing needs probes on both sides")
+        intervals = []
+
+        def sample(start, size):
+            tracer.start()
+            try:
+                self.enqueue(stream, start, size)
+                cu = _cu()
+                _ck(cu.cuStreamSynchronize(cu.CUstream(int(stream))), "clock probe synchronization")
+                rows = sorted((r.start, r.end) for r in tracer.collect()
+                              if r.name == self.kernel.name and r.device == self.stamps.device.index)
+            finally:
+                tracer.close()
+            if len(rows) != size:
+                raise RuntimeError(f"clock probes: {len(rows)} activity records for {size} stamps")
+            intervals.extend(rows)
+
+        result = {}
+        half = count // 2
+        sample(0, half)
+        yield result
+        sample(half, count - half)
+        result.update(self.collect(), intervals=intervals, split=half)

@@ -31,6 +31,7 @@ import math
 import os
 import subprocess
 from dataclasses import dataclass, field
+from time import perf_counter_ns
 from typing import Mapping, Optional, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,7 +66,7 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # ------------------------------------------------------------------------------------------- timeline (CPU)
 
 
-def evidence(c: Mapping) -> dict:
+def evidence(c: Mapping, span_us=None, *, ranks: Optional[Mapping] = None) -> dict:
     """Shared provenance for summaries and viewers; missing provenance is not same-pass proof."""
     meta = c.get("meta") or {}
     capture_pass = c.get("pass", meta.get("pass", "unknown"))
@@ -85,19 +86,108 @@ def evidence(c: Mapping) -> dict:
         else:
             warnings.append("Counter alignment has not been validated.")
     metrics = dict(zip(c.get("labels") or [], c.get("metrics") or []))
+    incompatible, excluded_ranks, unverified_ranks = {}, {}, []
+    scope = meta.get("scope", "device")
+    for rank, strip in (ranks or {}).items():
+        if not strip.get("samples"):
+            continue
+        sources = dict(zip(strip.get("labels") or [], strip.get("metrics") or []))
+        remote = strip.get("meta") or {}
+        remote_scope = remote.get("scope", "device")
+        origin = strip.get("pass", remote.get("pass", "unknown"))
+        clock = strip.get("alignment", remote.get("alignment"))
+        stamp = clock.get("stamp_clock") if isinstance(clock, Mapping) else None
+        if strip.get("overflow"):
+            excluded_ranks[str(rank)] = "counter overflow"
+        elif origin == "separate":
+            excluded_ranks[str(rank)] = "separate execution"
+        elif isinstance(stamp, Mapping) and stamp.get("consistent") is False:
+            excluded_ranks[str(rank)] = "inconsistent stamp clock"
+        elif origin != "same" or not isinstance(clock, Mapping) or clock.get("verified") is not True:
+            unverified_ranks.append(str(rank))
+        if str(rank) in excluded_ranks:
+            continue
+        for label in strip.get("labels") or []:
+            if label in c.get("labels", []) and (not metrics.get(label) or metrics[label] != sources.get(label)
+                                                  or scope != remote_scope):
+                incompatible.setdefault(label, {})[str(rank)] = {"metric": sources.get(label), "scope": remote_scope}
+    if excluded_ranks:
+        warnings.append("Excluded from rank ranges: " + ", ".join(f"{r} ({why})" for r, why in excluded_ranks.items()))
+    if unverified_ranks:
+        warnings.append("Rank execution or alignment unverified: " + ", ".join(unverified_ranks))
+    if incompatible:
+        warnings.append("Rank ranges omitted for different or unknown metrics or scopes: " + ", ".join(incompatible))
     if "hmma" in (metrics.get("tensor_pct") or ""):
         warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
-    if c.get("overflow"):
+    if meta.get("image_capacity_reached"):
+        warnings.append("PM decode image reached capacity; the end of the capture may be missing.")
+    elif c.get("overflow"):
         warnings.append("Counter buffer overflow: samples are incomplete.")
+    dropped = meta.get("dropped_samples", 0)
+    rejected = meta.get("excluded_samples") or []
+    excluded = len(rejected)
+    first = rejected[0] if rejected and isinstance(rejected[0], dict) else {}
+    bounds = first.get("start_ns"), meta.get("acquisition_begin_ns"), first.get("end_ns")
+    crosses_start = (first.get("index") == 0 and all(type(t) is int for t in bounds)
+                     and 0 < bounds[0] < bounds[1] < bounds[2])
+    if crosses_start and excluded == 1 and not dropped:
+        warnings.append("First PM sample crossed the capture start and was excluded in full.")
+    elif dropped or excluded:
+        warnings.append(f"PM capture: {dropped} invalid timestamps, {excluded} samples outside acquisition bounds "
+                        "removed before slicing.")
     if missing:
         warnings.append("Unavailable counters: " + ", ".join(missing))
-    return {"metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+    gaps = {}
+    if span_us and c.get("labels"):
+        from .info import _union, interval_gaps
+        for i, label in enumerate(c["labels"], 2):
+            valid = _union([(r[0], r[1]) for r in c.get("samples", [])
+                            if len(r) > i and r[0] is not None and r[1] is not None and _finite(r[i]) is not None])
+            missing_us = interval_gaps(valid, span_us)
+            if missing_us:
+                gaps[label] = [list(pair) for pair in missing_us]
+        if gaps:
+            warnings.append("PM coverage is partial. Hatched counter intervals are unmeasured, not zero.")
+    return {"unmeasured_us": gaps, "metrics_by_label": metrics, "pass": capture_pass, "scope": scope,
+            "scope_note": ("Device-wide samples, not per CTA. SM active is not compute throughput. "
+                           "Tensor and FMA pipes cover only their own operations. "
+                           "DRAM read and write percentages are separate, not total HBM utilization."),
+            "incompatible_rank_metrics": incompatible,
+            "excluded_ranks": excluded_ranks, "unverified_ranks": unverified_ranks,
             "alignment": alignment, "overflow": bool(c.get("overflow")),
+            "dropped_samples": dropped, "excluded_sample_count": excluded,
+            "excluded_start_crossing": crosses_start,
+            "compute_metrics": _compute_metrics(c, metrics),
             "missing_metrics": missing, "warnings": warnings}
+
+
+def _compute_metrics(c, metrics):
+    labels = set(c.get("labels") or ())
+    compute = {}
+    if "sm_active_pct" in labels:
+        compute["sm_active_pct"] = "active SM cycles, not compute throughput"
+    if "tensor_pct" in labels:
+        source = metrics.get("tensor_pct") or ""
+        if "hmma" in source:
+            tensor = "HMMA instruction rate" if "inst_executed" in source else "HMMA active cycles"
+        elif "pipe_tensor_cycles_active" in source:
+            tensor = "Tensor pipe active cycles"
+        else:
+            tensor = "Tensor metric; instruction coverage unknown"
+        compute["tensor_pct"] = tensor
+    if "fma_pct" in labels:
+        compute["fma_pct"] = "FMA pipe active cycles"
+    if "fmalite_pct" in labels:
+        compute["fmalite_pct"] = "FMA-lite active cycles, not the full FMA pipe"
+    return compute
 
 
 def sample_values(row):
     return [round(x, 2) if _finite(x) is not None else None for x in row]
+
+
+def _finite_rows(rows):
+    return [[_finite(x) for x in row] for row in rows]
 
 
 def _finite(x):
@@ -129,7 +219,17 @@ class Timeline:
         from statistics import median as _med
 
         m = _med(self.t0)
-        keep = [i for i, (a, b) in enumerate(zip(self.t0, self.t1)) if a > 0 and b > a and abs(a - m) <= max_dev_ns]
+        keep = []
+        for i, (a, b) in enumerate(zip(self.t0, self.t1)):
+            if a > 0 and b > a and abs(a - m) <= max_dev_ns:
+                keep.append(i)
+                continue
+            # Keep raw evidence without copying an unbounded broken capture into every map.
+            rejected = self.meta.setdefault("invalid_samples", [])
+            if len(rejected) < 16:
+                rejected.append({"index": i, "start_ns": a, "end_ns": b,
+                                 "values": [_finite(x) for x in self.values[i]],
+                                 "reason": "invalid timestamp" if a <= 0 or b <= a else "outside median window"})
         dropped = len(self.t0) - len(keep)
         self.t0 = [self.t0[i] for i in keep]
         self.t1 = [self.t1[i] for i in keep]
@@ -137,10 +237,13 @@ class Timeline:
         self.meta["dropped_samples"] = self.meta.get("dropped_samples", 0) + dropped
         return dropped
 
-    def to_json(self) -> dict:
+    def _fields(self) -> dict:
         return {"metrics": self.metrics, "labels": self.labels, "t0": self.t0, "t1": self.t1,
-                "values": [[_finite(x) for x in row] for row in self.values], "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
+                "values": self.values, "interval_ns": self.interval_ns, "offset_ns": self.offset_ns,
                 "overflow": self.overflow, "meta": self.meta}
+
+    def to_json(self) -> dict:
+        return {**self._fields(), "values": _finite_rows(self.values)}
 
     def trim_to_acquisition(self, begin_ns: int, end_ns: int) -> None:
         """Exclude samples crossing known acquisition bounds, retaining their original data as evidence.
@@ -148,24 +251,53 @@ class Timeline:
         CUPTI can return a first sample spanning the idle gap since the previous acquisition.
         Clipping its interval would falsely attribute the whole sample's counter value to this run.
         """
-        rejected, keep = [], []
-        for i, (a, b, values) in enumerate(zip(self.t0, self.t1, self.values)):
-            if begin_ns <= a < b <= end_ns:
-                keep.append(i)
-            else:
-                rejected.append({"index": i, "start_ns": a, "end_ns": b, "values": [_finite(x) for x in values],
-                                 "reason": "outside acquisition bounds"})
+        # Known capture bounds supersede clean()'s median heuristic, which can
+        # discard valid samples at either end of a long or sparse capture.
+        rejected = []
+        invalid = 0
+        keep = None
+        for i, (a, b) in enumerate(zip(self.t0, self.t1)):
+            if a > 0 and begin_ns <= a < b <= end_ns:
+                if keep is not None:
+                    keep.append(i)
+                continue
+            if keep is None:
+                keep = list(range(i))
+            bad = a <= 0 or b <= a
+            if bad:
+                invalid += 1
+                if len(self.meta.setdefault("invalid_samples", [])) >= 16:
+                    continue
+            target = self.meta["invalid_samples"] if bad else rejected
+            target.append({"index": i, "start_ns": a, "end_ns": b,
+                           "values": [_finite(x) for x in self.values[i]],
+                           "reason": "invalid timestamp" if bad else "outside acquisition bounds"})
         self.meta.update(acquisition_begin_ns=begin_ns, acquisition_end_ns=end_ns,
+                         dropped_samples=self.meta.get("dropped_samples", 0) + invalid,
                          excluded_samples=rejected)
-        self.t0 = [self.t0[i] for i in keep]
-        self.t1 = [self.t1[i] for i in keep]
-        self.values = [self.values[i] for i in keep]
+        if keep is not None:
+            self.t0 = [self.t0[i] for i in keep]
+            self.t1 = [self.t1[i] for i in keep]
+            self.values = [self.values[i] for i in keep]
 
     @classmethod
     def from_json(cls, d: Mapping) -> "Timeline":
-        return cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
+        tl = cls(list(d["metrics"]), list(d["labels"]), [int(x) for x in d["t0"]], [int(x) for x in d["t1"]],
                    [list(map(_finite, v)) for v in d["values"]], int(d.get("interval_ns", 0)),
                    float(d.get("offset_ns", 0.0)), bool(d.get("overflow", False)), dict(d.get("meta", {})))
+        tl.check_capacity()
+        return tl
+
+    def check_capacity(self) -> None:
+        """Reject saturated one-shot decodes, including older captures with overflow unset."""
+        stats = self.meta.get("native_decode") or {}
+        capacity = stats.get("image_samples")
+        if not capacity or stats.get("periodic"):
+            return
+        # CUPTI can report DATA_FULL then an empty chunk. Check before trimming.
+        if stats.get("chunks", 0) > 1 or stats.get("raw_samples", len(self)) >= capacity:
+            self.overflow = True
+            self.meta["image_capacity_reached"] = True
 
     def strips(self, origin_ns: int, span_ns: float, pad_ns: float = 0.0) -> dict:
         """The samples that overlap [origin - pad, origin + span + pad] on %globaltimer, as the map's strips:
@@ -377,7 +509,13 @@ class _Lib:
         for fn in ("pms_chip", "pms_base_metrics"):
             getattr(L, fn).argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
         L.pms_sub_metrics.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        L.pms_probe_begin.argtypes = [ctypes.c_int]
+        L.pms_probe_begin.restype = ctypes.c_void_p
+        L.pms_probe_end.argtypes = [ctypes.c_void_p]
+        L.pms_probe_end.restype = None
+        L.pms_probe_config.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         L.pms_open.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_size_t]
+        L.pms_decode_stats.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64)]
         L.pms_count.restype = ctypes.c_longlong
         L.pms_read.restype = ctypes.c_longlong
         L.pms_read.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
@@ -438,17 +576,32 @@ def accepts(metrics: Sequence[str], device: int = 0) -> Optional[str]:
 
 
 def pick_metrics(device: int = 0, strips: Sequence[tuple[str, Sequence[str]]] = STRIPS,
-                 diagnostics: Optional[dict] = None) -> list[tuple[str, str]]:
+                 diagnostics: Optional[dict] = None, *, probe=None) -> list[tuple[str, str]]:
     """Choose metrics in priority order, testing each candidate with the accepted set.
 
     An incompatible strip must not discard later compatible strips. Alternative candidates
     are tested with the complete set, not merely accepted in isolation.
     """
+    probe = accepts if probe is None else probe
     chosen, missing = [], {}
-    for label, cands in strips:
+    # Each successful probe opens and tears down a hardware session. Try the
+    # high-priority prefix and the L2/link tail in batches; never skip a
+    # preferred alternative after a failed batch (including on another chip).
+    skip_until = 0
+    for i, (label, cands) in enumerate(strips):
+        if i < skip_until:
+            continue
+        if i == 0 or i == len(strips) - 3:
+            group = strips[i:i + 3]
+            if len(group) == 3 and all(options for _, options in group):
+                batch = [(name, options[0]) for name, options in group]
+                if probe([m for _, m in chosen + batch], device) is None:
+                    chosen.extend(batch)
+                    skip_until = i + len(batch)
+                    continue
         reasons = []
         for metric in cands:
-            reason = accepts([m for _, m in chosen] + [metric], device)
+            reason = probe([m for _, m in chosen] + [metric], device)
             if reason is None:
                 chosen.append((label, metric))
                 break
@@ -474,8 +627,13 @@ class PmSampler:
 
     def __init__(self, device: int = 0, metrics: Optional[Sequence[tuple[str, str]]] = None,
                  interval_ns: int = 1000, hw_buffer: int = 512 << 20, max_samples: int = 200_000, focus: str = "tensor"):
+        begin = perf_counter_ns()
         self.lib = _Lib.get()
+        loaded = perf_counter_ns()
+        open_ns = 0
         self.selection = {}
+        self._acquisition = 0
+        self._image_samples = max_samples
         if focus not in ("tensor", "fma"):
             raise ValueError(f"unknown counter focus: {focus}")
         strips = list(STRIPS)
@@ -483,16 +641,44 @@ class PmSampler:
             # Full FMA and tensor/SM-active cannot share one PM pass on H100.
             strips.sort(key=lambda item: 0 if item[0].startswith("dram_") else
                         1 if item[0] == "fma_pct" else 2)
-        self.metrics = list(metrics) if metrics is not None else pick_metrics(
-            device, strips=strips, diagnostics=self.selection)
-        self.selection["focus"] = focus
-        if not self.metrics:
-            raise RuntimeError("no PM sampling metric accepted on this device")
+        def config(names, device):
+            if self.lib.L.pms_probe_config(snapshot, ",".join(names).encode()) < 0:
+                return self.lib.err()
+            return None
+
         self.device, self.interval_ns = device, int(interval_ns)
-        names = ",".join(m for _, m in self.metrics).encode()
-        self.h = self.lib.L.pms_open(device, names, self.interval_ns, hw_buffer, max_samples)
-        if self.h < 0:
-            raise RuntimeError(self.lib.err())
+        # Try host configuration first. Drivers can still reject a valid single-pass
+        # config at enable/set-config time, so retain the full device selection path.
+        for probe in (config, accepts):
+            snapshot = None
+            if metrics is None and probe is config:
+                snapshot = self.lib.L.pms_probe_begin(device)
+                if not snapshot:
+                    raise RuntimeError(self.lib.err())
+            try:
+                self.metrics = list(metrics) if metrics is not None else pick_metrics(
+                    device, strips=strips, diagnostics=self.selection, probe=probe)
+            finally:
+                if snapshot:
+                    self.lib.L.pms_probe_end(snapshot)
+            self.selection["focus"] = focus
+            if not self.metrics:
+                raise RuntimeError("no PM sampling metric accepted on this device")
+            names = ",".join(m for _, m in self.metrics).encode()
+            opening = perf_counter_ns()
+            self.h = self.lib.L.pms_open(device, names, self.interval_ns, hw_buffer, max_samples)
+            opened = perf_counter_ns()
+            open_ns += opened - opening
+            if self.h >= 0:
+                break
+            error = self.lib.err()
+            if metrics is not None or probe is accepts or error.startswith("cuptiPmSamplingEnable:"):
+                raise RuntimeError(error)
+            self.selection["config_retry"] = error
+        # Nested in worker setup. Selection includes fallback probes, open includes failed attempts.
+        self.selection["sampler_setup_ns"] = {"library": loaded - begin,
+                                              "selection": opened - loaded - open_ns,
+                                              "open": open_ns}
 
     def start(self, drain_ms: float = 0.0) -> None:
         """Start sampling. ``drain_ms`` > 0: a thread decodes the hardware buffer every ``drain_ms`` while sampling;
@@ -504,6 +690,8 @@ class PmSampler:
         self._begin_ns = self.timestamp()
         if self.lib.L.pms_start(self.h) < 0:
             raise RuntimeError(self.lib.err())
+        self._acquisition += 1
+        self._periodic = drain_ms > 0
         self._stop_evt = threading.Event()
         self._drain_err = None
         self._thread = None
@@ -548,13 +736,22 @@ class PmSampler:
         t1 = (ctypes.c_uint64 * max(n, 1))()
         vals = (ctypes.c_double * max(n * m, 1))()
         k = L.pms_read(self.h, t0, t1, vals, n)
-        if k < 0 or k > n:
-            raise RuntimeError(f"invalid PM sample count {k}: {self.lib.err()}")
+        if k != n:
+            raise RuntimeError(f"expected {n} PM samples, read {k}: {self.lib.err()}")
         tl = Timeline([x for _, x in self.metrics], [x for x, _ in self.metrics], list(t0[:k]), list(t1[:k]),
                       [list(vals[i * m:(i + 1) * m]) for i in range(k)], self.interval_ns,
                       overflow=bool(L.pms_overflow(self.h)),
                       meta={"device": self.device, "scope": "device", **self.selection})
-        tl.clean()
+        tl.meta["acquisition_index"] = self._acquisition
+        if self._acquisition > 1:
+            tl.meta.pop("sampler_setup_ns", None)
+        fields = ("chunks", "image_bytes", "reset_ns", "decode_ns", "evaluate_ns")
+        stats = (ctypes.c_uint64 * len(fields))()
+        if L.pms_decode_stats(self.h, stats) < 0:
+            raise RuntimeError(self.lib.err())
+        tl.meta["native_decode"] = dict(zip(fields, stats), raw_samples=k, image_samples=self._image_samples,
+                                        periodic=self._periodic)
+        tl.check_capacity()
         tl.trim_to_acquisition(self._begin_ns, self._end_ns)
         return tl
 
@@ -570,12 +767,34 @@ class PmSampler:
 
 def save(tl: Timeline, path: str) -> None:
     with open(path, "w") as f:
-        json.dump(tl.to_json(), f)
+        # dumps uses the fast encoder. Bound its working set for long captures.
+        encode = json.JSONEncoder(separators=(",", ":")).encode
+        f.write("{")
+        for i, (key, value) in enumerate(tl._fields().items()):
+            f.write(("," if i else "") + encode(key) + ":")
+            if key not in ("t0", "t1", "values"):
+                f.write(encode(value))
+                continue
+            f.write("[")
+            for start in range(0, len(value), 4096):
+                batch = value[start:start + 4096]
+                if start:
+                    f.write(",")
+                f.write(encode(_finite_rows(batch) if key == "values" else batch)[1:-1])
+            f.write("]")
+        f.write("}")
 
 
 def load_capture(path, device: int) -> Timeline:
     """Validate identity and provenance before putting PM data on a live capture axis."""
     timeline = load(path)
+    if not (len(timeline.t0) == len(timeline.t1) == len(timeline.values)):
+        raise ValueError("inconsistent PM timestamp and sample counts")
+    if len(timeline.metrics) != len(timeline.labels) or any(len(v) != len(timeline.labels) for v in timeline.values):
+        raise ValueError("inconsistent PM metric and value counts")
+    if any(a >= b or (i and timeline.t1[i - 1] > a)
+           for i, (a, b) in enumerate(zip(timeline.t0, timeline.t1))):
+        raise ValueError("invalid or overlapping PM sample intervals")
     if timeline.meta.get("device") != device:
         raise ValueError(f"counter device mismatch for GPU {device}")
     if timeline.offset_ns != 0 or timeline.meta.get("pass") != "same":

@@ -57,6 +57,22 @@ def test_role_rows_keep_each_critical_cta_on_its_own_job():
     assert {j["role"]: j["path_ctas"] for j in jobs if j["path_ctas"]} == {"task0": [0], "task7": [7]}
 
 
+def test_launch_and_view_keep_path_jobs_beyond_display_limit():
+    from ctamap.overlay import launch_detail
+    m = small_map()
+    node = m["nodes"][0]
+    node["jobs"] = {f"task{i}": str(i) for i in range(10)}
+    node["ctas"] = [[i, 5, 0., 10., 50., 310.] for i in range(10)]
+    for seg in m["path"]:
+        if seg["node"] == node["name"]:
+            seg["cta"] = 9
+    assert len(launch_detail(m, node["name"])["jobs"]) == 10
+    detail = launch_detail(m, node["name"], max_jobs=2)
+    assert detail["omitted_jobs"] == 7
+    for jobs in (detail["jobs"], view.view_model(m, max_jobs=2)["nodes"][0]["jobs"]):
+        assert [(j["job"], j["path_ctas"]) for j in jobs] == [("task0", []), ("task1", []), ("task9", [9])]
+
+
 def test_perfetto_trace():
     t = perfetto.to_trace(small_map())
     ev = t["traceEvents"]
@@ -100,6 +116,7 @@ def test_viewer_escapes_every_field_and_draws_all_path_ctas():
     vm = view.view_model(m)
     pcs = [c for j in vm["nodes"][4]["jobs"] for c in j["path_ctas"]]
     assert sorted(pcs) == list(range(8))
+    assert sorted(r["cta"] for j in vm["nodes"][4]["jobs"] for r in j["reps"]) == list(range(8))
 
 
 def test_viewer_rows_strips_and_phases():
@@ -110,12 +127,17 @@ def test_viewer_rows_strips_and_phases():
     m = mapjson.load(os.path.join(os.path.dirname(__file__), "data", "dsv_slice_w13.json.gz"))
     vm = view.view_model(m)
     w13 = next(n for n in vm["nodes"] if n["name"] == "layers.12.ffn.moe.w13")
-    # 3 CTAs with warp records (one role set) + 1401 without: one row, as Figure 13 draws it
-    assert len(w13["jobs"]) == 1 and w13["jobs"][0]["n"] == 1404 and "warp records" in w13["jobs"][0]["note"]
-    assert w13["jobs"][0]["role"] == w13["kind"]
-    assert w13["jobs"][0]["ctaLabel"] == "CTAs 0-1403 · n=1404 *"
-    assert sorted(w13["jobs"][0]["path_ctas"]) == [449, 616, 1093]
-    rep = w13["jobs"][0]["reps"][0]
+    # Sparse legacy map: never extrapolate three recorded role sets to 1,401 unknown CTAs.
+    from ctamap.overlay import launch_detail
+    unknown, recorded = w13["jobs"]
+    assert unknown["job"] == "unrecorded" and unknown["n"] == 1401 and not unknown["path_ctas"]
+    assert "role unknown" in unknown["role"] and not unknown["reps"][0]["ph"]
+    assert recorded["role"] == "compute + epilogue"
+    assert recorded["ctaLabel"] == "CTAs 449,616,1093 · n=3"
+    assert sorted(recorded["path_ctas"]) == [449, 616, 1093]
+    detail = launch_detail(m, w13["name"])
+    assert [(j["job"], j["ctas"]) for j in detail["jobs"]] == [(j["job"], j["ctas"]) for j in w13["jobs"]]
+    rep = recorded["reps"][0]
     assert [p[0] for p in rep["ph"]["compute"]][:3] == ["waited", "plan", "mma"]
     assert vm["counters"]["labels"][0] == "dram_read_pct" and len(vm["rank_counters"]) == 8
     c0, c1 = m["counters"], vm["counters"]
@@ -131,7 +153,7 @@ def test_viewer_rows_strips_and_phases():
          "warps": {"0": [[0, "a", 0.0, 1.0, None, 2.0]], "1": [[0, "b", 0.0, 1.0, None, 2.0]]}}
     from ctamap import info
 
-    assert len(view._merge_unrecorded(n, info.cta_jobs(n))) == 3
+    assert len(info.cta_jobs(n)) == 3
 
 
 def test_perfetto_real_slice_layout_and_window(tmp_path):
@@ -246,7 +268,7 @@ def test_viewer_model_kinds_cta_stats_counters():
                                                             if n["kind"] in {x["kind"] for x in vw["nodes"]}}
     # CTA timing of l0.gemm: 2 CTAs on 2 SMs, wait 10, work 290 / 300
     st = vm["nodes"][0]["cta"]
-    assert st["n"] == 2 and st["sms"] == 2 and st["wait"][2] == 10.0 and st["work"] == [290.0, 290.0, 290.0, 300.0, 300.0]
+    assert st["n"] == 2 and st["sms"] == 2 and st["wait"][2] == 10.0 and st["work"] == [290.0, 291.0, 295.0, 299.0, 300.0]
     assert sum(st["h_work"]["c"]) == 2 and st["start"][0] == 0.0
     # counters during l0.gemm (0..310): time-weighted mean, max; DRAM read skips the sample without a value
     sm, dr = vm["nodes"][0]["ctr"][vm["counters"]["labels"].index("sm_active_pct")], \
@@ -270,3 +292,211 @@ def test_viewer_page_controls():
               "function spot("):
         assert s in h, s
     assert "@import" not in h and "url(" not in h and "src=" not in h.split("const D=")[0]
+
+
+def test_viewer_nests_few_launches_under_rank_and_worker_rows():
+    """With few launches in view the step view draws rank -> worker -> CTA rows; each worker row folds on its own."""
+    h = view.render_html(small_map(), title="x")
+    for s in ("function drawRank(", "function drawWorker(", "const hier=!one", 'foldKey=r=>"w:"', 'group:"launches"'):
+        assert s in h, s
+    assert '"worker"' in h  # every launch carries its worker label (or its own name)
+
+
+def test_occupancy_and_own_time_flags_without_paired_step():
+    from ctamap import perturb, summary
+
+    m = small_map()
+    m["perturbation"] = perturb.compare(
+        {"attn": [1000], "ff": [1200]}, {"attn": [1000], "ff": [1200]},
+        codegen={"attn": {"occupancy_changed": True}, "ff": {"occupancy_changed": True}},
+        own_unstamped={"ff": [500]}, own_stamped={"ff": [600]})
+    report = summary.summarize(m)
+    reasons = report["perturbation"]["flag_reasons"]
+    assert reasons == {"attn": ["occupancy_changed"], "ff": ["own_delta_pct", "occupancy_changed"]}
+    assert view.view_model(m)["pert"]["kernels"]["attn"]["flag_reasons"] == reasons["attn"]
+    text = summary.render_text(report)
+    assert "not measured" in text and "attn (occupancy_changed)" in text and "None µs" not in text
+
+
+def test_missing_or_invalid_samples_do_not_imply_a_timing_delta():
+    from ctamap import perturb, summary
+
+    m = small_map()
+    p = m["perturbation"] = perturb.compare(
+        {"a": [1000, 2000], "b": [1000, None], "c": [1000]},
+        {"a": [2100], "b": [2000, float("nan")], "c": [2000]},
+        [5000, 6000], [5500], own_unstamped={"c": [300]})
+    json.dumps(p, allow_nan=False)
+    assert not p["flagged"] and "delta_us" not in p["step"]
+    assert "unequal counts" in summary.render_text(summary.summarize(m))
+    rows = view.view_model(m)["pert"]["kernels"]
+    assert rows["a"]["unstamped_us"] == 1.5 and "delta_pct" not in rows["a"]
+    assert rows["b"]["n"] == [1, 1] and "delta_pct" not in rows["b"]
+    assert rows["c"]["own_sample_issue"] == "missing pass"
+
+
+def test_consumer_overhead_needs_matched_producer_and_nonzero_own_reference():
+    from ctamap import cupti, perturb, summary
+
+    steps = [{"a": (0, 10), "c": (1, 30)}, {"a": (0, 5), "b": (1, 15), "c": (2, 30)}]
+    own = cupti.own_durations(steps, ["a", "b", "c"])
+    assert own["c"] == [None, 15]
+    p = perturb.compare(
+        dict(c=[29, 28], x=[12, 12], y=[15]), dict(c=[40, 40], x=[22, 22], y=[45]),
+        own_unstamped=dict(c=own["c"], x=[10], y=[0]), own_stamped=dict(c=[15, 15], x=[20], y=[10]))
+    assert not p["flagged"]
+    for row in p["kernels"].values():
+        assert row["own_sample_issue"] and "own_delta_pct" not in row
+    assert p["kernels"]["y"]["own_delta_us"] == .01
+    report = summary.summarize(dict(small_map(), perturbation=p))
+    assert set(report["perturbation"]["sample_issues"]) == {"c", "x", "y"}
+    assert "own: zero baseline" in summary.render_text(report)
+
+
+def test_step_comparison_preserves_outlier_and_matches_by_id():
+    from ctamap import perturb, query, summary
+
+    control = {"a": [10, 10, 10], "b": [20, 20, 20]}
+    measured = {"b": [20, 20, 20], "a": [10, 10, 100]}
+    row = perturb.paired_steps(control, measured, measured_first={"a": True, "b": False})
+    assert row["by_order"]["measured"] == {"n": 1, "median_pair_pct": 0, "median_pair_ns": 0, "pooled_pct": 300}
+    assert row["by_order"]["control"]["pooled_pct"] == 0
+    assert row["median_pair_pct"] == 0 and row["pooled_pct"] == 100
+    assert row["omit_one_pair_pooled_pct"] == [0, 300]
+    m = small_map()
+    m["perturbation"] = {"step_comparisons": {"PM": row}}
+    report = summary.summarize(m)
+    assert report["perturbation"]["step_comparisons"]["PM"] == row
+    line, = view.view_model(m)["comparison_lines"]
+    text = summary.render_text(report)
+    assert "measured first +0.000% (+0.000 µs) (n=1) total +300.000%" in line
+    assert "+100.000%" in line and line in text and "not measured for both" not in text
+    assert "no complete" not in query.caveat(m) and "step_comparisons" in query.caveat(m)
+    for bad in [dict(a=[1]), dict(measured, b=[20]), dict(measured, b=[20, 0, 20])]:
+        with pytest.raises(ValueError):
+            perturb.paired_steps(control, bad)
+
+
+def test_execution_order_uses_pair_ids_and_does_not_invent_a_reverse_group():
+    from ctamap import perturb, query
+
+    a = {"one": [100], "two": [100]}
+    b = {"two": [90], "one": [110]}
+    row = perturb.paired_steps(a, b, measured_first={"two": True, "one": False})
+    assert row["by_order"]["control"]["median_pair_pct"] == pytest.approx(10)
+    assert row["by_order"]["measured"]["median_pair_pct"] == pytest.approx(-10)
+    one = perturb.paired_steps(a, b, measured_first=dict.fromkeys(a, False))
+    assert set(one["by_order"]) == {"control"}
+    assert "by_order" not in perturb.paired_steps(a, b)
+    for order in [{"one": True}, {"one": False, "two": "False"}]:
+        with pytest.raises(ValueError):
+            perturb.paired_steps(a, b, measured_first=order)
+    m = small_map()
+    p = m["perturbation"] = perturb.compare({}, {}, [100], [])
+    p["step_comparisons"] = {"PM": one}
+    assert "only one order observed" in view.view_model(m)["comparison_lines"][0]
+    note = query.caveat(m)
+    assert "None µs" not in note and "missing pass" in note and "step_comparisons" in note
+
+
+def test_condition_names_and_repeat_ids_survive_browser_and_summary():
+    from ctamap import perturb, summary
+
+    durations = {str(2**53 + 1): [10], "retry": [20]}
+    row = perturb.paired_steps(durations, durations, control_name="marks", measured_name="marks + PM",
+                               measured_first={"retry": False, str(2**53 + 1): True})
+    m = small_map()
+    m["perturbation"] = {"step_comparisons": {"cost": row}}
+    vm, _ = json.JSONDecoder().raw_decode(view.render_html(m).split("const D=", 1)[1])
+    assert vm["pert"]["step_comparisons"] == summary.summarize(m)["perturbation"]["step_comparisons"]
+    assert vm["pert"]["step_comparisons"]["cost"]["pairs"][0]["id"] == str(2**53 + 1)
+    line, = vm["comparison_lines"]
+    assert "marks → marks + PM" in line and "marks + PM first" in line
+    for key in (2**53 + 1, True, "", (1, 2)):
+        with pytest.raises(ValueError):
+            perturb.paired_steps({key: [1]}, {key: [2]})
+    with pytest.raises(ValueError):
+        perturb.paired_steps(durations, durations, control_name="PM", measured_name="PM")
+
+
+def test_matched_launch_timings_do_not_leak_to_another_layer():
+    from ctamap import perturb, summary
+
+    m = small_map()
+    row = perturb.paired_steps({"a": [1000, 3000]}, {"a": [1000, 2000]},
+                               control_name="marks", measured_name="marks + PM",
+                               timing_source="CUPTI replay")
+    m["perturbation"] = {"kernel_comparisons": {"l0.gemm": {"PM": row}}}
+    report = summary.summarize(m)
+    assert report["perturbation"]["kernel_comparisons"]["l0.gemm"]["PM"] == row
+    nodes = {n["name"]: n for n in view.view_model(m)["nodes"]}
+    line, = nodes["l0.gemm"]["timings"]
+    assert "[CUPTI replay]" in line and row["timing_source"] == "CUPTI replay"
+    assert "2 observations per condition" in line
+    assert "mean 2.000 → 1.500 µs" in line and "-25.000%" in line
+    assert line in summary.render_text(report) and "timings" not in nodes["l1.gemm"]
+
+
+def test_timing_identity_agrees_for_symbol_and_per_launch_override():
+    from ctamap import perturb, query, summary
+
+    m = small_map()
+    for n in m["nodes"]:
+        if n["name"] in ("l0.gemm", "l1.gemm"):
+            n["kind"] = "cu_shared"
+    m["perturbation"] = perturb.compare({"shared": [1000], "l1.gemm": [1000]},
+                                        {"shared": [1000], "l1.gemm": [1000]},
+                                        codegen={"shared": {"occupancy_changed": True}})
+    result = query.launches(m, query.Filter())
+    rows = {r["name"]: r for r in result["rows"]}
+    nodes = {n["name"]: n for n in view.view_model(m)["nodes"]}
+    for name, key, flag in [("l0.gemm", "shared", True), ("l1.gemm", "l1.gemm", False)]:
+        assert nodes[name]["timing_key"] == rows[name]["timing_key"] == key
+        assert nodes[name]["flag"] == bool(rows[name]["perturbed"]) == flag
+    assert rows["l0.gemm"]["timing"]["flag_reasons"] == ["occupancy_changed"]
+    assert summary.summarize(m)["perturbation"]["flagged_nodes"] == 1
+    assert "occupancy change" in query.render_launches(result)
+
+
+def test_resource_comparison_survives_summary_and_drilldown():
+    from ctamap import codegen, summary
+
+    before = dict(regs=62, local_bytes=0, static_smem=8, dynamic_smem=4096, occupancy=3)
+    cg = codegen.compare(before, dict(before, local_bytes=32, dynamic_smem=8192, occupancy=2))
+    assert cg["smem_changed"] and cg["local_bytes_delta"] == 32 and "spills_added" not in cg
+    m = small_map()
+    m["perturbation"] = {"kernels": {"l0.gemm": {"codegen": cg, "stamped": True}}}
+    s = summary.summarize(m)
+    assert s["perturbation"]["codegen"]["l0.gemm"] == cg
+    nodes = {n["name"]: n for n in view.view_model(m)["nodes"]}
+    line = nodes["l0.gemm"]["resources"]
+    assert "max CTAs/SM 3 → 2" in line and "dynamic shared B/CTA 4096 → 8192" in line
+    assert line in summary.render_text(s) and "resources" not in nodes["l1.gemm"]
+
+
+def test_absolute_cost_uses_each_pair_baseline():
+    from ctamap import perturb
+
+    row = perturb.paired_steps({1: [10000], 2: [100000]}, {1: [11000], 2: [90000]},
+                               measured_first={1: False, 2: True})
+    assert row["median_pair_ns"] == -4500
+    assert row["by_order"]["measured"]["median_pair_ns"] == -10000
+    line, = perturb.paired_lines({"PM": row})
+    assert "(-4.500 µs)" in line and "(-10.000 µs)" in line and "(+1.000 µs)" in line
+
+
+@pytest.mark.parametrize("missing", [0, 1, 2])
+def test_cta_panel_matches_agent_quantiles_without_imputing_release(missing):
+    from ctamap import query
+
+    m = small_map()
+    node = m["nodes"][0]
+    for c in node["ctas"][:missing]:
+        c[1] = c[3] = None
+    panel = view.view_model(m)["nodes"][0]["cta"]
+    group, = query.ctas_query(m, query.Filter(), launch=node["name"], group_by="none")["groups"]
+    assert panel["sms"] == group["sms"]
+    assert panel["released"] == group["wait"]["n"] == 2 - missing
+    for key in ("start", "wait", "work"):
+        assert panel[key][1:] == [group[key][q] for q in ("p10", "p50", "p90", "max")]
+    assert (panel["h_work"] is None) == (missing == 2)

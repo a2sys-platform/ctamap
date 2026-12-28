@@ -49,7 +49,10 @@ ACC_BIT = 1 << 63
 DEFAULT_CLOCK_GHZ = 1.98  # H100 SXM boost; only used when no CTA is long enough to fit the clock
 NODE_ALIGN_WORDS = 16
 STALE_NS = 100_000  # a warp record whose start is this far outside its CTA header's window is an older replay's  # each node's slice starts at a 128-byte boundary
-FORMATS = ("ctamap1", "cta1", "stamp2")
+PACKED_MAGIC = 0xC7A5
+LOOP_MAGIC = 0xC7A6
+WARP_FORMATS = ("ctamap1", "ctamap1-packed")
+FORMATS = (*WARP_FORMATS, "cta1", "stamp2")
 
 
 @dataclass(frozen=True)
@@ -80,7 +83,7 @@ class Slot:
 
     @property
     def rec_words(self) -> int:
-        if self.fmt == "ctamap1":
+        if self.fmt in WARP_FORMATS:
             return HDR_WORDS + self.warps * WARP_WORDS
         if self.fmt == "stamp2":
             return HDR_WORDS + self.warps * (1 + len(BASE_PHASES) + len(self.phases))
@@ -124,9 +127,10 @@ class Layout:
                 raise ValueError(f"{s.name}: cta_jobs needs one nonempty label per CTA")
             if s.fmt not in FORMATS:
                 raise ValueError(f"{s.name}: unknown record format {s.fmt!r}")
-            if s.fmt == "ctamap1" and len(s.phases) > MAX_NAMED:
-                raise ValueError(f"{s.name}: {len(s.phases)} named phases, at most {MAX_NAMED}")
-            if s.warps < 0 or (s.fmt == "ctamap1" and s.stamped and s.warps < 1):
+            limit = MAX_NAMED * (2 if s.fmt == "ctamap1-packed" else 1)
+            if s.fmt in WARP_FORMATS and len(s.phases) > limit:
+                raise ValueError(f"{s.name}: {len(s.phases)} named phases, at most {limit}")
+            if s.warps < 0 or (s.fmt in WARP_FORMATS and s.stamped and s.warps < 1):
                 raise ValueError(f"{s.name}: ctamap1 records need warps >= 1")
         names = [s.name for s in self.slots]
         if len(set(names)) != len(names):
@@ -166,6 +170,18 @@ class Layout:
             d["offsets"] = list(self.fixed_offsets)
         return d
 
+    def save_raw(self, path: str, raw: Sequence[int], extra: Optional[Mapping] = None) -> None:
+        """Save existing host words without allocating a second CUDA stamp buffer."""
+        import json
+
+        doc = {"schema": "ctamap.raw/1", "layout": self.to_json(), "words": raw, **dict(extra or {})}
+        with open(path, "w") as f:
+            # Use the C encoder for focused captures; stream large graphs to bound temporary memory.
+            if len(raw) <= 1 << 20:
+                f.write(json.dumps(doc, separators=(",", ":")))
+            else:
+                json.dump(doc, f, separators=(",", ":"))
+
     @classmethod
     def from_json(cls, d: Mapping) -> "Layout":
         return cls(tuple(Slot.from_json(x) for x in d["slots"]), int(d.get("align_words", NODE_ALIGN_WORDS)),
@@ -181,6 +197,7 @@ class WarpStamp:
     role: int  # index into the node's roles, -1: not set
     t: tuple  # ns from the step origin per phase (BASE_PHASES + named); None: not passed
     acc: tuple = ()  # (phase index, ns, count) of accumulated phases
+    iterations: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -249,7 +266,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
             b = o + c * R
             r = [_i(x) for x in raw[b:b + R]]
             hdr_ok = r[CTA_ID] == c
-            if sl.fmt == "ctamap1":
+            if sl.fmt in WARP_FORMATS:
                 hdr_ok = hdr_ok and _u(r[MAGIC_SLOT]) == MAGIC and r[WARPS_SLOT] == sl.warps
                 warps = []
                 sm = r[SM] if hdr_ok else -1
@@ -257,7 +274,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     q = r[HDR_WORDS + w * WARP_WORDS:HDR_WORDS + (w + 1) * WARP_WORDS]
                     u0 = _u(q[0])
                     if not hdr_ok:  # header-less record: the warp's word 0 identifies it
-                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
+                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
                             continue
                         sm = (u0 >> 16) & 0xFFFF
                     q = [u0] + q[1:]  # keep format magic as well as role + 1
@@ -339,16 +356,34 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
     for j, (sl, rows) in enumerate(zip(layout.slots, rows_by_node)):
         nph = len(sl.all_phases)
         cs = []
+        checked_shapes = set()
+        packed_fields = [(5 + i % MAX_NAMED, 32 * (i // MAX_NAMED)) for i in range(len(sl.phases))] \
+            if sl.fmt == "ctamap1-packed" else ()
         for kind, c, r, warps in rows:
             if kind == "w":
                 ws = []
                 for w, q in warps:
                     gs, cs0 = q[LANE_GT_START], q[1]
-                    global_phases = q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC)
+                    global_phases = q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
+                    count = None
+                    loop = (sl.flow or {}).get("loop")
+                    if (q[0] >> 48 == LOOP_MAGIC) != bool(loop):
+                        raise ValueError(f"{sl.name}: loop layout mismatch")
+                    if loop:
+                        if _u(q[27]) >> 32 != loop["tag"]:
+                            raise ValueError(f"{sl.name}: stale loop declaration")
+                        count = _u(q[28]) >> 32
+                        if count == 0xffffffff:
+                            raise ValueError(f"{sl.name}: loop counter saturated")
+                    packed = q[0] >> 48 in (PACKED_MAGIC, LOOP_MAGIC)
+                    if packed != (sl.fmt == "ctamap1-packed"):
+                        raise ValueError(f"{sl.name}: packed stamp layout mismatch")
+                    if packed and not 0 <= q[LANE_GT_END] - gs < (1 << 31):
+                        raise ValueError(f"{sl.name}: ambiguous packed timer range")
                     hi = (rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(gs, j) + (q[4] - cs0) / ghz) + 1000.0
                     lo = rel(gs, j) - 1000.0
                     ts, acc = [], []
-                    for k in range(nph):
+                    for k in range(len(BASE_PHASES) if packed else nph):
                         x = q[1 + k] if 1 + k < LANE_GT_START else 0
                         gt_lane = {0: LANE_GT_START, 1: LANE_GT_WAITED, 3: LANE_GT_END}.get(k)
                         if (global_phases and gt_lane is not None and q[gt_lane]) or (k == 1 and q[LANE_GT_WAITED]):
@@ -365,9 +400,22 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                             continue
                         t = rel(x, j) if global_phases and (k == 2 or k >= 4) else rel(gs, j) + (x - cs0) / ghz
                         ts.append(t if lo <= t <= hi else None)  # outside: a stale value from an earlier replay
+                    for lane, shift in packed_fields:
+                        # Recover the epoch even across low-bit rollover.
+                        v = (q[lane] >> shift) & 0xffffffff
+                        if not v:
+                            ts.append(None)
+                            continue
+                        x = gs + ((v - gs) & 0x7fffffff)
+                        if v < 1 << 31 or x > q[LANE_GT_END]:
+                            raise ValueError(f"{sl.name}: invalid packed phase {len(ts)}")
+                        ts.append(rel(x, j))
                     role1 = q[0] & 0xFFFF
                     role = role1 - 1 if 0 < role1 <= len(sl.roles) else -1
-                    ws.append(WarpStamp(w, role, tuple(ts), tuple(acc)))
+                    if loop:
+                        from .flow import check_loop
+                        check_loop(sl, ts, count, checked_shapes)
+                    ws.append(WarpStamp(w, role, tuple(ts), tuple(acc), count))
                 s = min(x.t[0] for x in ws if x.t[0] is not None) if any(x.t[0] is not None for x in ws) else \
                     min(rel(q[LANE_GT_START], j) for _, q in warps)
                 e = max(rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(q[LANE_GT_START], j) + (q[4] - q[1]) / ghz
@@ -401,8 +449,8 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
         sources.append("stamp" if cs else "none")
     phase_clocks = []
     for rows in rows_by_node:
-        clocks = {("globaltimer_ordered" if q[0] >> 48 == WARP_MAGIC else "globaltimer")
-                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC)
+        clocks = {("globaltimer_ordered" if q[0] >> 48 in (WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC) else "globaltimer")
+                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
                   else "clock64_average_frequency"
                   for kind, _, _, warps in rows for _, q in warps}
         phase_clocks.append(next(iter(clocks)) if len(clocks) == 1 else "mixed" if clocks else "none")

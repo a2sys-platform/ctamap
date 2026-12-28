@@ -59,6 +59,11 @@ def test_summary_overlay_synthetic():
         (290 * 50 + 10 * 5 + 250 * 5) / 550, abs=0.1)
     ph = {k["kind"]: k for k in ov["phases"]}
     assert set(ph) == {"big_gemm", "attn"}
+    # l1.gemm is timed on the path but has no warp marks.
+    gemm = ph["big_gemm"]
+    assert gemm["launches"] == gemm["ctas"] == 1
+    assert gemm["path_launches"] == gemm["path_ctas"] == 2
+    assert "1/2 launches, 1/2 CTAs" in summary.render_text(s)
     rows = {(r["lane"], r["phase"]): r for r in ph["big_gemm"]["rows"]}
     assert rows[("compute", "main")]["us"] == 40.0 and rows[("loader", "end")]["us"] == 180.0
     assert rows[("compute", "main")]["counters"]["dram_read_pct"]["mean"] == 50.0
@@ -175,3 +180,220 @@ def test_write_busy_wait_and_subsample_phase():
     row = overlay.Overlay(m).over([(0, 2), (1500, 1502)])
     assert row["subsample_intervals"] == 2
     assert row["counters"]["dram_write_pct"]["coverage_pct"] == 50
+
+
+def test_full_bins_require_containment_after_clock_margin():
+    c = {"labels": ["dram_read_pct"], "interval_ns": 2000,
+         "samples": [[0, 2, 80], [2, 4, 60], [4, 6, None], [6, 7, 10]]}
+    ov = overlay.Overlay({"counters": c})
+    row = ov.over([(0.9, 3.1)])
+    assert row["counters"]["dram_read_pct"]["coverage_pct"] == 100
+    assert row["subsample_intervals"] == 0 and row["intervals_without_full_sample"] == 1
+    assert ov.over([(0, 2), (4, 6), (6, 7)])["intervals_without_full_sample"] == 1
+    c["meta"] = {"alignment": {"stamp_clock": {"consistent": True, "error_bound_ns": 400}}}
+    ov = overlay.Overlay({"counters": c})
+    assert ov.meta()["sample_margin_ns"] == 400
+    assert ov.over([(1.6, 4.4)])["intervals_without_full_sample"] == 0
+    assert ov.over([(1.601, 4.4)])["intervals_without_full_sample"] == 1
+
+
+def test_view_and_launch_use_the_same_phase_sample_windows():
+    from ctamap import view
+
+    m = synth()
+    m["nodes"][0]["warps"]["0"][1][-2] = 16.0  # loader [5, 16] straddles two 10 us bins
+    lanes = overlay.launch_detail(m, "l0.gemm")["jobs"][0]["lanes"]
+    missing = {lane["lane"]: [r["phase"] for r in lane["rows"]
+                              if r.get("intervals_without_full_sample")]
+               for lane in lanes}
+    assert missing == {"compute": [], "loader": ["waited", "main"]}
+    assert view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]["no_full_sample"] == missing
+
+
+def test_full_bin_time_is_per_metric_and_matches_view():
+    from ctamap import view
+    m = synth()
+    m["counters"] = {"labels": ["tensor_pct", "dram_read_pct"], "interval_ns": 2000,
+                     "samples": [[-1, 1, 50, 50], [1, 3, 60, None], [3, 5, 80, 90]],
+                     "meta": {"alignment": {"stamp_clock": {"consistent": True, "error_bound_ns": 400}}}}
+    ov = overlay.Overlay(m)
+    c = ov.over([(0, 5)])["counters"]
+    assert c["tensor_pct"]["coverage_pct"] == 100
+    assert c["tensor_pct"]["full_bin_pct"] == 40
+    assert c["dram_read_pct"]["coverage_pct"] == 60
+    assert c["dram_read_pct"]["full_bin_pct"] == 0
+    full, means = [], []
+    view.counter_means(m["counters"], 0, 5, full=full, full_mean=means)
+    assert means == [c[label]["full_bin_mean"] for label in m["counters"]["labels"]] == [60, None]
+    assert c["tensor_pct"]["mean"] == 66
+    assert full == [40, 0]
+    assert ov.over([(0, 5), (6, 11)])["counters"]["tensor_pct"]["full_bin_pct"] == 20
+
+
+def test_full_sample_for_one_metric_does_not_certify_another():
+    from ctamap import view
+
+    m = synth()
+    for sample in m["counters"]["samples"]:
+        sample[-1] = None
+    rep = view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]
+    assert "main" not in rep["no_full_sample"]["compute"]
+    assert rep["missing_metrics"]["compute"]["main"] == ["tensor_pct"]
+    lanes = overlay.launch_detail(m, "l0.gemm")["jobs"][0]["lanes"]
+    main = next(r for lane in lanes if lane["lane"] == "compute" for r in lane["rows"] if r["phase"] == "main")
+    assert "tensor_pct" not in main["counters"]
+    assert main["counters"]["dram_read_pct"]["full_bin_mean"] is not None
+
+
+def test_overlapping_warps_share_bins_but_cannot_join_partial_samples():
+    c = {"labels": ["tensor_pct", "dram_read_pct"],
+         "samples": [[0, 1, 10, None], [1, 3, 70, 80], [3, 5, 100, 100]]}
+    ov = overlay.Overlay({"counters": c})
+    # The last two intervals together cover the last bin, but neither contains it.
+    rows = ov.over([(1, 3), (0, 3), (1, 3), (3, 4), (4, 5)])["counters"]
+    partial = ov.over([(0, 1), (1, 3), (1, 3), (4, 5), (5, 5)])
+    assert partial["positive_intervals"] == 4 and overlay._phase_support(partial) == "3/4"
+    assert partial["counters"]["tensor_pct"]["intervals_with_full_bin"] == 3
+    assert partial["counters"]["dram_read_pct"]["intervals_with_full_bin"] == 2
+    assert rows["tensor_pct"]["full_bin_count"] == 2
+    assert rows["tensor_pct"]["full_bin_mean"] == 50
+    assert rows["tensor_pct"]["full_bin_pct"] == 77.778
+    assert rows["dram_read_pct"]["full_bin_count"] == 1
+    assert rows["dram_read_pct"]["full_bin_mean"] == 80
+
+
+def test_hbm_wait_rejects_straddling_bins_and_applies_clock_bound():
+    m = synth()
+    m["counters"] = {"labels": ["dram_read_pct", "dram_write_pct"],
+                     "samples": [[309, 321, 1, 2], [520, 525, 1, 2], [525, 531, 2, 3]]}
+    m["counters"]["meta"] = {"alignment": {"stamp_clock": {"consistent": True, "error_bound_ns": 400}}}
+    h = overlay.hbm_idle(m, overlay.Overlay(m))
+    assert h["overlap_low_us"] == 21 and h["full_bin_us"] == h["us"] == 6
+    assert h["path_wait_us"] == 0
+    m["counters"]["samples"].pop()
+    report = summary.summarize(m)
+    assert report["overlay"]["hbm_idle"]["has_full_sample"] is False
+    assert "hbm_idle_on_waits: unknown" in summary.render_text(report)
+
+
+def test_median_lane_cannot_create_a_pm_sample_between_two_warps():
+    from ctamap import view
+    m = synth()
+    m["nodes"][0]["warps"]["0"] = [[0, "wg0", 0, 11, 21, 310], [1, "wg0", 0, 29, 39, 310]]
+    # Display median [20,30] fits one bin. Neither recorded warp contains it.
+    lane = overlay.launch_detail(m, "l0.gemm")["jobs"][0]["lanes"][0]
+    row = next(r for r in lane["rows"] if r["phase"] == "main")
+    assert row["start"] == 20 and row["us"] == 10
+    assert row["warp_intervals"] == row["intervals_without_full_sample"] == 2
+    assert row["counters"]["tensor_pct"]["full_bin_mean"] is None
+    rep = view.view_model(m)["nodes"][0]["jobs"][0]["reps"][0]
+    assert rep["pm_support"]["compute"]["main"] == [0, 2]
+    assert "main" in rep["no_full_sample"]["compute"]
+    rows = overlay.kind_phases(m, overlay.Overlay(m), ["big_gemm"])[0]["rows"]
+    assert next(r for r in rows if r["phase"] == "main")["intervals_without_full_sample"] == 2
+
+
+def test_kind_counts_distinct_path_ctas_with_disjoint_lane_roles():
+    m = synth()
+    m["nodes"][-1]["warps"] = {"0": [[4, "tma_load", 740, 750, 810, 1000]]}
+    m["nodes"][0]["warps"]["0"].pop()
+    group = overlay.kind_phases(m, overlay.Overlay(m), ["big_gemm"])[0]
+    assert group["ctas"] == group["launches"] == 2
+    assert all(r["ctas"] == 1 for r in group["rows"])
+
+
+def test_item_requires_joint_read_write_support_and_excludes_edges():
+    m = synth()
+    m["counters"] = {"labels": ["dram_read_pct", "dram_write_pct"],
+                     "samples": [[0, 20, 1, 1], [20, 30, 1, 80], [30, 40, 1, None], [40, 60, 1, 1]]}
+    rows = summary.summarize(m)["overlay"]["top_segments"]
+    bins = {r["segment"]: r["dram_full_bins"] for r in rows}
+    assert bins["work l0.gemm"] == {"basis": "read_and_write", "covered_us": 30, "low_us": 20}
+    assert bins["work l0.attn"]["low_us"] is None
+
+
+def test_local_pm_requires_explicit_rank_not_matching_device_ordinal():
+    from ctamap import perfetto, view
+    m = synth()
+    m.pop("counters")
+    m["meta"] = {}
+    assert not overlay.Overlay(m)
+    m["meta"]["device"] = 0
+    assert not overlay.Overlay(m) and not summary.summarize(m)["counters"]
+    assert not view.view_model(m)["counters"]
+    events = perfetto.to_trace(m)["traceEvents"]
+    assert {e["pid"] for e in events if e["ph"] == "C"}.isdisjoint(
+        e["pid"] for e in events if e["ph"] == "X")
+    m["meta"]["rank"] = "1"
+    m["rank_counters"] = {int(k): v for k, v in m["rank_counters"].items()}
+    assert overlay.Overlay(m).over([(0, 10)])["counters"]["dram_read_pct"]["mean"] == 30
+    assert view.view_model(m)["counters"]["samples"][0][2] == 30
+    assert summary.summarize(m)["counters"]["step_mean_pct"]["dram_read_pct"] == 9.7
+    m["counters"] = dict(counters(), meta={"device": 1})
+    for consumer in (overlay.Overlay, summary.summarize, view.view_model, perfetto.to_trace):
+        with pytest.raises(ValueError, match="counter device mismatch"):
+            consumer(m)
+
+
+def test_rank_range_does_not_compare_partial_bins_or_different_intervals():
+    m = synth()
+    other = m["rank_counters"]["1"]
+    other["samples"][1][2] = None
+    ov = overlay.Overlay(m)
+    row = ov.over([(0, 10), (10, 20)])["ranks"]
+    assert row["dram_read_pct"]["n"] == 2 and row["dram_read_pct"]["full_rank_count"] == 1
+    assert row["dram_read_pct"]["full_bins"] is None
+    assert overlay._rk(row["dram_read_pct"]) == "-"
+    assert row["tensor_pct"]["full_bins"]["n"] == 2
+    partial = ov.over([(2, 6)])["ranks"]["tensor_pct"]
+    assert partial["full_rank_count"] == 0 and partial["full_bins"] is None
+    assert overlay._rk(ov.over([(0, 10)])["ranks"]["dram_read_pct"]) == "30-50"
+
+
+def test_exclude_bad_rank_without_losing_other_rank_ranges():
+    m = synth()
+    m["rank_counters"]["2"] = dict(counters(99), meta={"pass": "separate"})
+    m["rank_counters"]["3"] = dict(counters(98), overflow=True)
+    m["rank_counters"]["4"] = dict(counters(97), alignment={"stamp_clock": {"consistent": False}})
+    ov = overlay.Overlay(m)
+    assert set(ov.meta()["excluded_ranks"]) == {"2", "3", "4"}
+    assert ov.meta()["unverified_ranks"] == ["0", "1"]
+    spread = ov.over([(0, 10)])["ranks"]["dram_read_pct"]
+    assert spread["hi"] == spread["full_bins"]["hi"] == 50
+    assert spread["n"] == 2
+
+
+def test_rank_range_requires_same_underlying_metric_and_scope():
+    from ctamap import view
+    m = synth()
+    other = m["rank_counters"]["1"]
+    other["metrics"][2] = "sm__pipe_tensor_op_hmma_cycles_active"
+    ov = overlay.Overlay(m)
+    row = ov.over([(0, 10)])
+    assert "tensor_pct" in row["counters"] and "tensor_pct" not in row["ranks"]
+    assert row["ranks"]["dram_read_pct"]["n"] == 2
+    for e in (ov.meta(), summary.summarize(m)["counters"], view.view_model(m)["counters"]["evidence"]):
+        assert e["incompatible_rank_metrics"]["tensor_pct"]["1"]["metric"] == other["metrics"][2]
+        assert any("Rank ranges omitted" in warning for warning in e["warnings"])
+    other["metrics"] = []
+    assert not overlay.Overlay(m).over([(0, 10)])["ranks"]
+    other.update(metrics=list(LABELS), meta={"scope": "sm"})
+    assert not overlay.Overlay(m).over([(0, 10)])["ranks"]
+
+
+def test_local_strip_and_rank_range_cannot_disagree_on_device():
+    m = synth()
+    m["meta"] = {"rank": 0, "device": 2}
+    m["capture_axis"] = {"device": None}
+    m["rank_counters"]["0"]["meta"] = {"device": 3}
+    with pytest.raises(ValueError, match="counter device mismatch"):
+        overlay.Overlay(m)
+    m["rank_counters"]["0"]["meta"]["device"] = "2"
+    assert overlay.Overlay(m).device == 2
+    m["capture_axis"]["device"] = 0
+    with pytest.raises(ValueError, match="map device mismatch"):
+        overlay.Overlay(m)
+    m["capture_axis"]["device"] = 2
+    m["rank_counters"][0] = counters(99)
+    with pytest.raises(ValueError, match="duplicate counter rank"):
+        overlay.Overlay(m)

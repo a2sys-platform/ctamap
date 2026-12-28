@@ -100,10 +100,23 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
             nd["warp_summary"] = warp_summary(st, j)
+            # Compute before pruning detail rows. Never infer idle from missing roles or stamps.
+            from .info import _union, is_loader
+            if (sl.warps and len(cs) == sl.ctas and nd["phase_clock"] in ("globaltimer", "globaltimer_ordered")
+                    and all(len(x.warps) == sl.warps and all(
+                        0 <= w.role < len(sl.roles) and len(w.t) >= 4 and w.t[1] is not None
+                        and w.t[3] is not None and w.t[1] <= w.t[3] for w in x.warps) for x in cs)):
+                spans = [(w.t[1], w.t[3]) for x in cs for w in x.warps if not is_loader(sl.roles[w.role])]
+                nd["compute_warp_intervals_us"] = [[_us(a), _us(b)] for a, b in _union(spans)]
             from .flow import measure
             flow = measure(sl, cs)
             if flow:
                 nd["phase_flow"] = flow
+            # Keep counts even for CTAs whose detailed timestamps are elided.
+            if (sl.flow or {}).get("loop"):
+                nd["warp_iterations"] = {
+                    str(x.cta): {str(w.warp): w.iterations for w in x.warps if w.iterations is not None}
+                    for x in cs if x.warps}
             keep = on_path.get(j, set()) | {c for _, c in last.values()}
             sel = [x for x in cs if x.warps and (warp_ctas == "all" or x.cta in keep)]
             nd["warps"] = {str(x.cta): [[w.warp, role_name(sl.roles, w.role, w.warp), *[_us(t) for t in w.t]]

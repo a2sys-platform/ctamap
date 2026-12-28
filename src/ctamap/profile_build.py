@@ -16,12 +16,12 @@ For each map: <key>.map.json.gz, <key>.summary.json, <key>.summary.txt, <key>.ht
 window's kernels by kind (time, count, share of the window) and its step lengths. Exit 0 when a map was built.
 """
 import argparse
+import bisect
 import collections
 import json
 from pathlib import Path
 import re
 import statistics
-import subprocess
 import sys
 
 from ctamap import mapjson
@@ -83,6 +83,39 @@ def records(run):
     return per_dev
 
 
+def replay_durations(rows, nodes, repeats):
+    """Selected Activity rows for one trial; full graph node ID -> unique map name.
+
+    Return per-node ns lists for paired_steps. Independent branches can change
+    start order; a missing launch cannot be replaced by one from another replay.
+    """
+    from .cupti import durations
+
+    if (not nodes or type(repeats) is not int or repeats < 1 or len(set(nodes.values())) != len(nodes)
+            or any(not isinstance(n, str) or not n.strip() for n in nodes.values())):
+        raise ValueError("require distinct node names and a positive replay count")
+    rows = sorted(rows, key=lambda r: r["start"])
+    if len(rows) != repeats * len(nodes) or len({(r["pid"], r["device"]) for r in rows}) != 1:
+        raise ValueError("expected complete replays from one process and device")
+    if any(not r["correlation"] or not r["graph_node"] or r["end"] <= r["start"] for r in rows):
+        raise ValueError("missing graph identity or invalid launch interval")
+    _, groups = steps_of(rows, 0)
+    if len(groups) != repeats:
+        raise ValueError("unexpected number of graph replays")
+    signatures = {}
+    steps = []
+    for group in groups:
+        if len(group) != len(nodes) or {r["graph_node"] for r in group} != nodes.keys():
+            raise ValueError("missing, duplicate or unexpected graph node in replay")
+        # A graph update can change the workload without changing its node ID.
+        for r in group:
+            signature = (r.get("name"), r.get("grid"), r.get("block"))
+            if signatures.setdefault(r["graph_node"], signature) != signature:
+                raise ValueError("kernel name or launch dimensions changed across replays")
+        steps.append({nodes[r["graph_node"]]: (r["start"], r["end"]) for r in group})
+    return durations(steps)
+
+
 def steps_of(rows, gap_ns):
     by_corr = collections.defaultdict(list)
     for r in rows:
@@ -110,11 +143,38 @@ def steps_of(rows, gap_ns):
 
 
 
-def pick(steps):
-    """Of the steps with the most common kernel count, the one of median length."""
+def pick(steps, sampled=()):
+    """Of the steps with the most common kernel count, the one of median length.
+
+    With PM ``sampled`` intervals (sorted, disjoint), only the best covered of those steps compete: a step between two
+    PM windows has no samples to draw."""
     count = collections.Counter(len(s) for s in steps).most_common(1)[0][0]
     same = sorted((s for s in steps if len(s) == count), key=span_ns)
-    return same[len(same) // 2], count, len(same)
+    share = [covered(s, sampled) for s in same]
+    best = [s for s, c in zip(same, share) if c >= 0.99 * max(share)]
+    return best[len(best) // 2], count, len(same)
+
+
+def covered(step, sampled):
+    """Share of the step's span inside the sampled intervals."""
+    lo, hi = min(r["start"] for r in step), max(r["end"] for r in step)
+    i = bisect.bisect_left(sampled, (lo, lo))
+    i = max(0, i - 1)  # the interval that starts before the step may reach into it
+    total = 0
+    while i < len(sampled) and sampled[i][0] < hi:
+        total += max(0, min(hi, sampled[i][1]) - max(lo, sampled[i][0]))
+        i += 1
+    return total / max(1, hi - lo)
+
+
+def pm_intervals(run, device):
+    """The device's PM sample intervals; none without a usable capture (attach_pm_window reports why)."""
+    from .counters import load_capture
+    try:
+        timeline = load_capture(run / f"counters-device-{device}.json", device)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return []
+    return list(zip(timeline.t0, timeline.t1))
 
 
 def span_ns(rows):
@@ -183,16 +243,18 @@ def window_table(dev, rows, how, steps):
 def outputs(run, key, doc):
     target = run / f"{key}.map.json.gz"
     mapjson.save(doc, str(target))
-    ctamap = [sys.executable, "-m", "ctamap.cli"]
+    from . import perfetto
+    from .view import render_html
     from .summary import render_text, summarize
 
     report = summarize(doc)
     text = render_text(report)
     (run / f"{key}.summary.json").write_text(json.dumps(report, indent=2) + "\n")
     (run / f"{key}.summary.txt").write_text(text + "\n")
-    subprocess.run([*ctamap, "view", str(target), "-o", str(run / f"{key}.html")], check=True, capture_output=True)
-    subprocess.run([*ctamap, "export", str(target), "--perfetto", str(run / f"{key}.perfetto.json")], check=True,
-                   capture_output=True)
+    # Both exports consume the same normalized JSON as standalone view/export.
+    saved = mapjson.load(str(target))
+    (run / f"{key}.html").write_text(render_html(saved, title=target.name), encoding="utf-8")
+    perfetto.save(saved, str(run / f"{key}.perfetto.json"))
     print(f"== {key}: {target.name}\n{text}")
 
 
@@ -206,20 +268,42 @@ def attach_sampled_counters(run, doc, probes, activity):
     stamps = probes["stamps"]
     if (doc.get("meta") or {}).get("device", device) != device:
         raise ValueError("stamp map and clock probes name different devices")
-    if not stamps or len(rows) != len(stamps):
-        raise ValueError(f"clock probes: {len(rows)} activity records for {len(stamps)} stamps")
-    fit = bound_stamp_offset([(stamp, r["start"], r["end"]) for stamp, r in zip(stamps, rows)])
+    intervals = [(r["start"], r["end"]) for r in rows]
+    bracketed = "intervals" in probes
+    if bracketed:
+        if rows:
+            raise ValueError("ambiguous clock probes: both embedded and external activity")
+        intervals = probes["intervals"]
+        split = probes["split"]
+        start = int(doc["_origin_ns"])
+        stop = start + round(doc["span_us"] * 1000)
+        if (not 0 < split < len(stamps) or not stamps[split-1] <= start <= stop <= stamps[split]
+                or any(a >= b for a, b in zip(stamps, stamps[1:]))
+                or any(a[1] > b[0] for a, b in zip(intervals, intervals[1:]))):
+            raise ValueError("clock probes do not bracket this stamp map in order")
+    if not stamps or len(intervals) != len(stamps):
+        raise ValueError(f"clock probes: {len(intervals)} activity records for {len(stamps)} stamps")
+    fit = bound_stamp_offset([(stamp, a, b) for stamp, (a, b) in zip(stamps, intervals)])
+    if bracketed:
+        fit["bracket_split"] = split
     if not fit["consistent"]:
         raise ValueError("clock probes have no consistent offset; refusing counter overlay")
     origin = int(doc["_origin_ns"]) + fit["offset_ns"]
     doc["capture_axis"] = {"origin_ns": origin, "device": device, "pid": pid, "stamp_clock": fit}
     target = (doc.get("meta") or {}).get("target")
-    if target:
-        error = fit["error_bound_ns"]
-        end = origin + round(doc["span_us"] * 1000)
-        matches = [r for r in activity.get(device, [])
-                   if r["pid"] == pid and r["name"] == target
-                   and r["start"] <= origin + error and r["end"] >= end - error]
+    if target and not bracketed:
+        # One constant clock offset must enclose BOTH edges. Independently
+        # padding the edges can pair a stamp map with a shorter invocation.
+        first = int(doc["_origin_ns"])
+        last = first + round(doc["span_us"] * 1000)
+        matches = []
+        for r in activity.get(device, []):
+            if r["pid"] != pid or r["name"] != target:
+                continue
+            lo = max(fit["lower_ns"], r["start"] - first)
+            hi = min(fit["upper_ns"], r["end"] - last)
+            if lo <= hi:
+                matches.append(r)
         if len(matches) == 1:
             doc["capture_axis"]["correlations"] = [matches[0]["correlation"]]
             doc["capture_axis"]["target"] = target
@@ -250,7 +334,7 @@ def attach_pm_window(run, doc, device, origin, alignment=None):
     doc["counters"] = strips
 
 
-def main(argv):
+def main(argv, report=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
     ap.add_argument("--key", default="step")
@@ -259,17 +343,49 @@ def main(argv):
     run = Path(a.run)
     built, failed, table = 0, 0, []
     errors = []
+    if report is None:
+        path = run / "profile.json"
+        report = json.loads(path.read_text()) if path.exists() else {}
+    receipt = report.get("counters") or {}
+
+    def attach(doc, device, fn, *args):
+        # A broken counter overlay must not discard the underlying activity or other devices.
+        issues = []
+        requested = device in report.get("counter_devices", [])
+        try:
+            fn(run, doc, *args)
+            if requested and not doc.get("counters"):
+                issues.append("requested PM file missing")
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            issues.append(f"overlay unavailable: {type(exc).__name__}: {exc}")
+        if (requested or doc.get("counters")) and (receipt.get("complete") is False or receipt.get("errors")):
+            issues.append("PM worker incomplete; retained samples are partial evidence")
+        if issues:
+            warning = f"GPU {device}: " + "; ".join(issues)
+            doc.setdefault("meta", {})["pm_warning"] = warning
+            errors.append(warning)
+
     edges_by_pid = graph_edges(run)
     activity = records(run)
-    for dev, rows in sorted(activity.items()):
+    for dev, raw in sorted(activity.items()):
+        # Keep calibration launches for clock matching and the raw timeline only.
+        rows = [r for r in raw if not re.fullmatch(r"ctamap_clock_probe(?:_w[0-9]+)?", r["name"])]
+        if len(raw) != len(rows):
+            table.append(f"GPU {dev}: excluded {len(raw) - len(rows)} clock probes from step statistics")
         how, steps = steps_of(rows, a.gap_us * 1000)
         table += window_table(dev, rows, how, steps)
         if not steps:
             continue
-        step, count, same = pick(steps)
+        step, count, same = pick(steps, pm_intervals(run, dev))
         key = f"{a.key}.gpu{dev}"
-        meta = {"level": 0, "device": dev, "steps_in_window": len(steps), "steps_like_this": same,
-                "kernels": count, "split": how, "edges": "chain in issue order"}
+        names = [row["name"] for row in step]
+        matches = sum(len(group) == count and [r["name"] for r in group] == names for group in steps)
+        meta = {"level": 0, "device": dev, "split": how,
+                "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
+                "steps_in_window": len(steps), "same_kernel_name_order": matches,
+                "selection": "most frequent kernel count (first in tie), best PM coverage if sampled, upper median span",
+                "steps_like_this": same, "steps_like_this_basis": "kernel count only",
+                "kernels": count, "edges": "chain in issue order"}
         try:
             doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
         except ValueError as exc:
@@ -281,7 +397,7 @@ def main(argv):
         doc["capture_axis"] = {"origin_ns": origin, "device": dev, "pid": step[0]["pid"],
                                "clock": "CUPTI activity timestamps",
                                "correlations": sorted({r["correlation"] for r in step})}
-        attach_pm_window(run, doc, dev, origin)
+        attach(doc, dev, attach_pm_window, dev, origin)
         outputs(run, key, doc)
         built += 1
     for raw in sorted(run.glob("*.raw.json")):
@@ -296,7 +412,7 @@ def main(argv):
                                       perturbation=d.get("perturbation"), comm=d.get("comm", ()),
                                        counters=d.get("counters"))
         if d.get("clock_probes"):
-            attach_sampled_counters(run, doc, d["clock_probes"], activity)
+            attach(doc, int(d["clock_probes"]["device"]), attach_sampled_counters, d["clock_probes"], activity)
         doc = strip_private(doc)
         outputs(run, raw.name[: -len(".raw.json")], doc)
         built += 1

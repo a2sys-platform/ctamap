@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -88,6 +89,40 @@ def collection_errors(run: str, hook: dict) -> list:
     return errors
 
 
+def stamp_counter_errors(run, report):
+    """A PM worker receipt alone does not place a device's samples on a stamped timeline."""
+    from . import mapjson
+
+    receipt = report.get("counters")
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("files"), list):
+        return ["missing or invalid PM file list"]
+    devices = set(report["counter_devices"])
+    errors, mapped = [], set()
+    for device in sorted(devices):
+        name = f"counters-device-{device}.json"
+        if name not in receipt["files"] or not os.path.isfile(os.path.join(run, name)):
+            errors.append(f"GPU {device}: missing requested PM capture")
+    if "maps" not in report:  # --no-build only promises the raw files.
+        return errors
+    for name in report["maps"]:
+        try:
+            doc = mapjson.load(os.path.join(run, name))
+            axis = doc.get("capture_axis") or {}
+            device = axis.get("device", (doc.get("meta") or {}).get("device"))
+            if device is not None and device not in devices:
+                continue
+            if device not in devices or not (axis.get("stamp_clock") or {}).get("consistent"):
+                errors.append(f"{name}: PM alignment requires enclosing clock probes and device ID")
+            elif not (doc.get("counters") or {}).get("samples"):
+                errors.append(f"{name}: no PM samples on stamp timeline")
+            else:
+                mapped.add(device)
+        except (ValueError, TypeError, OSError, AttributeError, EOFError, KeyError) as exc:
+            errors.append(f"{name}: invalid stamp map: {exc}")
+    errors.extend(f"GPU {d}: no stamped map with PM samples" for d in sorted(devices - mapped))
+    return errors
+
+
 def stop(proc, grace_s: float = 30.0) -> int:
     if proc.poll() is not None:
         return proc.returncode
@@ -112,15 +147,29 @@ def stop(proc, grace_s: float = 30.0) -> int:
 def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 300.0, arm_when: str = "",
                 manual: bool = False, wait: bool = False, collect_timeout_s: float = 900.0, key: str = "step",
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
-                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor") -> int:
+                counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor",
+                window_activity: bool = False, counter_image_samples: int | None = None,
+                counter_windows: int = 1) -> int:
+    if window_activity and (collector != "native" or not manual):
+        print("ctamap profile: --window-activity requires --manual and native collection", file=sys.stderr)
+        return 2
     if not cmd:
         print("ctamap profile: give the command after --", file=sys.stderr)
+        return 2
+    if counter_windows < 1 or counter_windows > 1 and not (manual and wait and counter_devices):
+        print("ctamap profile: multiple PM windows require --manual --wait and --counter-devices", file=sys.stderr)
+        return 2
+    if counter_image_samples is not None and (not counter_devices or not 0 < counter_image_samples <= 2**32 - 1):
+        print("ctamap profile: PM image capacity requires counter devices and a positive uint32", file=sys.stderr)
         return 2
     if counter_focus not in ("tensor", "fma"):
         print("ctamap profile: counter focus must be tensor or fma", file=sys.stderr)
         return 2
     if counter_interval_ns <= 0 or any(d < 0 for d in counter_devices) or len(set(counter_devices)) != len(counter_devices):
         print("ctamap profile: counter devices must be distinct nonnegative indices and interval positive", file=sys.stderr)
+        return 2
+    if collector == "stamps" and not (manual and wait):
+        print("ctamap profile: --collector stamps requires --manual --wait", file=sys.stderr)
         return 2
     run = os.path.abspath(out or os.path.join("ctamap-runs", time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"))
     if os.path.exists(run) and os.listdir(run):
@@ -129,9 +178,20 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     os.makedirs(run, exist_ok=True)
     report = {"schema": "ctamap.profile/1", "command": list(cmd), "run": run, "delay_s": delay_s,
               "window_ms": window_ms, "manual": manual, "start_ns": time.time_ns()}
+    # Disjoint parent intervals. Worker durations overlap these; never add them.
+    report["parent_wall_ns"] = {}
+    checkpoint = time.monotonic_ns()
+
+    def elapsed(stage):
+        nonlocal checkpoint
+        now = time.monotonic_ns()
+        report["parent_wall_ns"][stage] = now - checkpoint
+        checkpoint = now
+
     log = open(os.path.join(run, "command.log"), "ab")
     proc = None
     pm_proc = None
+    windows = [Path(run)]
     t0 = time.monotonic()
     deadline = t0 + max_s if max_s > 0 else None
 
@@ -148,19 +208,46 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         time.sleep(seconds if budget is None else min(seconds, budget))
         remaining()
 
-    def pm_wait(name, timeout):
+    def pm_wait(name, timeout, folder):
         until = time.monotonic() + timeout
-        while not os.path.exists(os.path.join(run, name)):
-            error = os.path.join(run, "pm-error")
+        while not os.path.exists(os.path.join(folder, name)):
+            error = os.path.join(folder, "pm-error")
             if os.path.exists(error):
                 with open(error) as f:
                     raise RuntimeError(json.load(f)["error"])
             code = pm_proc.poll()
             if code is not None:
+                # The worker can atomically publish its receipt between exists() and poll().
+                if os.path.exists(os.path.join(folder, name)) or os.path.exists(error):
+                    continue
+                for window in windows:
+                    if (window / "pm-error").exists():
+                        raise RuntimeError(json.loads((window / "pm-error").read_text())["error"])
                 raise RuntimeError(f"counter worker exited {code} before producing {name}")
             if time.monotonic() >= until:
                 raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for {name}")
-            pause(0.02)
+            # PM already consumes its finite image while waiting to arm Activity.
+            pause(0.0005 if name == "pm-started" else 0.02)
+        if name == "pm-done":
+            # Preserve diagnostics even if the worker fails after publishing.
+            with open(os.path.join(folder, name)) as f:
+                receipt = json.load(f)
+            if not isinstance(receipt, dict) or not isinstance(receipt.get("errors"), list):
+                raise RuntimeError("invalid PM completion receipt")
+            if counter_windows == 1:
+                report["counters"] = receipt
+            try:
+                while pm_proc.poll() is None:
+                    if time.monotonic() >= until:
+                        raise RuntimeError(f"counter worker exceeded {timeout:g}s waiting for exit")
+                    pause(0.01)
+                if pm_proc.returncode:
+                    raise RuntimeError(f"counter worker exited {pm_proc.returncode} after producing {name}")
+            except (Exception, KeyboardInterrupt) as exc:
+                receipt["complete"] = False
+                receipt["errors"].append(f"{type(exc).__name__}: {exc}")
+                raise
+
     previous_term = signal.getsignal(signal.SIGTERM)
 
     def cancelled(signum, frame):
@@ -170,8 +257,14 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
     signal.signal(signal.SIGTERM, cancelled)
     try:
         report["collector"] = collector
+        if window_activity:
+            report["window_activity"] = True
+            open(os.path.join(run, "window-activity"), "x").close()
         if collector == "native":
             from .native_inject import child_env as injected_env
+        elif collector == "stamps":
+            def injected_env(run):
+                return dict(os.environ, CTAMAP_RUN_DIR=run, CTAMAP_OASIS_DIR=run)
         elif collector == "python":
             injected_env = child_env
         else:
@@ -179,48 +272,98 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         if counter_devices:
             report["counter_devices"] = list(counter_devices)
             report["counter_focus"] = counter_focus
+            capacity = []
+            if counter_image_samples is not None:
+                report["counter_image_samples"] = counter_image_samples
+                capacity.append(str(counter_image_samples))
+            if counter_windows > 1:
+                windows = [Path(run) / f"pm-{i}" for i in range(counter_windows)]
+                report["counter_windows"] = [p.name for p in windows]
+                for folder in windows:
+                    folder.mkdir()
+                capacity = [str(counter_image_samples or ""), *map(str, windows[1:])]
+            spawn_ns = time.monotonic_ns()
             pm_proc = subprocess.Popen(
-                [sys.executable, "-m", "ctamap.counter_capture", run,
-                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus],
+                [sys.executable, "-m", "ctamap.counter_capture", str(windows[0]),
+                 ",".join(map(str, counter_devices)), str(counter_interval_ns), "manual" if manual else "auto", counter_focus, *capacity],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            pm_wait("pm-ready", 120)
+        elapsed("prepare")
+        # Build the injection library while the PM worker initializes. Neither
+        # startup cost should consume the target command's warm-up delay.
+        env = injected_env(run)
+        elapsed("collector_env")
+        if pm_proc is not None:
+            pm_wait("pm-ready", 120, windows[0])
+            elapsed("pm_ready_wait")
+            # Same host monotonic clock. This precedes CUDA setup and overlaps
+            # collector_env; older workers may only publish a readiness marker.
+            ready = json.loads((windows[0] / "pm-ready").read_text() or "{}")
+            setup_ns = ready.get("setup_start_monotonic_ns")
+            if type(setup_ns) is int and spawn_ns <= setup_ns <= checkpoint:
+                report["pm_worker_startup_ns"] = setup_ns - spawn_ns
+        remaining()
         command_start = time.monotonic()
-        proc = subprocess.Popen(list(cmd), env=injected_env(run), stdout=None if wait else log,
+        proc = subprocess.Popen(list(cmd), env=env, stdout=None if wait else log,
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
         if not manual:
             while proc.poll() is None:
-                if arm_when and os.path.exists(arm_when):
-                    break
-                if not arm_when and time.monotonic() - command_start >= delay_s:
-                    break
-                pause(0.1)
+                if arm_when:
+                    if os.path.exists(arm_when):
+                        break
+                    pause(0.002)
+                else:
+                    delay_left = delay_s - (time.monotonic() - command_start)
+                    if delay_left <= 0:
+                        break
+                    pause(min(delay_left, 0.1))
             if proc.poll() is None:
                 if pm_proc is not None:
                     open(os.path.join(run, "pm-start"), "w").close()
-                    pm_wait("pm-started", 30)
+                    pm_wait("pm-started", 30, windows[0])
+                arm_begin = time.monotonic_ns()
                 open(os.path.join(run, "arm"), "w").close()
                 report["arm_ns"] = time.time_ns()
                 pause(window_ms / 1000.0)
                 open(os.path.join(run, "disarm"), "w").close()
                 report["disarm_ns"] = time.time_ns()
+                if pm_proc is not None:
+                    # Host lead before issuing arm, not a GPU clock or step overhead.
+                    info = json.loads((windows[0] / "pm-started").read_text() or "{}")
+                    started = info.get("started_monotonic_ns")
+                    if type(started) is int and spawn_ns <= started <= arm_begin:
+                        report["pm_start_to_arm_ns"] = arm_begin - started
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
-                pause(0.2)
+                if pm_proc is not None:
+                    if any((w / "pm-error").exists() for w in windows) or pm_proc.poll() is not None and (
+                            pm_proc.returncode or not (windows[-1] / "pm-done").exists()):
+                        break  # pm_wait below propagates the worker error even if the engine is waiting
+                    if counter_windows == 1 and os.path.exists(os.path.join(run, "arm")):
+                        pm_wait("pm-started", 30, windows[0])
+                pause(0.02)
+        elapsed("command_to_disarm_or_exit")
         if pm_proc is not None:
-            open(os.path.join(run, "disarm"), "w").close()
-            pm_wait("pm-done", collect_timeout_s)
-            with open(os.path.join(run, "pm-done")) as f:
-                report["counters"] = json.load(f)
+            for folder in windows:
+                (folder / "disarm").touch()
+            pm_wait("pm-done", collect_timeout_s, windows[-1])
+            elapsed("pm_drain")
+            if counter_windows > 1:
+                from .counter_capture import combine_windows
+                report["counters"] = combine_windows(Path(run), windows, counter_devices)
+                elapsed("pm_combine")
             if report["counters"]["errors"]:
                 raise RuntimeError("; ".join(report["counters"]["errors"]))
         budget = remaining()
-        report["hook"] = wait_collected(
-            run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
+        if collector != "stamps":
+            report["hook"] = wait_collected(
+                run, collect_timeout_s if budget is None else min(collect_timeout_s, budget), proc)
+            elapsed("collector_wait")
         budget = remaining()
         if wait:
             report["exit"] = proc.wait(timeout=budget)
         else:
             report["exit"] = stop(proc)
+        elapsed("command_exit")
     except (TimeoutError, subprocess.TimeoutExpired):
         report["timed_out"] = True
         report["error"] = "profile exceeded --max-s"
@@ -241,6 +384,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         if pm_proc is not None:
             open(os.path.join(run, "disarm"), "w").close()
             if pm_proc.poll() is None:
+                for folder in windows:
+                    (folder / "disarm").touch()
                 stop(pm_proc)
         if proc is not None and proc.poll() is None:
             stop(proc)
@@ -254,21 +399,29 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         report["counters"] = {"files": sorted(n for n in os.listdir(run)
                                              if n.startswith("counters-device-") and n.endswith(".json")),
                               "errors": ["PM completion receipt missing"], "complete": False}
-    report["collection_errors"] = collection_errors(run, hook)
+    if collector == "stamps":
+        raw = [name for name in os.listdir(run) if name.endswith(".raw.json")]
+        report["collection_errors"] = [] if raw else ["stamps collector requires *.raw.json in CTAMAP_RUN_DIR"]
+    else:
+        report["collection_errors"] = collection_errors(run, hook)
+    elapsed("cleanup" if "command_exit" in report["parent_wall_ns"] else "interrupted_and_cleanup")
     rc = 0
     if build:
         from . import profile_build
 
         argv = ["ctamap.profile_build", run, "--key", key]
         try:
-            rc = profile_build.main(argv)
+            rc = profile_build.main(argv, report=report)
         except SystemExit as e:  # noqa: PERF203
             rc = int(e.code or 0)
         except Exception as exc:  # retain raw data and a machine-readable failure
             rc = 1
             report["build_error"] = f"{type(exc).__name__}: {exc}"
             print(f"ctamap profile: {report['build_error']}", file=sys.stderr)
+        elapsed("map_build")
         report["maps"] = sorted(n for n in os.listdir(run) if n.endswith(".map.json.gz"))
+    if collector == "stamps" and counter_devices:
+        report["collection_errors"].extend(stamp_counter_errors(run, report))
     if report.get("error") or report["collection_errors"] or (wait and report.get("exit")):
         rc = rc or 1
     if report.get("timed_out"):
@@ -281,17 +434,18 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         json.dump(report, f, indent=1)
     if build:
         try:
-            from .capture_view import render_capture, capture_model
-            model = capture_model(run)
-            with open(os.path.join(run, "capture.json"), "w") as f:
-                json.dump(model, f)
-            with open(os.path.join(run, "index.html"), "w") as f:
-                f.write(render_capture(run, model=model))
+            from .capture_view import write_capture
+            write_capture(run)
         except Exception as exc:
             report["viewer_error"] = f"{type(exc).__name__}: {exc}"
             report["status"] = "failed"
             rc = rc or 1
-            with open(os.path.join(run, "profile.json"), "w") as f:
-                json.dump(report, f, indent=1)
+        # The page can only show pre-export timings. Keep the complete cost in
+        # the final receipt without rendering the page a second time.
+        elapsed("capture_export")
+        report["end_ns"] = time.time_ns()
+        pending = Path(run) / "profile.json.tmp"
+        pending.write_text(json.dumps(report, indent=1))
+        pending.replace(Path(run) / "profile.json")
     print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
     return rc

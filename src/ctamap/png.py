@@ -123,7 +123,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     from matplotlib.patches import Patch, Rectangle
 
     from .overlay import phase_spans
-    from .view import _merge_unrecorded, _strip_order, cta_label, launch_lanes, role_label
+    from .view import _strip_order, cta_label, launch_lanes, role_label
 
     span = float(m.get("span_us") or 0.0)
     t0, t1 = (float(window[0]), float(window[1])) if window else (-0.005 * span, 1.005 * span)
@@ -134,7 +134,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     lanes, lane_of = launch_lanes(m)
     groups, jobs = {}, {}
     for name, n in nodes.items():
-        for k, j in enumerate(_merge_unrecorded(n, MI.cta_jobs(n))):
+        for k, j in enumerate(MI.cta_jobs(n)):
             a, b = j["first_start"], j["last_end"]
             if vis(a, b):
                 key = (name, k)
@@ -157,7 +157,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
     y = 1.3 + nrows * (NAME_H + JOB_H + GAP)
     lanes_h = max(y, 2.5)
     # counter strips: near-zero ones (max < 1 % in the view) are listed, not drawn
-    cnt = _strip_order(m.get("counters")) or {}
+    cnt = _strip_order(MI.local_counters(m)) or {}
     labels = list(cnt.get("labels", []))
     shown, flat = [], []
     for i, lab in enumerate(labels):
@@ -201,10 +201,11 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
         yy = row_top[r] + NAME_H
         pcs = list(dict.fromkeys(on_path.get(name, [])))
         ids = set(j["ids"])
-        if j["first_waited"] > j["first_start"]:
-            ax.add_patch(Rectangle((j["first_start"], yy), j["first_waited"] - j["first_start"], 1.0,
+        release = j["first_waited"] if j["first_waited"] is not None else j["first_start"]
+        if release > j["first_start"]:
+            ax.add_patch(Rectangle((j["first_start"], yy), release - j["first_start"], 1.0,
                                    color="#e3e3e3", lw=0, zorder=1))
-        ax.add_patch(Rectangle((j["first_waited"], yy), j["last_end"] - j["first_waited"], 1.0, color=col,
+        ax.add_patch(Rectangle((release, yy), j["last_end"] - release, 1.0, color=col,
                                alpha=0.3, lw=0, zorder=1))
         for c in pcs:
             if c in ids:
@@ -304,7 +305,7 @@ def matplotlib_png(m: Mapping, out: str, title: str = "ctamap", window: Optional
                Patch(fc="white", ec=WAITC["handoff"], hatch="////", lw=0.6, label="handoff"),
                Patch(fc="white", ec=WAITC["skew"], hatch="////", lw=0.6, label="skew (late GPU)"),
                Patch(fc="white", ec=WAITC["slot"], hatch="////", lw=0.6, label="SM slot"),
-               Patch(fc="#ffbf00", alpha=0.25, label="no compute CTA working"),
+               Patch(fc="#ffbf00", alpha=0.25, label="no recorded compute span"),
                Line2D([], [], color="#59a14f", lw=5, label="phases (path CTAs, named by the mark that ends them)")]
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(L, 1 - 0.62 / fig_h), ncol=5, fontsize=7,
                frameon=False, handlelength=2.2, columnspacing=1.4)

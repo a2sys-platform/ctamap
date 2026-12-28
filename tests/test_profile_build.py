@@ -42,6 +42,22 @@ def test_representative_parallel_step_uses_last_completion_not_last_start():
     assert (count, repetitions) == (2, 3)
 
 
+def test_step_between_two_pm_windows_is_not_selected():
+    steps = [[kernel('a', 1, t, t + n)] for t, n in [(10, 30), (150, 35), (310, 40)]]
+    assert pick(steps)[0] is steps[1]
+    chosen, count, repetitions = pick(steps, [(0, 50), (50, 100), (300, 400)])
+    assert chosen is steps[2] and (count, repetitions) == (1, 3)
+    assert pick(steps, [(500, 600)])[0] is steps[1]
+
+
+def test_unreadable_pm_capture_does_not_stop_step_selection(tmp_path):
+    from ctamap.profile_build import pm_intervals
+    assert pm_intervals(tmp_path, 0) == []
+    (tmp_path / 'counters-device-0.json').write_text(
+        '{"metrics": ["m"], "labels": ["m"], "t0": [Infinity], "t1": [Infinity], "values": [[1]], "meta": {}}')
+    assert pm_intervals(tmp_path, 0) == []
+
+
 def test_rewalk_preserves_explicitly_independent_kernels(tmp_path):
     from ctamap import mapjson
     from ctamap.cli import main
@@ -154,3 +170,74 @@ def test_missing_edges_leave_other_gpu_maps_available(tmp_path, monkeypatch):
     assert "GPU 5" in json.dumps(perfetto.to_trace(doc))
     text = summary.render_text(summary.summarize(doc))
     assert "GPU 5" in text and "rank 0" not in text
+
+
+def test_step_excludes_calibration_without_removing_raw_clock_evidence(tmp_path, monkeypatch):
+    import ctamap.profile_build as builder
+    names = ['ctamap_clock_probe', 'ctamap_clock_probe_w12', 'ctamap_clock_probe_work']
+    raw = {0: [dict(kernel(name, 1, i*1000, i*1000+500), pid=1, correlation=i+1)
+               for i, name in enumerate(names)]}
+    saved = []
+    monkeypatch.setattr(builder, 'records', lambda run: raw)
+    monkeypatch.setattr(builder, 'outputs', lambda run, key, doc: saved.append(doc))
+    assert builder.main(['profile_build', str(tmp_path)]) == 0
+    assert saved[0]['capture_axis']['correlations'] == [3]
+    assert len(raw[0]) == 3
+    assert 'excluded 2 clock probes' in (tmp_path/'window.txt').read_text()
+
+
+def test_equal_counts_do_not_imply_same_launch_sequence(tmp_path, monkeypatch):
+    import ctamap.profile_build as builder
+    from ctamap import summary, view
+    rows = [dict(kernel(name, 7, t, t+duration), pid=1, correlation=i)
+            for i, (name, t, duration) in enumerate([('x', 0, 100), ('y', 30000, 300), ('x', 60000, 200)])]
+    saved = []
+    monkeypatch.setattr(builder, 'records', lambda run: {0: rows})
+    monkeypatch.setattr(builder, 'outputs', lambda run, key, doc: saved.append(doc))
+    assert builder.main(['profile_build', str(tmp_path)]) == 0
+    meta = summary.summarize(saved[0])['map']['meta']
+    assert meta['steps_like_this'] == 3 and meta['same_kernel_name_order'] == 2
+    assert meta['selected_group_1based'] == 3 and 'idle gap' in meta['split']
+    assert view.view_model(saved[0])['meta']['selection'] == meta['selection']
+
+
+def test_broken_pm_keeps_activity_and_other_devices(tmp_path, monkeypatch):
+    import json
+    from ctamap import profile_build as builder, query, mapjson
+    rows = {d: [dict(kernel('op', 1, 1000, 3000), device=d, pid=d+1)] for d in range(3)}
+    monkeypatch.setattr(builder, 'records', lambda _: rows)
+    (tmp_path/'counters-device-0.json').write_text('{}')
+    with pytest.raises(ValueError, match='GPU 0'):
+        builder.main(['build', str(tmp_path)], report={'counter_devices': [0, 1], 'counters': {'complete': False}})
+    for d in range(3):
+        name = f'step.gpu{d}'
+        doc = mapjson.load(str(tmp_path/f'{name}.map.json.gz'))
+        head = query.map_head(doc)
+        if d == 2:
+            assert 'pm_warning' not in head
+            continue
+        warning = head['pm_warning']
+        assert 'PM worker incomplete' in warning
+        assert warning in query.map_text(head)
+        assert warning == json.loads((tmp_path/f'{name}.summary.json').read_text())['map']['meta']['pm_warning']
+        assert warning in (tmp_path/f'{name}.summary.txt').read_text()
+        assert warning in (tmp_path/f'{name}.html').read_text()
+    assert 'requested PM file missing' in (tmp_path/'window.txt').read_text()
+
+
+def test_replay_durations_match_full_ids_across_parallel_branches():
+    import pytest
+    from ctamap.profile_build import replay_durations
+
+    a, b = (1 << 32) + 7, (2 << 32) + 7
+    nodes = {a: "left", b: "right"}
+    rows = [dict(pid=5, device=1, name="same", correlation=c, graph_node=g, start=t, end=t+d)
+            for c, g, t, d in [(9, a, 1, 4), (9, b, 2, 7), (8, b, 12, 3), (8, a, 13, 2)]]
+    assert replay_durations(reversed(rows), nodes, 2) == {"left": [4, 2], "right": [7, 3]}
+    for change in (dict(correlation=8), dict(graph_node=b), dict(device=0), dict(pid=6),
+                   dict(correlation=0), dict(end=1), dict(name="replacement"),
+                   dict(grid=[2, 1, 1]), dict(block=[32, 1, 1])):
+        with pytest.raises(ValueError):
+            replay_durations([dict(rows[0], **change), *rows[1:]], nodes, 2)
+    with pytest.raises(ValueError):
+        replay_durations(rows, {a: "same", b: "same"}, 2)

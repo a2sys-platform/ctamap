@@ -158,7 +158,7 @@ def test_ctas_real_slice():
     assert d["ctas"] == 1404 and d["median"]["end"] == pytest.approx(20.096, abs=0.01)
     top = d["late"][0]
     assert top["cta"] == 714 and top["on_path"] and top["end"] == pytest.approx(28.29, abs=0.01)
-    assert top["reason"] == "worked long"
+    assert top["reason"] == "longer release-to-end interval"
     q = Q.ctas_query(m, Q.Filter(), launch="layers.10.ffn.moe.w13", group_by="mod:4", late=0)
     assert [g["ctas"] for g in q["groups"]] == [351, 351, 351, 351]
     assert "x,y,z" in Q.render_ctas(d)
@@ -181,6 +181,18 @@ def test_phases_synthetic_and_vs():
     assert cr[("attn", "wg0", "combine")]["delta_us_med"] == -20.0 and cr[("big_gemm", "wg0", "main")][
         "delta_us_med"] == 0.0
     assert "vs_med" in Q.render_phases(c)
+
+
+def test_path_phases_exclude_launch_wide_summary():
+    m = small_map()
+    n = m["nodes"][0]
+    n.pop("warps")
+    n["warp_summary"] = {"wg0": {"start": 0, "main": 91, "warps": 16}}
+    assert Q.phase_table(m, Q.Filter())["source"]["warp_summary"] == 1
+    d = Q.phase_table(m, Q.Filter(on_path=True))
+    assert "warp_summary" not in d["source"]
+    assert all(r["group"] != "big_gemm" for r in d["rows"])
+    assert d["ctas_all"] == sum(len(v["ctas"]) for v in Q.path_by_node(m).values())
 
 
 def test_phases_real_slice_by_op():
@@ -245,3 +257,229 @@ def test_cli_query_commands(tmp_path, capsys):
         main(["ctas", p])
     with pytest.raises(SystemExit, match="no node named nope"):
         main(["launches", p, "--during", "nope"])
+
+
+def test_counter_queries_keep_partial_bin_evidence():
+    m = small_map()
+    m["counters"] = {"labels": ["dram_write_pct", "fma_pct"], "interval_ns": 30000,
+                     "samples": [[0, 30, 60, 20], [30, 60, 80, 40]]}
+    phases = Q.phase_table(m, Q.Filter(), counters=True)
+    row = next(r for r in phases["rows"] if r["role"] == "wg0" and r["phase"] == "main")
+    assert row["counters"]["fma_pct"]["coverage_pct"] == 100
+    assert row["intervals_without_full_sample"] == 1 and row["subsample_intervals"] == 0
+    assert "dram_wr" in Q.render_phases(phases)
+    m["counters"].update(interval_ns=2_000_000, samples=[[0, 2000, 10, 20]])
+    launches = Q.launches(m, Q.Filter(), by="kind", counters=True)
+    rows = Q.launches(m, Q.Filter(), counters=True)["rows"]
+    assert rows and all(r["intervals_without_full_sample"] == 1 for r in rows)
+    assert sum(g["intervals_without_full_sample"] for g in launches["groups"]) == len(rows)
+    assert "~*" in Q.render_launches(launches)
+    assert "10/0/-" in Q.render_launches(launches)
+
+
+def test_device_counts_have_their_own_cta_population():
+    m = small_map()
+    node = m["nodes"][0]
+    node["warp_iterations"] = {"0": {"0": 0, "4": 3}, "1": {"0": 7}}
+    all_rows = Q.phase_table(m, Q.Filter(), launch=node["name"])
+    assert all_rows["ctas_with_warps"] == 1
+    assert all_rows["device_iterations"][0]["warps_by_count"] == {"0": 1, "3": 1, "7": 1}
+    assert "7×: 1" in Q.render_phases(all_rows)
+    path = Q.phase_table(m, Q.Filter(on_path=True))
+    assert path["device_iterations"][0]["warps_by_count"] == {"0": 1, "3": 1}
+
+
+def test_role_medians_are_not_path_samples_and_allow_dotted_names():
+    m = small_map()
+    node = m["nodes"][0]
+    node.pop("warps")
+    node["warp_summary"] = {"group": {"start": 0, "copy.ready": 1, "work.acc_us": 2, "work.count": 3}}
+    result = Q.phase_table(m, Q.Filter(), launch=node["name"])
+    assert [r["phase"] for r in result["rows"]] == ["copy.ready"]
+    assert not Q.phase_table(m, Q.Filter(on_path=True, name="l0.gemm"))["rows"]
+
+
+def test_phase_comparison_retains_counts_when_instrumentation_changes():
+    m = small_map()
+    node = m["nodes"][0]
+    node["warp_iterations"] = {"0": {"0": 0, "1": 9}}
+    node["acc"] = {"0": [[0, "loop", 10, 0]]}
+    old = Q.phase_table(m, Q.Filter())
+    del node["warp_iterations"]
+    node["acc"]["0"][0][3] = 3
+    cur = Q.phase_table(m, Q.Filter())
+    comparison = Q.compare_phases(cur, old)
+    assert comparison["vs"]["device_iterations"] == old["device_iterations"]
+    row = next(r for r in comparison["rows"] if "count_med" in r)
+    assert row["prev_count_med"] == 0 and row["count_med"] == 3
+    assert row["prev_count_source"] == row["count_source"] == "acc_mod_32768"
+    text = Q.render_phases(comparison)
+    assert "device iterations: not recorded" in text and "vs device iterations → warps" in text
+    assert "modulo 32768" in text and "3.0 vs 0.0" in text
+
+
+def test_counter_text_keeps_clock_and_compute_evidence():
+    m = small_map()
+    m["counters"] = {"labels": ["sm_active_pct", "fmalite_pct"], "interval_ns": 2000,
+                     "samples": [[0, 2, 99, 42], [2, 4, 98, None]],
+                     "meta": {"pass": "same", "alignment": {"stamp_clock":
+                              {"consistent": True, "error_bound_ns": 400}}}}
+    for text in (Q.render_phases(Q.phase_table(m, Q.Filter(), counters=True)),
+                 Q.render_launches(Q.launches(m, Q.Filter(), counters=True))):
+        assert "fmalite" in text and "sm_act" in text and "not compute throughput" in text
+        assert "±400 ns" in text and "PM sampling latency" in text
+        assert "42/0" in text
+    result = summary.summarize(m)
+    assert result["counters"]["full_bin_pct"]["fmalite_pct"] == 0
+    assert result["counters"]["full_bin_mean"]["fmalite_pct"] is None
+    assert "time in full bins" in summary.render_text(result)
+
+
+def test_phase_cli_compares_counter_sources_and_keeps_previous_only_rows(tmp_path, capsys):
+    from ctamap import counters, mapjson
+    from ctamap.cli import main
+
+    old, new = tmp_path / "old.json", tmp_path / "new.json"
+    m = small_map()
+    tensor = dict(counters.STRIPS)["tensor_pct"]
+    m["counters"] = {"labels": ["tensor_pct"], "metrics": [tensor[0]], "interval_ns": 2000,
+                     "samples": [[12, 14, 77]]}
+    mapjson.save(m, str(old))
+    m["counters"]["metrics"] = [tensor[1]]
+    del m["nodes"][0]["warps"]
+    mapjson.save(m, str(new))
+    args = ["phases", str(new), "--vs", str(old), "--counters"]
+    assert main(args + ["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["vs"]["different_metrics"] == ["tensor_pct"]
+    row = next(r for r in result["rows"] if r["group"] == "big_gemm" and r["phase"] == "main")
+    assert row["samples"] == 0 and row["prev_pm"]["counters"]["tensor_pct"]["full_bin_mean"] == 77
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "different metrics for same label: tensor_pct" in text and "vs counters:" in text
+
+
+def test_phase_comparison_distinguishes_missing_zero_and_subpercent():
+    m = small_map()
+    m["counters"] = {"labels": ["tensor_pct", "dram_read_pct", "dram_write_pct"],
+                     "samples": [[12, 14, .3, 0, None]]}
+    old = Q.phase_table(m, Q.Filter(), counters=True)
+    m["counters"]["samples"] = [[9, 11, 0, None, None]]
+    comparison = Q.compare_phases(Q.phase_table(m, Q.Filter(), counters=True), old)
+    lines = Q.render_phases(comparison).splitlines()
+    i = next(i for i, line in enumerate(lines) if "big_gemm" in line and "compute main" in line)
+    assert "0/1" in lines[i] and "0/0/-" in lines[i]
+    assert lines[i+1].split()[-5:] == ["1/1", "0/5/0×1", "-", "<1/5/<1×1", "?"]
+
+
+def test_pm_comparison_keeps_zero_margin_distinct_from_unknown():
+    m = small_map()
+    m["counters"] = {"labels": ["tensor_pct"], "metrics": ["tensor"], "samples": [[12, 14, 0]],
+                     "interval_ns": 2000, "meta": {"scope": "sm", "pass": "separate"}}
+    old = Q.phase_table(m, Q.Filter(), counters=True)
+    m["counters"].update(interval_ns=4000, meta={"scope": "device", "pass": "same",
+                         "alignment": {"verified": False, "stamp_clock": {"consistent": True, "error_bound_ns": 0}}})
+    current = Q.phase_table(m, Q.Filter(), counters=True)
+    comparison = Q.compare_phases(current, old)
+    diff = comparison["vs"]["counter_differences"]
+    assert diff["sample_margin_ns"] == {"current": 0, "previous": None}
+    assert diff["alignment_verified"] == {"current": False, "previous": None}
+    assert diff["interval_ns"] == {"current": 4000, "previous": 2000}
+    text = Q.render_phases(comparison)
+    assert "PM scope: device vs sm" in text and "PM pass: same vs separate" in text
+    assert "PM sample_margin_ns: 0 vs unknown" in text
+    assert not Q.compare_phases(current, current)["vs"]["counter_differences"]
+
+
+def test_grouped_timing_counts_are_filtered_before_top_and_not_zero_overhead():
+    from ctamap import perturb
+
+    m = small_map()
+    m["perturbation"] = perturb.compare(
+        {"l0.gemm": [1000], "l1.gemm": [2000]}, {"l0.gemm": [1100]},
+        codegen={"l1.gemm": {"occupancy_changed": True}})
+    grouped = Q.launches(m, Q.Filter(), by="kind", top=1)
+    g, = grouped["groups"]
+    assert g["key"] == "big_gemm" and (g["timed_launches"], g["flagged_launches"]) == (1, 2)
+    assert "timed flags" in Q.render_launches(grouped)
+    filtered = Q.launches(m, Q.Filter(layers="1"), by="layer")
+    assert filtered["totals"]["timed_launches"] == 0 and filtered["totals"]["flagged_launches"] == 1
+    m["perturbation"] = {"kernel_comparisons": {"l0.attn": {"PM": perturb.paired_steps({0: [1]}, {0: [2]})}}}
+    grouped = Q.launches(m, Q.Filter(), by="kind", top=1)
+    assert grouped["totals"]["timed_launches"] == 1 and grouped["groups"][0]["timed_launches"] == 0
+
+
+def test_missing_cta_release_is_not_zero_wait_or_full_work():
+    m = _late_map()
+    for n in (1, 2):
+        m["nodes"][-1]["ctas"][-n][3] = None
+        d = Q.ctas_query(m, Q.Filter(), launch="l1.late")
+        assert d["late"][0]["work"] is d["late"][0]["wait"] is None
+        assert d["groups"][0]["work"]["n"] == 2 - n
+        assert d["median"]["work"] == (29 if n == 1 else None)
+        assert "Missing release" in Q.render_ctas(d)
+        assert len(Q.ctas_query(m, Q.Filter(), launch="l1.late", late_by="wait")["late"]) == 2 - n
+
+
+@pytest.mark.parametrize("cupti", [False, True])
+def test_launch_without_release_keeps_duration_only(cupti):
+    from ctamap import overlay
+
+    m = small_map()
+    node = m["nodes"][0]
+    node.pop("warps", None)
+    if cupti:
+        node["source"] = "cupti"
+        node["ctas"] = [[-1, -1, 0., 0., None, 310.]]
+    else:
+        for c in node["ctas"]:
+            c[3] = None
+    d = Q.launches(m, Q.Filter())
+    row = d["rows"][0]
+    assert row["us"] == 310 and row["cta_work_n"] == 0
+    assert row["cta_work_med_us"] is row["released_us"] is row["waited_first"] is None
+    assert node["name"] in Q.render_launches(d)
+    detail = overlay.launch_detail(m, node["name"])
+    if cupti:
+        assert not detail["jobs"] and row["tail_us"] is None
+        del node["grid"]
+        detail = overlay.launch_detail(m, node["name"])
+        assert detail["ctas"] is None and "grid unknown" in overlay.render_launch(detail)
+        assert Q.launches(m, Q.Filter())["rows"][0]["ctas"] is None
+        return
+    job = detail["jobs"][0]
+    assert job["first_waited"] is None
+    assert not any(r["phase"] == "work" for r in job["cta_spans"])
+
+
+@pytest.mark.parametrize("ref_sm, other_sm, expected", [
+    (2, 2, (1, 1, 1)), (1, 2, (1, 0, 1)), (None, 2, (1, None, 1)),
+    (2, -1, (1, None, None)), (2, None, (None, None, None)), (None, None, (None, None, None)),
+])
+def test_during_distinguishes_launch_overlap_from_shared_residency(ref_sm, other_sm, expected):
+    m = small_map()
+    a, b = m["nodes"][:2]
+    m["nodes"] = [a, b]
+    for n, sm, start in [(a, ref_sm, 5), (b, other_sm, 2)]:
+        n["ctas"] = ([[0, sm, start, start, None, start + 10]] if sm is not None
+                     else [[-1, -1, start, start, None, start + 10]])
+        if sm is None:
+            n["source"] = "cupti"
+    d = Q.launches(m, Q.Filter(), during=a["name"])
+    row, = d["rows"]
+    o = row["overlap"]
+    assert o["overlap_us"] == 7
+    assert (o["live_at_start"], o["shared_sms"], o["sms"]) == expected
+    assert "7.00" in Q.render_launches(d)
+
+
+@pytest.mark.parametrize("unknown", [None, -1])
+def test_partial_sm_evidence_keeps_ctas_but_does_not_invent_an_sm(unknown):
+    m = _late_map()
+    node = next(n for n in m["nodes"] if n["name"] == "l1.late")
+    node["ctas"][1][1] = unknown
+    d = Q.ctas_query(m, Q.Filter(), launch="l1.late", group_by="none")
+    assert d["ctas"] == 2 and not d["ctas_per_sm"]
+    assert d["groups"][0]["sms"] is None
+    assert d["late"][0]["sm"] is None and d["late"][0]["slot_holder"] is None
+    assert "SM unknown" in Q.render_ctas(d)
