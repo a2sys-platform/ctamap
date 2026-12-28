@@ -36,7 +36,9 @@ ctamap view capture
 ```
 
 The default collector uses CUDA injection, including CUDA child processes. It requires Linux, a C++ compiler,
-CUDA headers and CUPTI 12.8 or 13.0 (`CUPTI_HOME` can select an installed SDK). Other record ABIs fail explicitly;
+CUDA headers and CUPTI 12.8 or 13.0: `CUPTI_HOME` alone if set, else the CUPTI wheel (`nvidia-cuda-cupti`,
+`nvidia-cuda-cupti-cu12`) of the Python that runs `ctamap` if it fits torch's CUDA version, else the CUDA toolkit. It must be the CUPTI the profiled
+process loads: if that process uses another Python environment, set `CUPTI_HOME`. Other record ABIs fail explicitly;
 the collector never guesses their layout. `--collector python` selects the separate Python startup collector.
 For a slow-starting engine, use `--arm-when <ready-file>` instead of guessing a delay. The capture's `index.html`
 contains GPU/process/stream lanes and links to step critical-path and CTA/warp details. `profile.json` records
@@ -82,8 +84,8 @@ python examples/02_two_gpu_sendrecv/run.py --out out/ex2           # two GPUs: c
 ```
 
 `--counters` adds the hardware counter strips (DRAM, SM, tensor, L2, NVLink; CUPTI PM sampling) that the image above
-and `summary`'s overlay show; it needs `g++` and CUPTI's headers (CUPTI 12.6 or later), found in the CUDA toolkit
-(`$CUDA_HOME/extras/CUPTI` or `$CUDA_HOME/targets/<arch>`) or in the `nvidia-cuda-cupti` wheel; else set `CUPTI_HOME`. Without it the map has no counter strips. A machine without a browser gets `out/ex1/map.png` from
+and `summary`'s overlay show; it needs `g++` and CUPTI's headers (CUPTI 12.6 or later), found in `CUPTI_HOME`, the
+`nvidia-cuda-cupti` wheel or the CUDA toolkit (`$CUDA_HOME/extras/CUPTI` or `$CUDA_HOME/targets/<arch>`), in that order. Without it the map has no counter strips. A machine without a browser gets `out/ex1/map.png` from
 matplotlib; `map.html` is the interactive viewer.
 
 Instrumenting your own kernel (CUDA C++). **A phase is named by the mark that ends it**: it runs from the previous

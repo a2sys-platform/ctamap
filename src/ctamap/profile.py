@@ -77,7 +77,12 @@ def collection_errors(run: str, hook: dict) -> list:
     if missing:
         errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
     for pid in hook["errors"]:
-        errors.append(f"collector {pid} failed (error-{pid})")
+        try:
+            with open(os.path.join(run, f"error-{pid}")) as f:
+                why = json.load(f).get("error")
+        except (OSError, ValueError, AttributeError):
+            why = None
+        errors.append(f"collector {pid} failed: {why}" if why else f"collector {pid} failed (error-{pid})")
     for pid in hook["done"]:
         try:
             with open(os.path.join(run, f"done-{pid}")) as f:
@@ -448,4 +453,6 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         pending.write_text(json.dumps(report, indent=1))
         pending.replace(Path(run) / "profile.json")
     print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
+    for error in ([report["error"]] if report.get("error") else []) + report["collection_errors"]:
+        print(f"ctamap profile: {error}", file=sys.stderr)
     return rc

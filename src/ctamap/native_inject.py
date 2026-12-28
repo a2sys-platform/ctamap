@@ -8,10 +8,13 @@ import sys
 from .counters import cupti_dirs, _libcupti
 
 
+APIS = (26, 130000, 130001)  # the record layouts native/inject.cpp knows: CUPTI 12.8 and 13.0
+
+
 def build(out_dir=None):
     if not sys.platform.startswith("linux"):
         raise RuntimeError("native CUDA injection requires Linux")
-    inc, lib = cupti_dirs()
+    inc, lib = cupti_dirs(APIS)
     cuda_home = Path(os.environ.get("CUDA_HOME", "/usr/local/cuda"))
     source = Path(__file__).parent / "native/inject.cpp"
     version = Path(inc, "cupti_version.h").read_bytes()
