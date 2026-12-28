@@ -234,7 +234,7 @@ def cta_label(node, job):
     return f"CTAs {job['ctas']} · n={job['n']}"
 
 
-def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: int = 3,
+def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[int] = None, max_rep: Optional[int] = None,
                ranks: Optional[Mapping] = None, title: str = "ctamap") -> dict:
     whole = whole or m
     names = [n["name"] for n in m["nodes"]]
@@ -847,13 +847,13 @@ function drawLaunch(n,W,ys,header,top,bottom){
  const idle=gaps.reduce((v,[a,b])=>v+b-a,0);
  const text=(s,x,y,w,c=T.fg,size=11,bold=false)=>{
   ctx.font=fnt(size,bold);ctx.fillStyle=c;ctx.fillText(fitText(s,w),x,y);};
- const bar=(a,b,y,h,color,label,tip,fg=T.fg)=>{
+ const bar=(a,b,y,h,color,label,tip,fg=T.fg,phaseCTA=null)=>{
   const x=lo(a),w=hi(b)-x;if(w<=0)return;
   if(typeof color!=="string"){ctx.fillStyle=T.bg;ctx.fillRect(x,y,w,h);}
   ctx.fillStyle=color;ctx.fillRect(x,y,w,h);
   if(label&&w>12)text(label,x+3,y+h/2+3.5,w-5,fg,h>13?11:9);
-  if(tip)hits.push({x,y,w,h,z:2,node:focusId,tip:tip+" · "+f2(b-a)+" µs\n"+
-    f2(a-n.s)+" .. "+f2(b-n.s)+" µs from first CTA"});
+  if(tip)hits.push({x,y,w,h,z:2,node:focusId,phaseCTA,tip:tip+" · "+f2(b-a)+" µs\n"+
+    axisTime(a)+" .. "+axisTime(b)+" µs from first CTA"});
  };
  ctx.fillStyle=T.grp;ctx.fillRect(0,header,W,29);
  const fold=(key,label,x,y,h,tip)=>{
@@ -886,23 +886,27 @@ function drawLaunch(n,W,ys,header,top,bottom){
   hits.push({x:0,y,w:LEFT,h:42,z:1,node:focusId,tip:n.name+"\n"+j.role+" · "+j.ctaLabel+
     (j.note?"\n"+j.note:"")+"\n"+laneText(n)});
   for(const c of j.path_ctas)row.set(c,cy);
-  const rep=j.reps.find(r=>r.cs!=null||r.ls!=null)||j.reps[0];
-  if(!rep)return;
-  const desc=n.name+" · CTA "+rep.cta;
-  if(rep.cs==null&&rep.ls==null){
-   const msg=n.source==="cupti"?"CUPTI interval only":"No warp marks";
-   bar(j.s,j.e,cy,height,T.res,msg,msg);return;
-  }
   for(const type of ["compute","loader"]){
-   const compute=type==="compute",a=compute?rep.cs:rep.ls,b=compute?rep.ce:rep.le;
-   if(a==null||b==null)continue;
-   const yy=compute?cy:ly,h=compute?height:11;
-   text(type,LEFT-55,yy+h/2+3,53,T.muted,10);
-   const spans=rep.ph[type]||[];
-   if(!spans.length)bar(a,b,yy,h,n.color,type,desc+" · "+type);
-   for(const [phase,start,end] of spans){
-    const col=phCol(phase);
-    bar(start,end,yy,h,col,phase,desc+" · "+type+" · "+phase,dark(col)?"#fff":"#111");
+   const compute=type==="compute",yy=compute?cy:ly,h=compute?height:11;
+   let labeled=false;
+   for(const rep of j.reps){
+    const a=compute?rep.cs:rep.ls,b=compute?rep.ce:rep.le;
+    const desc=n.name+(n.source==="cupti"?"":" · CTA "+rep.cta);
+    if(a==null||b==null){
+     if(compute&&rep.cs==null&&rep.ls==null){
+      const msg=n.source==="cupti"?"CUPTI interval only":"No warp marks";
+      bar(rep.s,rep.e,yy,h,T.res,msg,desc+" · "+msg);
+     }
+     continue;
+    }
+    if(!labeled){text(type,LEFT-55,yy+h/2+3,53,T.muted,10);labeled=true;}
+    const spans=rep.ph[type]||[];
+    if(!spans.length)bar(a,b,yy,h,n.color,type,desc+" · "+type);
+    for(const [phase,start,end] of spans){
+     const col=phCol(phase);
+     const note=partialPM(rep,type,phase);
+     bar(start,end,yy,h,col,phase,desc+" · "+type+" · "+phase+note,dark(col)?"#fff":"#111",rep.cta);
+    }
    }
   }
  });
@@ -934,8 +938,8 @@ function drawLaunch(n,W,ys,header,top,bottom){
    ctx.fillStyle=RED;ctx.fillRect(left,y,width,height);
    text(label,left+(width-bw)/2+4,mid+4,width,"#fff",11,true);
   }
-  hits.push({x:a,y,w,h:height,z:4,node:focusId,seg:k,tip:"CTA "+s.c+" · "+detail+" · "+label+" µs\n"+
-    f2(s.s-n.s)+" .. "+f2(s.e-n.s)+" µs from first CTA"});
+  hits.push({x:a,y,w,h:height,z:4,node:focusId,seg:k,tip:(n.source==="cupti"?"CUPTI interval":"CTA "+s.c)+" · "+detail+" · "+label+" µs\n"+
+    axisTime(s.s)+" .. "+axisTime(s.e)+" µs from first CTA"});
 
  });
 }
@@ -1045,7 +1049,7 @@ function draw(){
       if(xb<=xa)continue;const col=phCol(p);ctx.fillStyle=col;ctx.fillRect(xa,y,Math.max(xb-xa,.5),THICK);
       ctx.font=fnt(8);const tx=fitText(p,xb-xa-3);if(tx){ctx.fillStyle=dark(col)?"#fff":"#111";
        ctx.fillText(tx,xa+1.5,y+THICK-3);}ctx.font=fnt(10);
-      hits.push({x:xa,y,w:Math.max(xb-xa,1),h:THICK,z:2.5,node:i,tip:n.name+" CTA "+rp.cta+" compute warps ("+
+      hits.push({x:xa,y,w:Math.max(xb-xa,1),h:THICK,z:2.5,node:i,phaseCTA:rp.cta,tip:n.name+" CTA "+rp.cta+" compute warps ("+
        rp.croles.join(", ")+")\nphase "+p+": "+f2(b-a)+" µs ["+axisTime(a)+", "+axisTime(b)+"] (median over the lane's warps; "+
        "from the previous mark to its own)"+partialPM(rp,"compute",p)});}}
     else{const cs=rp.cs!=null?rp.cs:(rp.w!=null?rp.w:rp.s),ce=rp.ce!=null?rp.ce:rp.e;
@@ -1331,7 +1335,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   }
   if(rp.cta<0)rows.push(["kernel interval (CUPTI)",rp.e-rp.s,n.color]);
   ph+="<div style='margin:4px 0 8px 0'><div class='muted' style='margin-bottom:2px'>"+(rp.cta<0?"CUPTI interval":"CTA "+esc(rp.cta)+" · SM "+esc(rp.sm??"—")+
-   " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · longest CTA"))+"</div>"+barRows(rows,null," µs")+"</div>";}
+   " · job "+esc(j.job)+(j.path_ctas.includes(rp.cta)?" · on the path":" · representative")+" · "+f2(rp.e-rp.s)+" µs")+"</div>"+barRows(rows,null," µs")+"</div>";}
  if(n.jobs.some(j=>j.reps.some(r=>Object.keys(r.missing_metrics||{}).length||Object.values(r.no_full_sample||{}).some(v=>v.length))))
   ph+="<p class='muted'>* At least one metric lacks a full device sample after the stamp-clock margin. Hover for details.</p>";
  h+=sec("Phases",n.opaque?"opaque: no named phases":"median over the lane's warps",ph||"<p class='muted'>none</p>");
@@ -1369,12 +1373,17 @@ function closePanel(){document.body.classList.remove("pnl");selNode=-1;selSeg=-1
 function placePanel(){const b=$("sticky").getBoundingClientRect().bottom;$("panel").style.top=Math.max(0,b)+"px";}
 // ---------------------------------------------------------------- selection, highlight, search
 function hitAt(x,y){
- let best=null,phase=null;
+ let best=null;const phases=[];
  for(const h of hits)if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h){
-  if(focusId>=0&&h.node===focusId&&h.z===2)phase=h;
+  if(h.phaseCTA!=null)phases.push(h);
   if(!best||h.z>=best.z)best=h;
  }
- if(phase&&best.seg!=null)return {...best,tip:best.tip+"\nDisplayed lane: "+phase.tip};
+ if(phases.length&&(best.seg!=null||best.phaseCTA!=null)){
+  // Several CTAs can share a row and phases of one CTA can overlap.
+  const s=best.seg!=null?D.path[best.seg]:{n:best.node,c:best.phaseCTA};
+  const tips=phases.filter(h=>h.node===s.n&&h.phaseCTA===s.c).map(h=>h.tip);
+  if(tips.length)return {...best,tip:(best.seg!=null?best.tip+"\nDisplayed lane: ":"")+tips.join("\n")};
+ }
  return best;
 }
 function clr(){return " <a id='clr'>clear</a>";}
