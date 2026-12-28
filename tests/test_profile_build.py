@@ -50,6 +50,14 @@ def test_step_between_two_pm_windows_is_not_selected():
     assert pick(steps, [(500, 600)])[0] is steps[1]
 
 
+def test_unreadable_pm_capture_does_not_stop_step_selection(tmp_path):
+    from ctamap.profile_build import pm_intervals
+    assert pm_intervals(tmp_path, 0) == []
+    (tmp_path / 'counters-device-0.json').write_text(
+        '{"metrics": ["m"], "labels": ["m"], "t0": [Infinity], "t1": [Infinity], "values": [[1]], "meta": {}}')
+    assert pm_intervals(tmp_path, 0) == []
+
+
 def test_rewalk_preserves_explicitly_independent_kernels(tmp_path):
     from ctamap import mapjson
     from ctamap.cli import main

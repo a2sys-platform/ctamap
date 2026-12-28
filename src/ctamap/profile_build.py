@@ -172,7 +172,7 @@ def pm_intervals(run, device):
     from .counters import load_capture
     try:
         timeline = load_capture(run / f"counters-device-{device}.json", device)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return []
     return list(zip(timeline.t0, timeline.t1))
 
