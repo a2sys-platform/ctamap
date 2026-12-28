@@ -217,3 +217,40 @@ def test_stop_permission_error_requires_confirmed_child_exit(monkeypatch, exited
         with pytest.raises(PermissionError):
             P.stop(Child())
     assert len(calls) == 1  # no alternative signal or retry against a denied group
+
+
+@pytest.mark.parametrize("manual,collector", [(False, "native"), (True, "python")])
+def test_window_activity_requires_explicit_native_handshake(tmp_path, manual, collector):
+    assert P.run_profile(["never-start"], str(tmp_path), manual=manual, collector=collector,
+                         window_activity=True) == 2
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("failure", ["before-arm", "after-arm"])
+def test_manual_capture_surfaces_pm_failure_while_command_waits(tmp_path, monkeypatch, failure):
+    from ctamap import native_inject
+    monkeypatch.setattr(native_inject, "child_env", lambda run: dict(os.environ, CTAMAP_RUN_DIR=run))
+    worker = tmp_path / "worker.py"
+    worker.write_text("""import pathlib, sys, time
+r = pathlib.Path(sys.argv[1])
+(r / 'pm-ready').touch()
+while not (r / sys.argv[2]).exists(): time.sleep(.005)
+(r / 'pm-error').write_text('{"error":"PM device lost"}')
+sys.exit(1)
+""")
+    original = subprocess.Popen
+
+    def launch(argv, **kwargs):
+        if argv[1:3] == ["-m", "ctamap.counter_capture"]:
+            trigger = "arm" if failure == "after-arm" else "started"
+            argv = [sys.executable, str(worker), argv[3], trigger]
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    run = tmp_path / "run"
+    trigger = "arm" if failure == "after-arm" else "started"
+    cmd = [sys.executable, "-c", "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(30)",
+           str(run / trigger)]
+    assert P.run_profile(cmd, str(run), manual=True, build=False, counter_devices=[0], max_s=4) == 1
+    report = json.loads((run / "profile.json").read_text())
+    assert "PM device lost" in report["error"] and (run / "disarm").exists()

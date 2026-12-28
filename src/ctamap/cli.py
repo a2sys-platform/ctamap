@@ -516,7 +516,9 @@ def main(argv=None) -> int:
     p.add_argument("--delay-s", type=float, default=10.0, help="arm the window this long after the start")
     p.add_argument("--window-ms", type=float, default=300.0)
     p.add_argument("--arm-when", default="", help="FILE: arm when it appears (instead of --delay-s)")
-    p.add_argument("--manual", action="store_true", help="the program or the user writes <run>/arm and <run>/disarm")
+    p.add_argument("--window-activity", action="store_true",
+                   help="native manual capture: wait for armed-PID before launch, synchronize all profiled GPUs before disarm, then wait for done-PID")
+    p.add_argument("--manual", action="store_true", help="write <run>/arm, wait for armed-PID for each collector before launching, then write <run>/disarm")
     p.add_argument("--wait", action="store_true", help="wait for the command to exit (default: stop it after the "
                                                        "window was collected)")
     p.add_argument("--collect-timeout-s", type=float, default=900.0, help="wait this long for every hooked process (and an engine's stamped steps: seen-/done-<id> files) after the window")
@@ -542,7 +544,7 @@ def main(argv=None) -> int:
         from .profile import run_profile
 
         return run_profile(cmd, a.out, a.delay_s, a.window_ms, a.arm_when, a.manual, a.wait, a.collect_timeout_s,
-                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns, a.counter_focus)
+                           a.key, not a.no_build, a.max_s, a.collector, a.counter_devices, a.counter_interval_ns, a.counter_focus, a.window_activity)
     return a.fn(a)
 
 
