@@ -23,6 +23,7 @@ def wait(path, seconds=90):
 def main(device=0, ready=None, paired=False):
     run = Path(os.environ['CTAMAP_RUN_DIR'])
     torch.cuda.set_device(device)
+    torch.zeros(1, device='cuda')  # loading a module needs a current context; set_device alone can leave it null
     source = (Path(__file__).parents[2]/'examples/01_producer_consumer/kernels.cu').read_text()
     scale = Kernel.build(source, 'scale_kernel')
     pc = Kernel.build(source, 'pc_kernel', True, warps=5)
