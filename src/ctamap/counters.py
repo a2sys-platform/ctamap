@@ -29,6 +29,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from time import perf_counter_ns
@@ -438,32 +439,48 @@ def align_to_stamps(tl: Timeline, intervals: Sequence[tuple[float, float]], labe
 # ------------------------------------------------------------------------------------------- native (GPU)
 
 
-def cupti_dirs() -> tuple[str, str]:
-    """(include dir, lib dir) of CUPTI: ``$CUPTI_HOME``, ``$CUDA_HOME/extras/CUPTI`` or ``$CUDA_HOME/targets/<arch>``
-    (CUDA toolkit), or the ``nvidia-cuda-cupti`` wheel."""
-    cands = []
-    if os.environ.get("CUPTI_HOME"):
-        cands.append(os.environ["CUPTI_HOME"])
-    cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
-    cands.append(os.path.join(cuda_home, "extras", "CUPTI"))
-    for t in ("x86_64-linux", "sbsa-linux", "aarch64-linux"):  # CUDA 13 toolkits keep CUPTI under targets/
-        cands.append(os.path.join(cuda_home, "targets", t))
+def _cupti_wheels() -> list[str]:
+    """Roots of the installed CUPTI wheels, the one torch depends on first: a process loads only that one."""
+    from importlib import metadata  # noqa: PLC0415
+
+    roots = {}
     try:
         import nvidia.cuda_cupti as cc  # noqa: PLC0415
 
-        cands.append(list(cc.__path__)[0])
+        roots["nvidia-cuda-cupti"] = list(cc.__path__)
     except ImportError:
         pass
     try:
         import nvidia.cu13 as cu13  # noqa: PLC0415
 
-        cands.extend(cu13.__path__)
+        roots["nvidia-cuda-cupti-cu13"] = list(cu13.__path__)
     except ImportError:
         pass
+    try:
+        wanted = {re.split(r"[^A-Za-z0-9._-]", r, maxsplit=1)[0].lower() for r in metadata.requires("torch") or []}
+    except metadata.PackageNotFoundError:
+        wanted = set()
+    return [root for name in sorted(roots, key=lambda n: n not in wanted) for root in roots[name]]
+
+
+def cupti_dirs() -> tuple[str, str]:
+    """(include dir, lib dir) of CUPTI: ``$CUPTI_HOME``, the ``nvidia-cuda-cupti`` wheel of this Python, then the CUDA
+    toolkit (``$CUDA_HOME/extras/CUPTI`` or ``$CUDA_HOME/targets/<arch>``).
+
+    The wheel comes first because PyTorch loads it: a second CUPTI in the same process fails or stops the process."""
+    cands = []
+    if os.environ.get("CUPTI_HOME"):
+        cands.append(os.environ["CUPTI_HOME"])
+    cands.extend(_cupti_wheels())
+    cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
+    cands.append(os.path.join(cuda_home, "extras", "CUPTI"))
+    for t in ("x86_64-linux", "sbsa-linux", "aarch64-linux"):  # CUDA 13 toolkits keep CUPTI under targets/
+        cands.append(os.path.join(cuda_home, "targets", t))
     for root in cands:
         inc = os.path.join(root, "include")
         for lib in (os.path.join(root, "lib64"), os.path.join(root, "lib")):
-            if os.path.exists(os.path.join(inc, "cupti_pmsampling.h")) and os.path.isdir(lib):
+            if os.path.exists(os.path.join(inc, "cupti_pmsampling.h")) and os.path.isdir(lib) \
+                    and any(x.startswith("libcupti.so") for x in os.listdir(lib)):
                 return inc, lib
     raise RuntimeError(f"no CUPTI with cupti_pmsampling.h (CUPTI >= 12.6) in {cands}; set CUPTI_HOME")
 

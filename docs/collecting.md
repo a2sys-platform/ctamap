@@ -103,8 +103,8 @@ and the fit reports `latency_ns: null`.
 ## Counters (CUPTI PM sampling)
 
 `ctamap.counters.PmSampler` samples DRAM read/write, SM active, tensor pipe, warps active, L2 and NVLink rx/tx
-(% of peak, device-wide) every `interval_ns` of GPU time, with no kernel replay. It needs CUPTI >= 12.6 headers (the
-CUDA toolkit's, found through `$CUPTI_HOME`, `$CUDA_HOME/extras/CUPTI` or `$CUDA_HOME/targets/<arch>`) and a C++
+(% of peak, device-wide) every `interval_ns` of GPU time, with no kernel replay. It needs CUPTI >= 12.6 headers (from
+`$CUPTI_HOME`, the `nvidia-cuda-cupti` wheel, `$CUDA_HOME/extras/CUPTI` or `$CUDA_HOME/targets/<arch>`, in that order) and a C++
 compiler on the GPU machine; `counters.build()` compiles the small native wrapper once.
 
 Pitfalls, measured on H100:

@@ -5,10 +5,12 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <fstream>
+#include <link.h>
 #include <map>
 #include <mutex>
 #include <set>
@@ -254,12 +256,36 @@ void watch() {
     check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "disarm kernel activity");
   save();
 }
+// A CUPTI already loaded from another file. Two copies in one process fail to subscribe or stop the process.
+std::string other_cupti(const std::string& own) {
+  std::pair<const std::string*, std::string> found{&own, ""};
+  dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) {
+    auto& [mine, other] = *static_cast<std::pair<const std::string*, std::string>*>(data);
+    const char* name = info->dlpi_name ? std::strrchr(info->dlpi_name, '/') : nullptr;
+    if (!name || std::strncmp(name, "/libcupti.so", 12)) return 0;
+    char path[PATH_MAX];
+    std::string real = realpath(info->dlpi_name, path) ? path : info->dlpi_name;
+    if (real == *mine) return 0;
+    other = real; return 1;
+  }, &found);
+  return found.second;
+}
+std::string own_cupti() {
+  Dl_info info; char path[PATH_MAX];
+  if (!dladdr(reinterpret_cast<void*>(&cuptiGetVersion), &info) || !info.dli_fname) return "";
+  return realpath(info.dli_fname, path) ? path : info.dli_fname;
+}
 } // namespace
 extern "C" int InitializeInjection() {
   static std::once_flag once;
   std::call_once(once, [] {
     const char* dir = std::getenv("CTAMAP_RUN_DIR"); if (!dir) return;
     state = new State; state->run = dir;
+    if (std::string own = own_cupti(), other = own.empty() ? "" : other_cupti(own); !other.empty()) {
+      std::string text = "two CUPTI libraries in one process: the collector uses " + own + ", the process loaded " + other +
+                         "; set CUPTI_HOME to the one the process loads";
+      write("error-" + std::to_string(getpid()), "{\"error\":" + quote(text.c_str()) + '}'); return;
+    }
     uint32_t api = 0;
     if (!check(cuptiGetVersion(&api), "CUPTI version") || api != CUPTI_API_VERSION) {
       write("error-" + std::to_string(getpid()), "{\"error\":\"CUPTI runtime API does not match the collector build header\"}"); return;
