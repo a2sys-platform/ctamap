@@ -440,49 +440,66 @@ def align_to_stamps(tl: Timeline, intervals: Sequence[tuple[float, float]], labe
 
 
 def _cupti_wheels() -> list[str]:
-    """Roots of the installed CUPTI wheels, the one torch depends on first: a process loads only that one."""
-    from importlib import metadata  # noqa: PLC0415
+    """Roots of the installed CUPTI wheels, the one for torch's CUDA version first: a process loads only that one."""
+    from importlib import util  # noqa: PLC0415
 
-    roots = {}
+    roots = []
     try:
         import nvidia.cuda_cupti as cc  # noqa: PLC0415
 
-        roots["nvidia-cuda-cupti"] = list(cc.__path__)
+        roots.extend(cc.__path__)
     except ImportError:
         pass
     try:
         import nvidia.cu13 as cu13  # noqa: PLC0415
 
-        roots["nvidia-cuda-cupti-cu13"] = list(cu13.__path__)
+        roots.extend(cu13.__path__)
     except ImportError:
         pass
+    major = None  # read torch's version file; importing torch would load CUPTI here
+    spec = util.find_spec("torch")
+    for folder in (spec.submodule_search_locations or []) if spec else []:
+        try:
+            with open(os.path.join(folder, "version.py")) as f:
+                m = re.search(r"^cuda\b[^=\n]*=\s*['\"](\d+)\.", f.read(), re.M)
+        except OSError:
+            continue
+        major = major or (m and m[1])
+    return sorted(roots, key=lambda r: f"libcupti.so.{major}" not in
+                  (os.listdir(os.path.join(r, "lib")) if os.path.isdir(os.path.join(r, "lib")) else []))
+
+
+def _cupti_api(inc: str) -> Optional[int]:
     try:
-        wanted = {re.split(r"[^A-Za-z0-9._-]", r, maxsplit=1)[0].lower() for r in metadata.requires("torch") or []}
-    except metadata.PackageNotFoundError:
-        wanted = set()
-    return [root for name in sorted(roots, key=lambda n: n not in wanted) for root in roots[name]]
+        with open(os.path.join(inc, "cupti_version.h")) as f:
+            m = re.search(r"^#define\s+CUPTI_API_VERSION\s+(\d+)", f.read(), re.M)
+    except OSError:
+        return None
+    return int(m[1]) if m else None
 
 
-def cupti_dirs() -> tuple[str, str]:
-    """(include dir, lib dir) of CUPTI: ``$CUPTI_HOME``, the ``nvidia-cuda-cupti`` wheel of this Python, then the CUDA
-    toolkit (``$CUDA_HOME/extras/CUPTI`` or ``$CUDA_HOME/targets/<arch>``).
+def cupti_dirs(apis: Optional[tuple] = None) -> tuple[str, str]:
+    """(include dir, lib dir) of CUPTI: ``$CUPTI_HOME``, the CUPTI wheel of this Python, then the CUDA toolkit
+    (``$CUDA_HOME/extras/CUPTI`` or ``$CUDA_HOME/targets/<arch>``). ``apis``: skip a wheel or toolkit whose CUPTI API
+    version the caller cannot read; an explicit ``$CUPTI_HOME`` is never skipped.
 
     The wheel comes first because PyTorch loads it: a second CUPTI in the same process fails or stops the process."""
-    cands = []
-    if os.environ.get("CUPTI_HOME"):
-        cands.append(os.environ["CUPTI_HOME"])
-    cands.extend(_cupti_wheels())
+    home = os.environ.get("CUPTI_HOME")
+    cands = ([home] if home else []) + _cupti_wheels()
     cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
     cands.append(os.path.join(cuda_home, "extras", "CUPTI"))
     for t in ("x86_64-linux", "sbsa-linux", "aarch64-linux"):  # CUDA 13 toolkits keep CUPTI under targets/
         cands.append(os.path.join(cuda_home, "targets", t))
     for root in cands:
         inc = os.path.join(root, "include")
+        if apis and root != home and _cupti_api(inc) not in apis:
+            continue
         for lib in (os.path.join(root, "lib64"), os.path.join(root, "lib")):
             if os.path.exists(os.path.join(inc, "cupti_pmsampling.h")) and os.path.isdir(lib) \
                     and any(x.startswith("libcupti.so") for x in os.listdir(lib)):
                 return inc, lib
-    raise RuntimeError(f"no CUPTI with cupti_pmsampling.h (CUPTI >= 12.6) in {cands}; set CUPTI_HOME")
+    raise RuntimeError(f"no usable CUPTI (12.6 or later, with cupti_pmsampling.h{f', API {apis}' if apis else ''}) in "
+                       f"{cands}; set CUPTI_HOME")
 
 
 def _libcupti(lib: str) -> str:
@@ -499,7 +516,7 @@ def build(out_dir: Optional[str] = None, cuda_home: Optional[str] = None) -> str
     inc, lib = cupti_dirs()
     cuda_home = cuda_home or os.environ.get("CUDA_HOME", "/usr/local/cuda")
     with open(SOURCE, "rb") as f:
-        h = hashlib.sha256(f.read() + inc.encode()).hexdigest()[:12]
+        h = hashlib.sha256(f.read() + inc.encode() + str(_cupti_api(inc)).encode()).hexdigest()[:12]
     out_dir = out_dir or os.environ.get("CTAMAP_NATIVE_CACHE", os.path.join(os.path.expanduser("~"), ".cache",
                                                                             "ctamap"))
     os.makedirs(out_dir, exist_ok=True)

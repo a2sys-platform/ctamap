@@ -77,7 +77,12 @@ def collection_errors(run: str, hook: dict) -> list:
     if missing:
         errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
     for pid in hook["errors"]:
-        errors.append(f"collector {pid} failed (error-{pid})")
+        try:
+            with open(os.path.join(run, f"error-{pid}")) as f:
+                why = json.load(f).get("error")
+        except (OSError, ValueError, AttributeError):
+            why = None
+        errors.append(f"collector {pid} failed: {why}" if why else f"collector {pid} failed (error-{pid})")
     for pid in hook["done"]:
         try:
             with open(os.path.join(run, f"done-{pid}")) as f:

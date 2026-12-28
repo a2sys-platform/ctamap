@@ -23,8 +23,10 @@
 
 #if CUPTI_API_VERSION == 26
 using KernelActivity = CUpti_ActivityKernel9;
+constexpr bool same_records(uint32_t api) { return api == 26; }
 #elif CUPTI_API_VERSION == 130000 || CUPTI_API_VERSION == 130001
 using KernelActivity = CUpti_ActivityKernel10;
+constexpr bool same_records(uint32_t api) { return api == 130000 || api == 130001; }
 #else
 #error "ctamap native collector supports CUPTI 12.8 or 13.0; unknown record ABI"
 #endif
@@ -220,9 +222,37 @@ void save() {
   write("done-" + pid, '{' + head + ",\"records\":" + std::to_string(count) +
         ",\"error\":" + (state->error.empty() ? "null" : quote(state->error.c_str())) + '}');
 }
+// A CUPTI already loaded from another file. Two copies in one process fail to subscribe or stop the process.
+std::string other_cupti(const std::string& own) {
+  std::pair<const std::string*, std::string> found{&own, ""};
+  dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) {
+    auto& [mine, other] = *static_cast<std::pair<const std::string*, std::string>*>(data);
+    const char* name = info->dlpi_name ? std::strrchr(info->dlpi_name, '/') : nullptr;
+    if (!name || std::strncmp(name, "/libcupti.so", 12)) return 0;
+    char path[PATH_MAX];
+    std::string real = realpath(info->dlpi_name, path) ? path : info->dlpi_name;
+    if (real == *mine) return 0;
+    other = real; return 1;
+  }, &found);
+  return found.second;
+}
+std::string own_cupti() {
+  Dl_info info; char path[PATH_MAX];
+  if (!dladdr(reinterpret_cast<void*>(&cuptiGetVersion), &info) || !info.dli_fname) return "";
+  return realpath(info.dli_fname, path) ? path : info.dli_fname;
+}
+bool one_cupti() {
+  std::string own = own_cupti(), other = own.empty() ? "" : other_cupti(own);
+  if (other.empty()) return true;
+  std::string text = "two CUPTI libraries in one process: the collector uses " + own + ", the process loaded " + other +
+                     "; set CUPTI_HOME to the one the process loads";
+  write("error-" + std::to_string(getpid()), "{\"error\":" + quote(text.c_str()) + '}');
+  return false;
+}
 void watch() {
   using namespace std::chrono_literals;
   while (!exists("arm")) std::this_thread::sleep_for(10ms);
+  if (!one_cupti()) return;  // loaded after the injection
   // In manual mode the PM worker also wakes on arm. Do not acknowledge
   // readiness to the workload before all requested devices are sampling.
   if (exists("pm-ready")) {
@@ -256,39 +286,17 @@ void watch() {
     check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "disarm kernel activity");
   save();
 }
-// A CUPTI already loaded from another file. Two copies in one process fail to subscribe or stop the process.
-std::string other_cupti(const std::string& own) {
-  std::pair<const std::string*, std::string> found{&own, ""};
-  dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) {
-    auto& [mine, other] = *static_cast<std::pair<const std::string*, std::string>*>(data);
-    const char* name = info->dlpi_name ? std::strrchr(info->dlpi_name, '/') : nullptr;
-    if (!name || std::strncmp(name, "/libcupti.so", 12)) return 0;
-    char path[PATH_MAX];
-    std::string real = realpath(info->dlpi_name, path) ? path : info->dlpi_name;
-    if (real == *mine) return 0;
-    other = real; return 1;
-  }, &found);
-  return found.second;
-}
-std::string own_cupti() {
-  Dl_info info; char path[PATH_MAX];
-  if (!dladdr(reinterpret_cast<void*>(&cuptiGetVersion), &info) || !info.dli_fname) return "";
-  return realpath(info.dli_fname, path) ? path : info.dli_fname;
-}
 } // namespace
 extern "C" int InitializeInjection() {
   static std::once_flag once;
   std::call_once(once, [] {
     const char* dir = std::getenv("CTAMAP_RUN_DIR"); if (!dir) return;
     state = new State; state->run = dir;
-    if (std::string own = own_cupti(), other = own.empty() ? "" : other_cupti(own); !other.empty()) {
-      std::string text = "two CUPTI libraries in one process: the collector uses " + own + ", the process loaded " + other +
-                         "; set CUPTI_HOME to the one the process loads";
-      write("error-" + std::to_string(getpid()), "{\"error\":" + quote(text.c_str()) + '}'); return;
-    }
+    if (!one_cupti()) return;
     uint32_t api = 0;
-    if (!check(cuptiGetVersion(&api), "CUPTI version") || api != CUPTI_API_VERSION) {
-      write("error-" + std::to_string(getpid()), "{\"error\":\"CUPTI runtime API does not match the collector build header\"}"); return;
+    if (!check(cuptiGetVersion(&api), "CUPTI version") || !same_records(api)) {
+      write("error-" + std::to_string(getpid()), "{\"error\":\"CUPTI runtime API " + std::to_string(api) + " does not match the collector build header " +
+            std::to_string(CUPTI_API_VERSION) + "\"}"); return;
     }
     // Graph creation can predate the requested window. Only defer kernel activity.
     state->window_activity = exists("window-activity");
