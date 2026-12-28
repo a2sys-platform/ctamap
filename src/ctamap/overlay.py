@@ -25,6 +25,8 @@ neighbours too. The overlay is device-wide: a counter during a phase is what the
 """
 from __future__ import annotations
 
+from bisect import bisect_left
+from math import isfinite
 from statistics import median
 from typing import Iterable, Mapping, Optional, Sequence
 
@@ -33,7 +35,7 @@ import numpy as np
 from . import info as MI
 
 HBM_LOW_PCT = 10.0  # DRAM read below this % of peak counts as "HBM idle"
-SHORT = {"dram_read_pct": "dram_rd", "dram_write_pct": "dram_wr", "sm_active_pct": "sm", "tensor_pct": "tensor",
+SHORT = {"dram_read_pct": "dram_rd", "dram_write_pct": "dram_wr", "sm_active_pct": "sm_act", "sm_throughput_pct": "sm_tput", "tensor_pct": "tensor",
          "warps_active_pct": "warps", "l2_pct": "l2", "nvlink_rx_pct": "nvl_rx", "nvlink_tx_pct": "nvl_tx"}
 # counters whose spread across GPUs the text shows (all of them are in the JSON)
 RANK_TEXT = ("dram_read_pct", "sm_active_pct")
@@ -41,6 +43,43 @@ RANK_TEXT = ("dram_read_pct", "sm_active_pct")
 
 def short(label: str) -> str:
     return SHORT.get(label, label.replace("_pct", ""))
+
+
+class SampleWindows:
+    """Whole PM bins inside a phase, allowing for the reported stamp offset uncertainty only."""
+
+    def __init__(self, counters):
+        meta = counters.get("meta") or {}
+        alignment = counters.get("alignment", meta.get("alignment"))
+        stamp = alignment.get("stamp_clock") if isinstance(alignment, Mapping) else None
+        bound = stamp.get("error_bound_ns") if isinstance(stamp, Mapping) and stamp.get("consistent") else None
+        self.bound_ns = bound if type(bound) in (float, int) and isfinite(bound) and bound >= 0 else None
+        width = len(counters.get("labels", []))
+        bins = sorted((r[0], r[1]) for r in counters.get("samples", [])
+                      if r[0] is not None and r[1] is not None and r[1] > r[0]
+                      and any(v is not None and isfinite(v) for v in r[2:2 + width]))
+        self.starts = [a for a, _ in bins]
+        self.ends = [b for _, b in bins]
+        for i in range(len(bins) - 2, -1, -1):
+            self.ends[i] = min(self.ends[i], self.ends[i + 1])
+
+    def interior(self, start, end):
+        margin = (self.bound_ns or 0) / 1000
+        return start + margin - 1e-9, end - margin + 1e-9
+
+    def contains_bin(self, start, end):
+        lo, hi = self.interior(start, end)
+        i = bisect_left(self.starts, lo)
+        return i < len(self.ends) and self.ends[i] <= hi
+
+    def support(self, intervals):
+        """Count positive spans and those containing a complete device sample."""
+        n = full = 0
+        for a, b in intervals:
+            if b > a:
+                n += 1
+                full += self.contains_bin(a, b)
+        return full, n
 
 
 class Strips:
@@ -62,11 +101,27 @@ class Strips:
         vz = np.where(self.ok, self.v, 0.0)
         self.cum = np.vstack([np.zeros((1, k)), np.cumsum(vz * w, axis=0)])
         self.cumw = np.vstack([np.zeros((1, k)), np.cumsum(self.ok * w, axis=0)])
+        self.valid_count = np.vstack([np.zeros((1, k), dtype=np.int64), np.cumsum(self.ok, axis=0)])
         self.vmin = np.where(self.ok, self.v, np.inf)
         self.interval_ns = c.get("interval_ns")
+        self.windows = SampleWindows(c)
 
     def __len__(self) -> int:
         return len(self.t0)
+
+    def full_ranges(self, a, b):
+        lo, hi = self.windows.interior(a, b)
+        first = np.searchsorted(self.t0, lo, "left")
+        return first, np.maximum(first, np.searchsorted(self.t1, hi, "right"))
+
+    @staticmethod
+    def distinct_ranges(first, last):
+        if len(first) > 1:
+            order = np.argsort(first)
+            first, last = first[order], last[order]
+            first[1:] = np.maximum(first[1:], np.maximum.accumulate(last[:-1]))
+            first = np.minimum(first, last)
+        return first, last
 
     def stats(self, ivs: Sequence[tuple], *, coverage=False) -> Optional[dict]:
         """{label: {"mean", "min"}} over the intervals (µs), or None when no sample covers them. ``mean``: time-weighted
@@ -80,6 +135,18 @@ class Strips:
         i0 = np.searchsorted(self.t1, A, "right")  # first sample ending after a
         i1 = np.searchsorted(self.t0, B, "left")  # samples [i0, i1) start before b
         requested = (B - A).sum()
+        if coverage:
+            # Per-metric coverage from bins wholly inside the clock margin.
+            first, last = self.full_ranges(A, B)
+            per_interval = self.cumw[last] - self.cumw[first]
+            full = per_interval.sum(axis=0)
+            supported = np.count_nonzero(per_interval > 0, axis=0)
+            # Coverage is per warp interval. Device measurements are shared: count a bin
+            # once, and only after testing containment in each individual interval.
+            first, last = self.distinct_ranges(first, last)
+            unique = (self.cumw[last] - self.cumw[first]).sum(axis=0)
+            full_sum = (self.cum[last] - self.cum[first]).sum(axis=0)
+            count = (self.valid_count[last] - self.valid_count[first]).sum(axis=0)
         keep = i1 > i0
         if not keep.any():
             return None
@@ -109,6 +176,10 @@ class Strips:
                         "min": round(min(float(mins[k]), mean), 1) if np.isfinite(mins[k]) else None}
             if coverage:
                 out[lab]["coverage_pct"] = round(100 * float(C[k] / requested), 3)
+                out[lab]["full_bin_count"] = int(count[k])
+                out[lab]["intervals_with_full_bin"] = int(supported[k])
+                out[lab]["full_bin_mean"] = round(float(full_sum[k] / unique[k]), 1) if count[k] else None
+                out[lab]["full_bin_pct"] = round(100 * float(full[k] / requested), 3)
         return out or None
 
 
@@ -116,9 +187,9 @@ class Overlay:
     """This map's strips and every GPU's (``rank_counters``), for counters over the same intervals on all GPUs."""
 
     def __init__(self, m: Mapping):
-        c = m.get("counters") or {}
+        c = MI.local_counters(m) or {}
         from .counters import evidence
-        self.evidence = evidence(c, m.get("span_us"))
+        self.evidence = evidence(c, m.get("span_us"), ranks=m.get("rank_counters"))
         self.me = Strips(c) if c.get("samples") else None
         self.labels = self.me.labels if self.me else []
         self.interval_ns = c.get("interval_ns")
@@ -129,11 +200,6 @@ class Overlay:
         for r, rc in (m.get("rank_counters") or {}).items():
             if rc.get("samples"):
                 self.ranks[str(r)] = Strips(rc)
-        if self.me is None and self.rank in self.ranks:
-            self.me = self.ranks[self.rank]
-            self.labels = self.me.labels
-            self.evidence = evidence(m["rank_counters"][self.rank], m.get("span_us"))
-            self.interval_ns = self.me.interval_ns
 
     def __bool__(self) -> bool:
         return self.me is not None
@@ -143,23 +209,44 @@ class Overlay:
         (per-GPU means; only with rank_counters)}."""
         ivs = [(a, b) for a, b in ivs if a is not None and b is not None and b > a]
         out = {"counters": (self.me.stats(ivs, coverage=True) if self.me else None) or {}}
+        if self.me:
+            full, n = self.me.windows.support(ivs)
+            out["positive_intervals"] = n
+            if n:
+                out["intervals_without_full_sample"] = n - full
         if self.interval_ns:
             out["subsample_intervals"] = sum(0 < (b - a) * 1000 < self.interval_ns for a, b in ivs)
         if len(self.ranks) > 1:
-            per = {r: s.stats(ivs) or {} for r, s in self.ranks.items()}
+            per = {r: s.stats(ivs, coverage=True) or {} for r, s in self.ranks.items()
+                   if r not in self.evidence["excluded_ranks"]}
+
+            def spread(values):
+                lo, hi = min(values), max(values)
+                return {"lo": lo[0], "hi": hi[0], "lo_rank": int(lo[1]), "hi_rank": int(hi[1]),
+                        "n": len(values)}
+
             rk = {}
             for lab in self.labels:
+                if lab in self.evidence["incompatible_rank_metrics"]:
+                    continue
                 vals = [(v[lab]["mean"], r) for r, v in per.items() if lab in v]
-                if vals:
-                    lo, hi = min(vals), max(vals)
-                    rk[lab] = {"lo": lo[0], "hi": hi[0], "lo_rank": int(lo[1]), "hi_rank": int(hi[1]),
-                               "n": len(vals)}
+                if len(vals) >= 2:
+                    # Keep overlap means for compatibility. The stricter range compares
+                    # only ranks with a full bin for this metric in every interval.
+                    full = [(v[lab]["full_bin_mean"], r) for r, v in per.items()
+                            if lab in v and v[lab]["intervals_with_full_bin"] == len(ivs)]
+                    rk[lab] = dict(spread(vals), full_rank_count=len(full),
+                                   full_bins=spread(full) if len(full) >= 2 else None)
             out["ranks"] = rk
         return out
 
     def meta(self) -> dict:
         return {"labels": self.labels, "short": {lab: short(lab) for lab in self.labels},
                 "interval_ns": self.interval_ns, "gpus": len(self.ranks) or (1 if self.me else 0),
+                "rank_range_basis": ("lo/hi include partial samples. full_bins compares device means only across "
+                                     "ranks with a complete sample of that metric in every positive interval. "
+                                     "Null when fewer than two ranks qualify.") if len(self.ranks) > 1 else None,
+                "sample_margin_ns": self.me.windows.bound_ns if self.me else None,
                 "rank": self.rank, "device": self.device, **self.evidence}
 
 
@@ -245,7 +332,7 @@ def phase_spans(node: Mapping, cta: int) -> dict:
     for lane, d in acc.items():
         spans = [(ph, median(x[0] for x in v), median(x[1] for x in v)) for ph, v in d["p"].items()]
         spans.sort(key=lambda x: (x[1], x[2]))
-        out[lane] = {"warps": d["warps"], "roles": sorted(d["roles"]), "spans": spans}
+        out[lane] = {"warps": d["warps"], "roles": sorted(d["roles"]), "spans": spans, "warp_intervals": d["p"]}
     return out
 
 
@@ -270,15 +357,18 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
     out = []
     for kind in kinds:
         agg: dict = {}
-        launches, lanes = set(), {}
+        launches, lanes, recorded = set(), {}, set()
+        path_launches, path_count = set(), 0
+        intervals = {}
         for (name, cta), windows in work.items():
             n = nodes.get(name)
             if n is None or n.get("kind", n["name"]) != kind:
                 continue
+            path_launches.add(name)
+            path_count += 1
             ps = phase_spans(n, cta)
             if not ps:
                 continue
-            launches.add(name)
             for lane, d in ps.items():
                 ln = lanes.setdefault(lane, {"warps": 0, "roles": set()})
                 ln["warps"] = max(ln["warps"], d["warps"])
@@ -287,19 +377,24 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
                     continue
                 c0 = min(x[1] for x in d["spans"])
                 for ph, a, b in d["spans"]:
+                    launches.add(name)
+                    recorded.add((name, cta))
+                    intervals.setdefault((lane, ph), []).extend(d["warp_intervals"][ph])
                     on_path = _len(_intersect([(a, b)], windows))
                     agg.setdefault((lane, ph), []).append((a, b, a - c0, on_path))
         if not agg:
             continue
         rows = []
         for (lane, ph), v in agg.items():
-            o = ov.over([(a, b) for a, b, _, _ in v]) if ov else {"counters": {}}
-            rows.append({"lane": lane, "phase": ph, "ctas": len(v),
+            ivs = intervals[lane, ph]
+            o = ov.over(ivs) if ov else {"counters": {}}
+            rows.append({"lane": lane, "phase": ph, "ctas": len(v), "warp_intervals": len(ivs),
                          "us": round(sum(b - a for a, b, _, _ in v) / len(v), 3),
                          "path_work_overlap_us": round(sum(t for _, _, _, t in v), 3),
                          "at_us": round(sum(x for _, _, x, _ in v) / len(v), 3), **o})
         rows.sort(key=lambda r: (r["lane"] != "compute", r["at_us"]))
-        out.append({"kind": kind, "launches": len(launches), "ctas": max(r["ctas"] for r in rows),
+        out.append({"kind": kind, "launches": len(launches), "ctas": len(recorded),
+                    "path_launches": len(path_launches), "path_ctas": path_count,
                     "lanes": {k: {"warps": v["warps"], "roles": sorted(v["roles"])} for k, v in lanes.items()},
                     "rows": rows})
     return out
@@ -374,13 +469,28 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
     covered = _intersect(eligible, _union(zip(ov.me.t0[valid], ov.me.t1[valid])))
     if eligible and not covered:
         return None
-    idle = _intersect(low, eligible)
-    nc_part, w_part = _intersect(low, nc), _intersect(low, waits)
+    # Never splice adjacent waits into a longer interval to qualify a boundary sample.
+    def contained(intervals):
+        if not intervals:
+            return []
+        a, b = np.asarray(intervals).T
+        first, last = ov.me.full_ranges(a, b)
+        mask = np.zeros_like(valid)
+        for i, j in zip(first, last):
+            mask[i:j] = True
+        mask &= valid
+        return _union(zip(ov.me.t0[mask], ov.me.t1[mask]))
+
+    nc_bins = contained(nc)
+    wait_bins = contained([(a, b) for a, b, _ in waits_by])
+    full = _union(nc_bins + wait_bins)
+    idle = _intersect(low, full)
+    nc_part, w_part = _intersect(low, nc_bins), _intersect(low, wait_bins)
     works = sorted((float(s["start"]), float(s["end"]), s["node"]) for s in m.get("path", []) if s["kind"] == "work")
     rows = []
     for a, b in sorted(idle, key=lambda x: x[0] - x[1])[:top]:
-        why = ["no compute"] if _intersect([[a, b]], nc) else []
-        ws = [s for wa, wb, s in waits_by if wb > a and wa < b]
+        why = ["no compute"] if _intersect([[a, b]], nc_part) else []
+        ws = [s for wa, wb, s in waits_by if wb > a and wa < b and _intersect([[wa, wb]], w_part)]
         for s in ws[:1]:
             prod = (s.get("producer") or ["?"])[0]
             why.append(f"{s['kind']} {prod} -> {s['node']}" if s["kind"] == "handoff" else f"{s['kind']} {s['node']}")
@@ -395,6 +505,7 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
         rows.append(r)
     return {"threshold_pct": thr, "scope": "no-compute or path-wait times only (whole step: dram_low)",
             "eligible_us": round(_len(eligible), 3), "covered_us": round(_len(covered), 3),
+            "has_full_sample": bool(full), "full_bin_us": round(_len(full), 3), "overlap_low_us": round(_len(_intersect(low, eligible)), 3),
             "basis": "read_and_write" if writes else "read_only_proxy",
             "us": round(_len(idle), 3), "pct_of_path": round(100 * _len(idle) / span, 2)
             if span else None, "no_compute_us": round(_len(nc_part), 3), "path_wait_us": round(_len(w_part), 3),
@@ -415,17 +526,33 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
     span = float(m.get("span_us") or 0.0)
     rd_low = _intersect(low_intervals(ov.me, "dram_read_pct", hbm_low), [[0.0, span]]) if ov.me else []
     has_rd = "dram_read_pct" in ov.labels
-    seg_rows = [{"segment": r["segment"], "us": r["us"], **ov.over(segs.get(r["segment"], [])),
-                 "dram_read_low_pct": low_share(segs.get(r["segment"], []), rd_low) if has_rd else None}
+    channels = [ov.labels.index(k) for k in ("dram_read_pct", "dram_write_pct") if k in ov.labels]
+    if has_rd:
+        valid = ov.me.ok[:, channels].all(axis=1)
+        low = valid & (ov.me.v[:, channels] < hbm_low).all(axis=1)
+        widths = (ov.me.t1 - ov.me.t0)[:, None]
+        times = np.vstack([np.zeros((1, 2)), np.cumsum(np.column_stack((valid, low)) * widths, axis=0)])
+
+    def item(ivs):
+        row = ov.over(ivs)
+        read = row["counters"].get("dram_read_pct", {})
+        row["dram_read_low_pct"] = low_share(ivs, rd_low) if read.get("coverage_pct") == 100 else None
+        if has_rd and ivs:
+            # Require both metrics in the same sample, not two averages across different times.
+            a, b = np.asarray(ivs).T
+            first, last = ov.me.distinct_ranges(*ov.me.full_ranges(a, b))
+            covered, low_us = (times[last] - times[first]).sum(axis=0)
+            row["dram_full_bins"] = {"basis": "read_and_write" if len(channels) == 2 else "read_only_proxy",
+                                     "covered_us": round(float(covered), 3),
+                                     "low_us": round(float(low_us), 3) if covered else None}
+        return row
+
+    seg_rows = [{"segment": r["segment"], "us": r["us"], **item(segs.get(r["segment"], []))}
                 for r in top_segments]
     kind_rows = []
     for r in by_kind:
         ivs = kw.get(r["kind"], [])
-        kind_rows.append({"kind": r["kind"], "work_us": round(_len(ivs), 3), "segments": len(ivs), **ov.over(ivs),
-                          "dram_read_low_pct": low_share(ivs, rd_low) if has_rd else None})
-    for row in seg_rows + kind_rows:
-        if row["counters"].get("dram_read_pct", {}).get("coverage_pct", 0) < 100:
-            row["dram_read_low_pct"] = None
+        kind_rows.append({"kind": r["kind"], "work_us": round(_len(ivs), 3), "segments": len(ivs), **item(ivs)})
     nph = min(top, 5)
     phased = []
     nodes = {n["name"]: n for n in m.get("nodes", [])}
@@ -435,8 +562,9 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
         if r["kind"] in has_warps and len(phased) < nph:
             phased.append(r["kind"])
     return {**ov.meta(), "low_threshold_pct": hbm_low, "top_segments": seg_rows, "by_kind": kind_rows,
-            "phase_scope": "us is mean per recorded CTA; path_work_overlap_us sums overlap with that CTA's path work. "
-                           "Lanes may overlap. Device samples cover full phases; they do not measure stall causes.",
+            "phase_scope": "Only recorded CTAs on path work segments; us is mean per recorded CTA; path_work_overlap_us sums overlap with that CTA's path work. "
+                           "Lanes may overlap. Means include partial device-wide bins. A full sample needs at least one "
+                           "valid metric and both edges inside the phase after any stamp margin. No PM lag correction.",
             "phases": kind_phases(m, ov, phased), "hbm_idle": hbm_idle(m, ov, hbm_low, top=max(3, min(top, 8))),
             "dram_low": dram_low(m, ov, hbm_low)}
 
@@ -444,11 +572,16 @@ def summary_block(m: Mapping, top_segments: Sequence[Mapping], by_kind: Sequence
 # ------------------------------------------------------------------------------------------- text
 
 
+def counter_pct(value):
+    if value is None:
+        return "-"
+    return "<1" if 0 < value < 1 else f"{value:.0f}"
+
+
 def _cell(c: Optional[Mapping]) -> str:
     if not c:
         return "    -   "
-    mn = c.get("min")
-    return f"{c['mean']:4.0f}/{'-' if mn is None else f'{mn:.0f}':<3}"
+    return f"{counter_pct(c['mean']):>4}/{counter_pct(c.get('min')):<3}"
 
 
 def _cut(s: str, n: int) -> str:
@@ -460,13 +593,29 @@ def _width(names: Sequence[str], lo: int, hi: int) -> int:
 
 
 def _rk(r: Optional[Mapping]) -> str:
-    return f"{r['lo']:.0f}-{r['hi']:.0f}" if r else "-"
+    if r and "full_bins" in r:
+        r = r["full_bins"]
+    return f"{counter_pct(r['lo'])}-{counter_pct(r['hi'])}" if r else "-"
 
 
 def table_header(ov: Mapping, first: str, width: int, extra: str = "") -> str:
     cols = "".join(f"{short(lab):>8}" for lab in ov["labels"])
     rk = "".join(f"  {short(lab):>7}" for lab in RANK_TEXT if lab in ov["labels"]) if ov.get("gpus", 0) > 1 else ""
     return f"  {first:<{width}}{extra}{cols}{'  | GPUs' if rk else ''}{rk}"
+
+
+def _phase_support(row):
+    n = row.get("positive_intervals")
+    if not n:
+        return "—"
+    return f"{n - row['intervals_without_full_sample']}/{n}"
+
+
+def sample_flags(row, labels):
+    c = row.get("counters") or {}
+    incomplete = any(c.get(label, {}).get("coverage_pct", 0) < 100 for label in labels)
+    return (("?" if incomplete else "") + ("~" if row.get("subsample_intervals") else "")
+            + ("*" if row.get("intervals_without_full_sample") else ""))
 
 
 def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") -> str:
@@ -476,12 +625,26 @@ def table_row(ov: Mapping, first: str, width: int, o: Mapping, extra: str = "") 
     if ov.get("gpus", 0) > 1:
         r = o.get("ranks") or {}
         rk = "  |     " + "".join(f"  {_rk(r.get(lab)):>7}" for lab in RANK_TEXT if lab in ov["labels"])
-    if o.get("subsample_intervals"):
-        first = "~" + first
-    if any(v.get("coverage_pct", 100) < 100 for v in c.values()) or len(c) < len(ov["labels"]):
-        first = "?" + first
+    first = sample_flags(o, ov["labels"]) + first
     name = first if len(first) <= width else first[:width - 2] + ".."
     return f"  {name:<{width}}{extra}{cells}{rk}"
+
+
+SAMPLE_LEGEND = (
+    "  ~ includes intervals shorter than one sample. ? incomplete metric coverage. Means use measured time only.",
+    "  * at least one interval lacks a full counter sample after any stamp-clock margin.",
+    "  full/n = retained positive warp intervals containing a full device sample (any metric) / total. "
+    "Means include partial bins, not warp utilization.",
+)
+
+
+def sample_notes(meta):
+    notes = list(SAMPLE_LEGEND)
+    notes.extend(f"  {short(label)} = {meaning}." for label, meaning in meta.get("compute_metrics", {}).items())
+    if meta.get("gpus", 0) > 1:
+        notes.append("  GPUs: full-bin range requires this metric in every interval on at least two ranks.")
+    notes.extend("  counter evidence: " + warning for warning in meta.get("warnings", []))
+    return notes
 
 
 def render_text(ov: Mapping) -> list:
@@ -490,17 +653,23 @@ def render_text(ov: Mapping) -> list:
     head = [f"overlay: hardware counters during each item, % of peak; mean/min on this GPU ({MI.gpu_label(ov)})"
             + (f", one sample per {iv / 1000:.1f} µs, device-wide" if iv else ""),
             "  min = lowest sample inside the interval, or the lowest per-interval mean when the item spans several"
-            + (f"; GPUs = range of the {gp} GPUs' means over the same interval" if gp > 1 else "")]
+            + ("; GPUs = range of full-bin means for ranks with this metric in every interval (at least two)" if gp > 1 else "")]
     L = list(head)
-    L.append("  ~ includes intervals shorter than one sample. ? incomplete metric coverage. Means use measured time only.")
+    L.extend(SAMPLE_LEGEND)
     thr = ov.get("low_threshold_pct", HBM_LOW_PCT)
     lowcol = "dram_read_low_pct" in (ov["top_segments"][0] if ov["top_segments"] else {}) and "dram_read_pct" in \
         ov["labels"]
-    lh = f"{f'rd<{thr:g}%':>8}" if lowcol else ""
+    strict = any("dram_full_bins" in r for r in ov["top_segments"] + ov["by_kind"])
+    lh = ("  low/seen µs" if strict else f"{f'rd<{thr:g}%':>8}") if lowcol else ""
 
     def lc(r: Mapping) -> str:
         if not lowcol:
             return ""
+        if strict:
+            bins = r.get("dram_full_bins", {})
+            low = bins.get("low_us")
+            cell = "-" if low is None else f"{low:.1f}/{bins['covered_us']:.1f}"
+            return f"{cell:>{len(lh)}}"
         v = r.get("dram_read_low_pct")
         return f"{'-' if v is None else f'{v:.0f}%':>8}"
 
@@ -515,7 +684,10 @@ def render_text(ov: Mapping) -> list:
         partial = [f"{k} {t:g} µs" for k, t in dl.get("covered_us_by_metric", {}).items() if t < dl["step_us"]]
         cov = "; partial coverage: " + ", ".join(partial) if partial else ""
         L.append(f"dram_low (whole step, this GPU, whatever ran): {'; '.join(parts)}{cov}")
-        if lowcol:
+        if lowcol and strict:
+            basis = "read and write each" if "dram_write_pct" in ov["labels"] else "writes unknown; rd"
+            L.append(f"  low/seen µs: {basis}<{thr:g}% / valid complete bins inside each item; - means no full sample.")
+        elif lowcol:
             L.append(f"  per item: column rd<{thr:g}% below = share of the item's time with DRAM read < {thr:g}%")
     W = _width([r["segment"] for r in ov["top_segments"]] + [r["kind"] for r in ov["by_kind"]], 24, 56)
     L.append("overlay_top_segments:")
@@ -528,18 +700,25 @@ def render_text(ov: Mapping) -> list:
         L.append(table_row(ov, r["kind"], W, r, f"{r['work_us']:9.1f}{lc(r)}"))
     if ov.get("phases"):
         L.append("overlay_phases (CTAs on the path; a phase runs from the previous mark to its own; µs = mean over "
-                 "the path CTAs of the lane's median warp; waited = resident before release):")
+                 "path CTA lane medians; PM uses actual warp spans; waited = resident before release):")
         for k in ov["phases"]:
             lanes = ", ".join(f"{ln} {d['warps']} warps ({'+'.join(d['roles'])})" for ln, d in k["lanes"].items())
-            L.append(f"  {k['kind']}: {k['launches']} launches, {k['ctas']} CTAs on the path; {lanes}")
-            L.append(table_header(ov, "  lane    phase", W - 2, f"{'µs':>9}"))
+            L.append(f"  {k['kind']}: phases recorded in {k['launches']}/{k.get('path_launches', k['launches'])} "
+                     f"launches, {k['ctas']}/{k.get('path_ctas', k['ctas'])} CTAs on the path; {lanes}")
+            width = 13 + _width([r["phase"] for r in k["rows"]], 10, 32)
+            L.append(table_header(ov, "  lane    phase", width, f"{'µs':>9}{'full/n':>11}"))
             for r in k["rows"]:
-                L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", W - 2, r, f"{r['us']:9.2f}"))
+                L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", width, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
     h = ov.get("hbm_idle")
     if h:
+        if h.get("has_full_sample") is False and h.get("eligible_us"):
+            L.append("hbm_idle_on_waits: unknown; no complete device sample inside a gap or individual wait.")
+            return L
         channels = "read and write" if h.get("basis") == "read_and_write" else "read only (writes unknown)"
         L.append(f"hbm_idle_on_waits: {h['us']:.1f} µs ({h['pct_of_path'] or 0:.1f}% of path) with DRAM {channels} < "
                  f"{h['threshold_pct']:g}% while no compute span is recorded or the path waits, in {h['intervals']} intervals")
+        if "full_bin_us" in h:
+            L.append(f"  {h['full_bin_us']:.3f} µs in full bins after stamp margin; partial bins excluded.")
         if "covered_us" in h:
             L.append(f"  measured {h['covered_us']:.3f} of {h['eligible_us']:.3f} µs eligible. Low reads alone cannot establish HBM idle.")
         L.append(f"  of it no compute {h['no_compute_us']:.1f} µs, path waits {h['path_wait_us']:.1f} µs (both counted "
@@ -581,14 +760,15 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
     next_s = next((path[k] for k in range(max(idx) + 1, len(path)) if path[k]["node"] != name), None) if idx else None
     on_path = {s["cta"] for s in path if s["node"] == name}
     jobs = []
-    groups = sorted(MI.cta_jobs(node), key=lambda j: min(j["ids"]))
+    cupti = MI.is_cupti_only(node)
+    groups = [] if cupti else sorted(MI.cta_jobs(node), key=lambda j: min(j["ids"]))
     for index, j in enumerate(groups):
         ids = set(j["ids"])
         if max_jobs and index >= max_jobs and ids.isdisjoint(on_path):
             continue
         cs = [c for c in node.get("ctas", []) if c[0] in ids]
         spans = {"wait": [(c[2], c[3]) for c in cs if c[3] is not None and c[3] > c[2]],
-                 "work": [(c[3] if c[3] is not None else c[2], c[4] if c[4] is not None else c[5]) for c in cs],
+                 "work": [(c[3], c[4] if c[4] is not None else c[5]) for c in cs],
                  "tail": [(c[4], c[5]) for c in cs if c[4] is not None and c[5] > c[4]]}
         cta_rows = []
         for ph, ivs in spans.items():
@@ -606,16 +786,16 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             for lane, d in phase_spans(node, c).items():
                 lanes.append({"cta": c, "on_path": c in on_path, "lane": lane, "warps": d["warps"],
                               "roles": d["roles"],
-                              "rows": [{"phase": ph, "start": round(a, 3), "us": round(b - a, 3), **over([(a, b)])}
+                              "rows": [{"phase": ph, "start": round(a, 3), "us": round(b - a, 3),
+                                        "warp_intervals": len(d["warp_intervals"][ph]), **over(d["warp_intervals"][ph])}
                                        for ph, a, b in d["spans"]]})
         jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "first_start": round(j["first_start"], 3),
-                     "first_waited": round(j["first_waited"], 3), "last_end": round(j["last_end"], 3),
+                     "first_waited": None if j["first_waited"] is None else round(j["first_waited"], 3), "last_end": round(j["last_end"], 3),
                      "path_ctas": sorted(ids & on_path), "cta_spans": cta_rows, "warp_ctas": len(warp_ctas),
                      "lanes": lanes})
     sname = lambda s: None if s is None else f"{s['kind']} {s['node']}"  # noqa: E731
-    cupti = MI.is_cupti_only(node)
     return {"schema": "ctamap.launch/1", "node": name, "kind": node.get("kind", name), "grid": node.get("grid"),
-            "ctas": (MI.grid_ctas(node) or len(node.get("ctas", []))) if cupti else len(node.get("ctas", [])),
+            "ctas": MI.grid_ctas(node) if cupti else len(node.get("ctas", [])),
             "source": "cupti" if cupti else "stamp", "start": round(t0, 3), "end": round(t1, 3), "us": round(t1 - t0, 3),
             "launch_index": order.index(name) if name in order else None, "launches_on_path": len(order),
             "phase_flow": node.get("phase_flow"),
@@ -627,8 +807,9 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
 
 def render_launch(d: Mapping) -> str:
     ov = d["overlay"]
+    grid = f"grid {d['grid']}, {d['ctas']} CTAs" if d["ctas"] is not None else "grid unknown"
     L = [f"schema: {d['schema']}",
-         f"launch: {d['node']} ({d['kind']}), grid {d['grid']}, {d['ctas']} CTAs"
+         f"launch: {d['node']} ({d['kind']}), {grid}"
          f"{' (CUPTI interval only: no stamps, no CTA records; waits inside count as work)' if d.get('source') == 'cupti' else ''}"
          f", [{d['start']:.2f}, {d['end']:.2f}] "
          f"µs = {d['us']:.2f} µs; launch {d['launch_index']} of {d['launches_on_path']} of this kernel on the path",
@@ -636,25 +817,27 @@ def render_launch(d: Mapping) -> str:
          f"phases: {', '.join(d['phases'])}; roles: {', '.join(d['roles']) or '-'}"]
     if not ov.get("labels"):
         L.append("counters: none in this map")
+    else:
+        L.extend(sample_notes(ov))
     W = _width([s["segment"] for s in d["segments"]] + ["whole launch (first start..last end)"], 30, 64)
     L.append("segments of this launch on the path (+ counters during them):")
     L.append(table_header(ov, "segment", W, f"{'µs':>9}"))
     for s in d["segments"]:
         L.append(table_row(ov, s["segment"], W, s, f"{s['us']:9.2f}"))
     L.append(table_row(ov, "whole launch (first start..last end)", W, ov.get("launch", {}), f"{d['us']:9.2f}"))
+    if d.get("source") == "cupti":
+        L.append("No CTA rows; stamp the kernel at Level 1 to see them.")
+        return "\n".join(L)
     if d.get("omitted_jobs"):
         L.append(f"omitted {d['omitted_jobs']} non-path jobs by request")
     L.append("row groups (declared CTA jobs or recorded warp roles); CTA spans: wait = start..waited, work = "
              "waited..main (or end), tail = main..end; µs median [max] over the CTAs; counters over all of them:")
     for j in d["jobs"]:
-        if d.get("source") == "cupti":
-            L.append(f"  CUPTI interval {j['first_start']:.2f} .. {j['last_end']:.2f} µs (no CTA rows; stamp the kernel, "
-                     "Level 1, to see them)")
-            continue
         pc = f"; on the path: CTA {','.join(map(str, j['path_ctas']))}" if j["path_ctas"] else ""
         jn = j["job"] + (" (CTAs without warp records)" if j["job"] == "unrecorded" else "")
+        release = "-" if j["first_waited"] is None else f"{j['first_waited']:.2f}"
         L.append(f"  job {jn} [CTAs {_cut(j['ctas'], 60)}] ({j['n']}): first start {j['first_start']:.2f}, first released "
-                 f"{j['first_waited']:.2f}, last end {j['last_end']:.2f}{pc}")
+                 f"{release}, last end {j['last_end']:.2f}{pc}")
         L.append(table_header(ov, "  cta span", 28, f"{'µs':>15}"))
         for r in j["cta_spans"]:
             L.append(table_row(ov, f"  {r['phase']} ({r['ctas']} CTAs)", 28, r,
@@ -662,7 +845,7 @@ def render_launch(d: Mapping) -> str:
         for ln in j["lanes"]:
             L.append(f"    CTA {ln['cta']}{' (on the path)' if ln['on_path'] else ''} {ln['lane']} lane, "
                      f"{ln['warps']} warps ({'+'.join(ln['roles'])}); phase = previous mark .. its mark:")
-            L.append(table_header(ov, "    phase      start", 28, f"{'µs':>9}"))
+            L.append(table_header(ov, "    phase      start", 28, f"{'µs':>9}{'full/n':>11}"))
             for r in ln["rows"]:
-                L.append(table_row(ov, f"    {r['phase']:<10} {r['start']:.2f}", 28, r, f"{r['us']:9.2f}"))
+                L.append(table_row(ov, f"    {r['phase']:<10} {r['start']:.2f}", 28, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
     return "\n".join(L)

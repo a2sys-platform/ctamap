@@ -16,7 +16,8 @@ from . import info, overlay
 from .diff import segments
 from .flow import evidence_lines
 from .mapjson import inverted_segments
-from .perturb import flagged_kinds
+from .codegen import resource_line
+from .perturb import comparison_lines, flagged_kinds, paired_lines
 
 SCHEMA = "ctamap.summary/1"
 FIX = {
@@ -198,7 +199,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     pert = m.get("perturbation") or None
     flagged = sorted(flagged_kinds(m)) if pert else []
     flagged_us = sum(r["us"] for r in on_span if _seg_kind(r["segment"])[2] in flagged)
-    cnt = m.get("counters") or {}
+    cnt = info.local_counters(m) or {}
     from .counters import evidence
     stats = overlay.Strips(cnt).stats([(0, span)], coverage=True) or {}
     cmean = {lab: stats.get(lab, {}).get("mean") for lab in cnt.get("labels", [])}
@@ -231,11 +232,25 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                    or None}
                   if clk else None),
         "warp_clock": info.phase_clock_evidence(m),
-        "perturbation": ({"step": pert.get("step"), "threshold_pct": pert.get("threshold_pct"),
+        "perturbation": ({"step": pert.get("step"), "step_comparisons": pert.get("step_comparisons", {}),
+                          "codegen": {k: v["codegen"] for k, v in (pert.get("kernels") or {}).items()
+                                      if v.get("codegen")},
+                          "kernel_comparisons": pert.get("kernel_comparisons", {}),
+                          "threshold_pct": pert.get("threshold_pct"),
+                          "sample_issues": {
+                              k: {key: v[key] for key in ("sample_issue", "own_sample_issue") if key in v}
+                              for k, v in (pert.get("kernels") or {}).items()
+                              if "sample_issue" in v or "own_sample_issue" in v},
+                          "flag_reasons": {k: v["flag_reasons"] for k, v in (pert.get("kernels") or {}).items()
+                                           if v.get("flag_reasons")},
                           "flagged_kernels": pert.get("flagged", []), "flagged_nodes": len(flagged),
                           "top_segments_on_flagged_us": round(flagged_us, 3)} if pert else None),
-        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage, "interval_ns": cnt.get("interval_ns"),
-                      **evidence(cnt, span)} if cnt else None),
+        "counters": ({"labels": cnt.get("labels", []), "step_mean_pct": cmean, "coverage_pct": coverage,
+                      "full_bin_count": {lab: stats.get(lab, {}).get("full_bin_count", 0) for lab in cmean},
+                      "full_bin_mean": {lab: stats.get(lab, {}).get("full_bin_mean") for lab in cmean},
+                      "full_bin_pct": {lab: stats.get(lab, {}).get("full_bin_pct", 0) for lab in cmean},
+                      "interval_ns": cnt.get("interval_ns"),
+                      **evidence(cnt, span, ranks=m.get("rank_counters"))} if cnt else None),
         "decision_rule": "stamped map explains; decide keeps on the unstamped step time"
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
@@ -303,13 +318,31 @@ def render_text(s: Mapping) -> str:
              f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
              f"{p['producer_working_us']:.1f}")
     pt = s.get("perturbation")
-    if pt and pt.get("step"):
-        st = pt["step"]
-        L.append(f"perturbation: step unstamped {st.get('unstamped_us')} µs, stamped {st.get('stamped_us')} µs, "
-                 f"delta {st.get('delta_pct')}%; kernels over {pt['threshold_pct']}%: "
-                 f"{', '.join(pt['flagged_kernels']) or 'none'}")
-    else:
-        L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
+    st = (pt or {}).get("step") or {}
+    if st.get("sample_issue"):
+        L.append(f"perturbation: not measured as a pair: {st['sample_issue']} (valid step samples: {st['n']})")
+    elif st.get("unstamped_us") is not None and st.get("stamped_us") is not None:
+        delta = st.get("delta_pct")
+        L.append(f"perturbation: step unstamped {st['unstamped_us']} µs, stamped {st['stamped_us']} µs"
+                 + (f", delta {delta}%" if delta is not None else ""))
+    elif st or not (pt or {}).get("step_comparisons"):
+        L.append("perturbation: not measured for both step passes")
+    L.extend(comparison_lines(pt))
+    for name, cg in ((pt or {}).get("codegen") or {}).items():
+        if line := resource_line(cg):
+            L.append(f"kernel {name} · original → stamped · {line}")
+    for name, comparisons in ((pt or {}).get("kernel_comparisons") or {}).items():
+        L.extend(f"kernel {name} · {line}" for line in paired_lines(comparisons))
+    issues = (pt or {}).get("sample_issues", {})
+    if issues:
+        L.append(f"  incomplete kernel comparisons: {len(issues)}; " + "; ".join(
+            f"{k}: " + ", ".join(("own: " if key == "own_sample_issue" else "") + msg
+                                 for key, msg in reasons.items())
+            for k, reasons in list(issues.items())[:5]))
+    if pt and pt.get("flagged_kernels"):
+        reasons = pt.get("flag_reasons", {})
+        L.append("  flagged kernels: " + ", ".join(
+            k + (" (" + ", ".join(reasons[k]) + ")" if k in reasons else "") for k in pt["flagged_kernels"]))
     L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
     coverage = mp.get("phase_coverage")
     if coverage:
@@ -385,9 +418,16 @@ def render_text(s: Mapping) -> str:
                  + f" (pass: {cn['pass']})")
         if cn.get("scope_note"):
             L.append(cn["scope_note"])
+        L.extend(f"  {k}: {meaning}" for k, meaning in cn.get("compute_metrics", {}).items())
         partial = [f"{k} {v:g}%" for k, v in cn.get("coverage_pct", {}).items() if v < 100]
         if partial:
             L.append("partial counter coverage: " + ", ".join(partial))
+        if cn.get("full_bin_mean"):
+            L.append("full-bin device mean: " + ", ".join(
+                f"{k} {v:g}%" if v is not None else f"{k} —" for k, v in cn["full_bin_mean"].items()))
+        if cn.get("full_bin_pct"):
+            L.append("time in full bins after stamp margin: " +
+                     ", ".join(f"{k} {v:g}%" for k, v in cn["full_bin_pct"].items()))
         L.extend("counter evidence: " + message for message in cn.get("warnings", []))
     if s.get("overlay"):
         L += overlay.render_text(s["overlay"])

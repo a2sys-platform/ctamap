@@ -249,7 +249,8 @@ def cmd_phases(a) -> int:
     def run():
         d = Q.phase_table(m, _flt(a), by=a.by, launch=a.launch, counters=a.counters)
         if a.vs:
-            d = Q.compare_phases(d, Q.phase_table(mapjson.load(a.vs), _flt(a), by=a.by, launch=a.launch))
+            d = Q.compare_phases(d, Q.phase_table(mapjson.load(a.vs), _flt(a), by=a.by, launch=a.launch,
+                                                 counters=a.counters))
         return d
 
     return _emit(a, _query(a, run), Q.render_phases)

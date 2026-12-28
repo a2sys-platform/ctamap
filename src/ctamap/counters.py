@@ -66,7 +66,7 @@ STRIPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # ------------------------------------------------------------------------------------------- timeline (CPU)
 
 
-def evidence(c: Mapping, span_us=None) -> dict:
+def evidence(c: Mapping, span_us=None, *, ranks: Optional[Mapping] = None) -> dict:
     """Shared provenance for summaries and viewers; missing provenance is not same-pass proof."""
     meta = c.get("meta") or {}
     capture_pass = c.get("pass", meta.get("pass", "unknown"))
@@ -86,6 +86,37 @@ def evidence(c: Mapping, span_us=None) -> dict:
         else:
             warnings.append("Counter alignment has not been validated.")
     metrics = dict(zip(c.get("labels") or [], c.get("metrics") or []))
+    incompatible, excluded_ranks, unverified_ranks = {}, {}, []
+    scope = meta.get("scope", "device")
+    for rank, strip in (ranks or {}).items():
+        if not strip.get("samples"):
+            continue
+        sources = dict(zip(strip.get("labels") or [], strip.get("metrics") or []))
+        remote = strip.get("meta") or {}
+        remote_scope = remote.get("scope", "device")
+        origin = strip.get("pass", remote.get("pass", "unknown"))
+        clock = strip.get("alignment", remote.get("alignment"))
+        stamp = clock.get("stamp_clock") if isinstance(clock, Mapping) else None
+        if strip.get("overflow"):
+            excluded_ranks[str(rank)] = "counter overflow"
+        elif origin == "separate":
+            excluded_ranks[str(rank)] = "separate execution"
+        elif isinstance(stamp, Mapping) and stamp.get("consistent") is False:
+            excluded_ranks[str(rank)] = "inconsistent stamp clock"
+        elif origin != "same" or not isinstance(clock, Mapping) or clock.get("verified") is not True:
+            unverified_ranks.append(str(rank))
+        if str(rank) in excluded_ranks:
+            continue
+        for label in strip.get("labels") or []:
+            if label in c.get("labels", []) and (not metrics.get(label) or metrics[label] != sources.get(label)
+                                                  or scope != remote_scope):
+                incompatible.setdefault(label, {})[str(rank)] = {"metric": sources.get(label), "scope": remote_scope}
+    if excluded_ranks:
+        warnings.append("Excluded from rank ranges: " + ", ".join(f"{r} ({why})" for r, why in excluded_ranks.items()))
+    if unverified_ranks:
+        warnings.append("Rank execution or alignment unverified: " + ", ".join(unverified_ranks))
+    if incompatible:
+        warnings.append("Rank ranges omitted for different or unknown metrics or scopes: " + ", ".join(incompatible))
     if "hmma" in (metrics.get("tensor_pct") or ""):
         warnings.append("Tensor samples cover HMMA only. Other Tensor instructions are unmeasured.")
     if meta.get("image_capacity_reached"):
@@ -117,14 +148,38 @@ def evidence(c: Mapping, span_us=None) -> dict:
                 gaps[label] = [list(pair) for pair in missing_us]
         if gaps:
             warnings.append("PM coverage is partial. Hatched counter intervals are unmeasured, not zero.")
-    return {"unmeasured_us": gaps, "metrics_by_label": metrics, "pass": capture_pass, "scope": meta.get("scope", "device"),
+    return {"unmeasured_us": gaps, "metrics_by_label": metrics, "pass": capture_pass, "scope": scope,
             "scope_note": ("Device-wide samples, not per CTA. SM active is not compute throughput. "
                            "Tensor and FMA pipes cover only their own operations. "
                            "DRAM read and write percentages are separate, not total HBM utilization."),
+            "incompatible_rank_metrics": incompatible,
+            "excluded_ranks": excluded_ranks, "unverified_ranks": unverified_ranks,
             "alignment": alignment, "overflow": bool(c.get("overflow")),
             "dropped_samples": dropped, "excluded_sample_count": excluded,
             "excluded_start_crossing": crosses_start,
+            "compute_metrics": _compute_metrics(c, metrics),
             "missing_metrics": missing, "warnings": warnings}
+
+
+def _compute_metrics(c, metrics):
+    labels = set(c.get("labels") or ())
+    compute = {}
+    if "sm_active_pct" in labels:
+        compute["sm_active_pct"] = "active SM cycles, not compute throughput"
+    if "tensor_pct" in labels:
+        source = metrics.get("tensor_pct") or ""
+        if "hmma" in source:
+            tensor = "HMMA instruction rate" if "inst_executed" in source else "HMMA active cycles"
+        elif "pipe_tensor_cycles_active" in source:
+            tensor = "Tensor pipe active cycles"
+        else:
+            tensor = "Tensor metric; instruction coverage unknown"
+        compute["tensor_pct"] = tensor
+    if "fma_pct" in labels:
+        compute["fma_pct"] = "FMA pipe active cycles"
+    if "fmalite_pct" in labels:
+        compute["fmalite_pct"] = "FMA-lite active cycles, not the full FMA pipe"
+    return compute
 
 
 def sample_values(row):

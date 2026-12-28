@@ -207,3 +207,21 @@ def test_broken_pm_keeps_activity_and_other_devices(tmp_path, monkeypatch):
         assert warning in (tmp_path/f'{name}.summary.txt').read_text()
         assert warning in (tmp_path/f'{name}.html').read_text()
     assert 'requested PM file missing' in (tmp_path/'window.txt').read_text()
+
+
+def test_replay_durations_match_full_ids_across_parallel_branches():
+    import pytest
+    from ctamap.profile_build import replay_durations
+
+    a, b = (1 << 32) + 7, (2 << 32) + 7
+    nodes = {a: "left", b: "right"}
+    rows = [dict(pid=5, device=1, name="same", correlation=c, graph_node=g, start=t, end=t+d)
+            for c, g, t, d in [(9, a, 1, 4), (9, b, 2, 7), (8, b, 12, 3), (8, a, 13, 2)]]
+    assert replay_durations(reversed(rows), nodes, 2) == {"left": [4, 2], "right": [7, 3]}
+    for change in (dict(correlation=8), dict(graph_node=b), dict(device=0), dict(pid=6),
+                   dict(correlation=0), dict(end=1), dict(name="replacement"),
+                   dict(grid=[2, 1, 1]), dict(block=[32, 1, 1])):
+        with pytest.raises(ValueError):
+            replay_durations([dict(rows[0], **change), *rows[1:]], nodes, 2)
+    with pytest.raises(ValueError):
+        replay_durations(rows, {a: "same", b: "same"}, 2)

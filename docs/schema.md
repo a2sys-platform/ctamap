@@ -59,7 +59,9 @@ Perturbation:
 | Field | Meaning |
 |---|---|
 | `threshold_pct` | flag threshold (5) |
-| `step` | `unstamped_us` (the decision number), `stamped_us`, `delta_us`, `delta_pct`, `n` |
+| `step` | `unstamped_us` (the decision number), `stamped_us`, `delta_us`, `delta_pct`, `n` (valid counts before/after). As for kernels, `sample_issue` explains omitted deltas for incomplete or unequal samples. Deltas compare medians, not individual launch pairs. |
+| `step_comparisons` | Optional label → `perturb.paired_steps(control_ns, measured_ns)`. Supply matching repeat IDs (nonempty strings or integers within ±(2⁵³−1)) → equal-length lists of positive integer step durations (ns). `control_name` and `measured_name` label the reference and comparison conditions. Optional `measured_first` maps those IDs to booleans for per-order counts and medians. Reports median change of within-pair medians, change of summed durations, and the latter’s range omitting one pair at a time (sensitivity, not a confidence interval). |
+| `kernel_comparisons` | Exact map node name → label → same paired statistics as `step_comparisons`, using matched launch durations in ns. Use `profile_build.replay_durations(selected_rows, full_id_to_node_name, repeats)` per trial to match by graph ID and replay correlation; never pool nodes just because they share a kernel kind. |
 | `kernels` | name -> `stamped`, `unstamped_us`, `stamped_us`, `delta_pct`, `own_unstamped_us`, `own_stamped_us`, `own_delta_pct`, `flag`, `codegen` (`regs`, `local_bytes`, `static_smem`, `occupancy` as [normal, stamped], `occupancy_changed`, ...) |
 | `flagged` | kernels over the threshold or with changed occupancy |
 | `unstamped_noise_pct` | median |delta| of the kernels that ran their normal build in both passes |
@@ -81,15 +83,26 @@ of the path, `nodes`, `cupti`; `opaque` = at least 5 % of the path), `clock`, `p
 Key order is fixed. `by_kind[].slot_detail` splits slot time into `before_start_us`, `resident_us`
 and `unresolved_us`; `same_launch` and `unknown_holder` count segments by inferred predecessor.
 
-`overlay`: the counter strips over the summary's items. `labels`, `short` (label -> column name), `interval_ns`,
+`overlay`: the counter strips over the summary's items. For segments and kinds, `dram_full_bins` reports
+`low_us` / `covered_us` inside complete samples after the clock margin. Both reads and writes must be low
+in the same sample unless `basis` is `read_only_proxy`. Missing support yields null, not zero. The older
+`dram_read_low_pct` includes boundary samples and measures reads alone.
+
+`labels`, `short` (label -> column name), `interval_ns`,
 `gpus` (strips on this map: 1, or every GPU's from `rank_counters`), `rank`, `low_threshold_pct` (`--hbm-low`);
 `top_segments` (`segment`, `us`, `counters`, `ranks`, `dram_read_low_pct`: % of the segment's time with DRAM read below
 the threshold), `by_kind` (`kind`, `work_us`, `segments`, `counters`, `ranks`, `dram_read_low_pct`: during the kind's
 work segments on the path), `phases` (per kernel kind with warp records on the path: `kind`, `launches`, `ctas`, `lanes` (`compute` /
-`loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median warp,
+`loader`: `warps`, `roles`), `rows` (`lane`, `phase`, `ctas`, `us` = mean over the path CTAs of the lane's median span,
+`warp_intervals` = retained individual warp spans, `positive_intervals` = those with nonzero duration.
+Text `full/n` counts positive spans containing a full device sample for any metric; each metric's
+`intervals_with_full_bin` counts only spans with valid data for that metric,
 `path_work_overlap_us` = summed intersection with each CTA's own path work (lanes can overlap),
 `at_us` after the lane's first mark, `counters`, `ranks`)), `hbm_idle` (text `hbm_idle_on_waits`; only the times when
-no compute CTA works or the path waits, with DRAM read below the threshold: `threshold_pct`, `scope`, `us`,
+no compute span is recorded or the path waits. `us` counts low reads and writes in complete samples inside a
+single gap or wait after any stamp margin; `basis=read_only_proxy` means writes are unknown. `full_bin_us` is the
+time supported by such samples, `has_full_sample=false` means unknown, and `overlap_low_us` includes partial bins.
+Other fields: `threshold_pct`, `scope`,
 `pct_of_path`, `no_compute_us`, `path_wait_us`, `intervals`, `largest`: `start`, `end`, `us`, `during`, `before`,
 `after` (path work), `ranks`), `dram_low` (the whole step, whatever ran: `threshold_pct`, `step_us`, `covered_us` (the
 part of the step the samples cover), `read` / `write` / `read_and_write`: `us`, `pct_of_step`; a key is absent when
@@ -132,7 +145,8 @@ records; for a CUPTI-only launch the grid's CTA count), `source` (`stamp` | `cup
 - the previous launch's end in issue order), `prev`, `on_path_us`, `path` (`work`, `handoff`, `slot`, `launch`,
 `producer_working`, or null), `perturbed`, optional `skew` (`spread_us`, `last_rank`, `first_rank`), optional
 `counters` (label -> `mean`, `min` over [start, end]), optional `overlap` (`--during`: `overlap_us`, `live_at_start`,
-`shared_sms`, `sms`). With `--by`: `n_groups`, `groups`: `key`, `launches`, `ctas_med`, `us_sum`, `us_med`, `us_p90`,
+`shared_sms`, `sms`). Launch spans can overlap without shared residency. Missing CTA or SM evidence gives
+`null` for the affected counts; only measured absence is zero. With `--by`: `n_groups`, `groups`: `key`, `launches`, `ctas_med`, `us_sum`, `us_med`, `us_p90`,
 `us_max`, `released_med`, `on_path_us`, `on_path_launches`, `path_wait_us`, `producer_working_us`, `after_prev_med`,
 optional `skew` (`n`, `spread_med`, `spread_max`, `last_rank_counts`), optional `counters`.
 
@@ -158,13 +172,21 @@ launch on the path: `name`, `kind`, `op`, `layer`, `send`, `skew`, `late`, `tran
 `late` (`node`, `cta`, `sm`, `x`, `y`, `z` grid coordinates, `job`, `start`, `waited`, `main`, `end`, `wait`, `work`,
 `dur`, `on_path`, `start_excess_us`, `wait_excess_us`, `work_excess_us` (vs the median CTA), `slot_holder` (`node`,
 `cta`, `ended_before_us`: the CTA that left the SM within 2 µs before this one started, or null), `reason`). Times are
-relative to each launch's first CTA start.
+relative to each launch's first CTA start. Missing SM IDs make group `sms` null and exclude the affected
+launch from `ctas_per_sm`, not from timing statistics.
+
+Per metric, `full_bin_count` and `full_bin_mean` count each valid device sample once per row and weight it by duration.
+A sample must fit inside an individual interval after the stamp-clock margin. `full_bin_pct` measures coverage of
+summed interval time; overlapping warps can share a sample. The device mean is not per-warp utilization.
 
 `ctamap.phases/1`: `launch`, `by`, `launches`, `ctas_with_warps`, `ctas_all`, `source` (`warps` / `warp_summary`
 launch counts), `counters`, `rows` (`group`, `role`, `lane` (`compute` / `loader`), `phase` (`<name> (acc)` for
 accumulated loop phases), `samples` (warps), `ctas`, `launches`, `us_med`, `us_p90`, `us_max`, `at_med` (mark time after
 the warp's start), optional `count_med`, optional `counters`); with `--vs`: `vs` (`map`, `launches`,
-`ctas_with_warps`) and per row `prev_us_med`, `prev_samples`, `delta_us_med`.
+`ctas_with_warps`) and per row `prev_us_med`, `prev_samples`, `delta_us_med`. With `--vs --counters`, `vs.counters`
+and each row's `prev_pm` retain baseline evidence. `vs.different_metrics` and `vs.unknown_metrics` identify shared
+labels whose underlying hardware metrics differ or cannot be compared. `vs.counter_differences` records differing
+scope, execution pass, interval and clock alignment fields as `current` / `previous` pairs; null means unreported.
 
 ## `ctamap.diff/1` - `ctamap diff --json`
 

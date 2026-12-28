@@ -285,3 +285,32 @@ def test_map_pm_window_requires_unique_device_and_clock_enclosure():
     axis['device'] = 3
     windows.append(windows[-1])
     assert 'pm_window_index' not in map_window(m, base)
+
+
+def test_capture_tracks_whole_samples_by_sorted_invocation(tmp_path):
+    from ctamap.counters import Timeline, save
+    rows = [['op', a, b, i, stream, dev, 0, [1,1,1], [32,1,1]]
+            for i, (a, b, stream, dev) in enumerate([
+                (4000, 6000, 7, 0), (1000, 3000, 7, 0), (1500, 2000, 8, 0), (1000, 1100, 7, 1)])]
+    (tmp_path/'kernels-1.json').write_text(json.dumps({'pid': 1, 'records': rows}))
+    timeline = Timeline(['dram'], ['dram_read_pct'], [1000, 3500], [3000, 5500], [[0], [50]],
+                        interval_ns=2000, meta={'device': 0, 'pass': 'same'})
+    save(timeline, str(tmp_path/'counters-device-0.json'))
+    model = capture_model(tmp_path)
+    assert model['counters'][0]['evidence']['no_full_sample_rows'] == {'1:7': [1], '1:8': [0]}
+
+
+def test_capture_link_resolves_device_like_detail_without_guessing_from_rank():
+    import pytest
+    from ctamap.capture_view import map_window
+
+    axis = dict(origin_ns=1000, pid=12, device=None)
+    m = dict(meta=dict(rank=7), capture_axis=axis, span_us=4)
+    assert map_window(m, 1000) is None
+    m["meta"]["device"] = 0
+    assert map_window(m, 1000)["gpu"] == 0
+    axis["device"] = 7
+    with pytest.raises(ValueError, match="device mismatch"):
+        map_window(m, 1000)
+    axis.update(device=0, pid=None)
+    assert map_window(m, 1000) is None

@@ -292,7 +292,7 @@ def _job_rows(groups: Mapping) -> list:
     for job, cs in groups.items():
         ws = [c[3] for c in cs if c[3] is not None]
         out.append({"job": job, "ctas": _ranges([c[0] for c in cs]), "n": len(cs),
-                    "first_start": min(c[2] for c in cs), "first_waited": min(ws) if ws else min(c[2] for c in cs),
+                    "first_start": min(c[2] for c in cs), "first_waited": min(ws, default=None),
                     "last_end": max(c[5] for c in cs), "ids": [c[0] for c in cs]})
     out.sort(key=lambda g: g["first_start"])
     return out
@@ -364,8 +364,23 @@ def window(m: Mapping, t0: float, t1: float) -> dict:
         n2["ctas"] = [[c[0], c[1], sh(c[2]), sh(c[3]), sh(c[4]), sh(c[5])] for c in n["ctas"]]
         if n.get("warps"):
             n2["warps"] = {k: [[r[0], r[1], *[sh(t) for t in r[2:]]] for r in rows] for k, rows in n["warps"].items()}
+        if n.get("phase_flow"):
+            flow = n2["phase_flow"] = copy.deepcopy(n["phase_flow"])
+            for pair in flow.get("parallel", []):
+                if "overlap_us" in pair:
+                    pair["overlap_us"] = [[sh(a), sh(b)] for a, b in pair["overlap_us"]]
+            for w in flow.get("windows", []):
+                if "work_before_longest_wait_us" in w:
+                    w["work_before_longest_wait_us"] = [sh(t) for t in w["work_before_longest_wait_us"]]
+                if "longest_wait" in w:
+                    times = w["longest_wait"]["times_us"]
+                    w["longest_wait"]["times_us"] = {k: sh(v) for k, v in times.items()}
         nodes.append(n2)
     out["nodes"] = nodes
+    if "origin_ns" in (out.get("capture_axis") or {}):
+        out["capture_axis"]["origin_ns"] += round(t0 * 1000)
+    if out.get("axis"):
+        out["axis"]["shift_us"] = round((out["axis"].get("shift_us") or 0) + t0, 3)
     out["path"] = []
     for s in m.get("path", []):
         if s["end"] >= t0 and s["start"] <= t1:
@@ -421,8 +436,38 @@ def phase_clock_evidence(m: dict) -> dict:
 def gpu_identity(m: Mapping) -> dict:
     """CUDA ordinals are process-local. Only a declared distributed rank identifies a rank."""
     meta = m.get("meta") or {}
-    device = (m.get("capture_axis") or {}).get("device", meta.get("device"))
-    return {"device": device, "rank": meta.get("rank", 0 if device is None else None)}
+    device = (m.get("capture_axis") or {}).get("device")
+    if device is None:
+        device = meta.get("device")
+    elif meta.get("device") is not None and str(device) != str(meta["device"]):
+        raise ValueError(f"map device mismatch: capture axis {device}, metadata {meta['device']}")
+    return {"device": device, "rank": meta.get("rank")}
+
+
+def local_counters(m: Mapping) -> Mapping:
+    """Only an explicit rank can select a strip from a distributed capture."""
+    identity = gpu_identity(m)
+    c = m.get("counters") or {}
+    seen = set()
+    for rank, strip in (m.get("rank_counters") or {}).items():
+        if str(rank) in seen:
+            raise ValueError(f"duplicate counter rank {rank}")
+        seen.add(str(rank))
+        declared = (strip.get("meta") or {}).get("rank")
+        if declared is not None and str(declared) != str(rank):
+            raise ValueError(f"counter rank mismatch: index {rank}, samples {declared}")
+        if identity["rank"] is not None and str(rank) == str(identity["rank"]):
+            device = (strip.get("meta") or {}).get("device")
+            if device is not None and identity["device"] is not None and str(device) != str(identity["device"]):
+                raise ValueError(f"counter device mismatch for local rank {rank}")
+            if not c.get("samples"):
+                c = strip or c
+    meta = c.get("meta") or {}
+    for key, expected in identity.items():
+        actual = meta.get(key)
+        if expected is not None and actual is not None and str(actual) != str(expected):
+            raise ValueError(f"counter {key} mismatch: map {expected}, samples {actual}")
+    return c
 
 
 def gpu_label(identity: Mapping) -> str:

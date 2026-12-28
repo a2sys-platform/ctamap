@@ -9,9 +9,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import mapjson
+from . import info, mapjson
 from .info import _union
-from .overlay import _intersect, _len
+from .overlay import SampleWindows, _intersect, _len
 from .perfetto import _pack
 from .profile_build import records, short
 from .view import render_html, _color
@@ -54,6 +54,8 @@ def _timeline(run):
         lanes[(r["device"], r["pid"], r["stream"])].append([
             (r["start"] - origin) / 1000, (r["end"] - origin) / 1000, names[r["name"]],
             r["correlation"], r["graph_node"], r["grid"], r["block"]])
+    for lane in lanes.values():
+        lane.sort()
     # Only gaps bounded on both sides by recorded kernels on this device.
     # A gap on one stream can be covered by another process or stream.
     gaps, kernel_windows = {}, {}
@@ -140,6 +142,11 @@ def _timeline(run):
             if uncovered and strips["samples"]:
                 provenance["warnings"].append(
                     "No valid PM samples overlap recorded kernels on this GPU for: " + ", ".join(uncovered))
+        bins = SampleWindows(strips)
+        # Row indices are local to a stream and stay valid when the GPU selector filters lanes.
+        provenance["no_full_sample_rows"] = {
+            f"{pid}:{stream}": [i for i, row in enumerate(lane) if not bins.contains_bin(row[0], row[1])]
+            for (gpu, pid, stream), lane in lanes.items() if gpu == device}
         # These are the original PM timestamps, not an inferred offset or a separate-run warp.
         counters.append({"gpu": timeline.meta.get("device"), "source": path.name,
                          **strips, "evidence": provenance})
@@ -157,7 +164,7 @@ def _timeline(run):
     status = report.get("status", "unknown")
     if status in ("complete", "unknown") and (missing or failed):
         status = "partial"
-    return {"kernel_gaps_us": gaps, "lanes": [_capture_lane(k, sorted(v)) for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
+    return {"kernel_gaps_us": gaps, "lanes": [_capture_lane(k, v) for k, v in sorted(lanes.items())], "symbols": symbols, "origin_ns": origin,
             "schema": "ctamap.capture/1", "span": span, "counters": counters,
             "kernels": len(rows), "status": status,
             "axis_source": "activity" if rows else ("pm" if span else None),
@@ -176,7 +183,8 @@ def _timeline(run):
 def map_window(m, origin_ns):
     """Relative capture coordinates; subtract integers before converting to microseconds."""
     axis = m.get("capture_axis") or {}
-    if not all(key in axis for key in ("origin_ns", "device", "pid")):
+    device = info.gpu_identity(m)["device"]
+    if device is None or axis.get("pid") is None or axis.get("origin_ns") is None:
         return None
     start = (int(axis["origin_ns"]) - int(origin_ns)) / 1000
     identity = {}
@@ -197,9 +205,9 @@ def map_window(m, origin_ns):
             identity.update(stream=inv.get("stream"), graph_node=inv.get("graph_node"),
                             launch_start=(inv["start"] - origin_ns) / 1000,
                             launch_end=(inv["end"] - origin_ns) / 1000)
-    return {**identity, "gpu": axis["device"], "pid": axis["pid"], "start": start,
+    return {**identity, "gpu": device, "pid": axis["pid"], "start": start,
             "end": start + m["span_us"], "correlations": axis.get("correlations", []),
-            "error_us": (axis.get("stamp_clock", {}).get("error_bound_ns") or 0) / 1000}
+            "error_us": ((axis.get("stamp_clock") or {}).get("error_bound_ns") or 0) / 1000}
 
 
 def _maps(run, model, pages=None):
@@ -207,7 +215,7 @@ def _maps(run, model, pages=None):
         m = mapjson.load(str(path))
         if pages is not None:
             pages[path.name] = render_html(m, title=path.name)
-        yield {"name": path.name, "device": m.get("capture_axis", {}).get("device", m.get("meta", {}).get("device")),
+        yield {"name": path.name, "device": info.gpu_identity(m)["device"],
                "window": map_window(m, model["origin_ns"]) if model.get("axis_source") else None}
 
 
@@ -402,7 +410,13 @@ function counterText(h){
  const time=`${h.row[0].toFixed(3)}–${h.row[1].toFixed(3)} µs`;
  if(value==null)return `GPU ${gpu} · ${label}: unmeasured · ${time}`;
  return `GPU ${gpu} · ${label}: ${value.toFixed(2)}% · sample ${time} · ${evidence.scope_note}`+((evidence.warnings||[]).length?' · '+evidence.warnings.join(' '):'');}
-function inspect(h){if(!h)return;if(h.gap){selected=null;$('#detail').textContent=gapText(h);hideMap();$('#empty').textContent='No recorded kernel in this interval. Other GPU activity may be present.';draw();return;}if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}`;matchMap(l,r);draw();}
+function pmNote(l,r){
+ const c=allCounters.find(c=>c.gpu===l.gpu);
+ if(!c)return '';
+ const missing=c.evidence.no_full_sample_rows?.[l.pid+':'+l.stream];
+ return missing?.includes(l.rows.indexOf(r))?' · No full PM sample inside this launch (device-wide counters)':'';
+}
+function inspect(h){if(!h)return;if(h.gap){selected=null;$('#detail').textContent=gapText(h);hideMap();$('#empty').textContent='No recorded kernel in this interval. Other GPU activity may be present.';draw();return;}if(h.counter){$('#detail').textContent=counterText(h);return;}selected=h;const r=h.row,l=D.lanes[h.lane],s=D.symbols[r[2]];$('#detail').textContent=`${s.name}\nGPU ${l.gpu} · process ${l.pid} · stream ${l.stream} · ${r[0].toFixed(3)}–${r[1].toFixed(3)} µs · duration ${(r[1]-r[0]).toFixed(3)} µs · grid ${r[5].join('×')} · block ${r[6].join('×')} · correlation ${r[3]} · graph node ${r[4]}${pmNote(l,r)}`;matchMap(l,r);draw();}
 canvas.addEventListener('wheel',e=>{const b=canvas.getBoundingClientRect();if(e.clientX-b.left<LEFT)return;e.preventDefault();const fraction=Math.max(0,Math.min(1,(e.clientX-b.left-LEFT)/(b.width-LEFT-20)));zoom(Math.exp(e.deltaY*.002),lo+(hi-lo)*fraction);},{passive:false});
 canvas.addEventListener('pointerdown',e=>{down={x:e.clientX,lo,hi,moved:false};canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{if(down){const dx=e.clientX-down.x;down.moved=down.moved||Math.abs(dx)>3;let delta=dx*(down.hi-down.lo)/(canvas.clientWidth-LEFT-20);change(down.lo-delta,down.hi-delta);tip.style.display='none';return;}const h=at(e);if(!h){tip.style.display='none';return;}tip.textContent=h.gap?gapText(h):h.counter?counterText(h):`${D.symbols[h.row[2]].short} · ${(h.row[1]-h.row[0]).toFixed(3)} µs`;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-510)+'px';tip.style.top=Math.min(e.clientY+15,innerHeight-50)+'px';});
