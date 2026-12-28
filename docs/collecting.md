@@ -78,6 +78,12 @@ failed command in `--wait` mode, or failed build makes the run fail. A cancelled
 available for diagnosis, but are not a complete profile. The default launcher uses native CUDA injection;
 `--collector python` explicitly selects Python startup injection.
 
+The native collector flushes CUPTI 200 ms after the window. Kernels that have not finished by then have a record without
+times. In `done-<pid>`, `untimed_outside` counts those that the launch order on their stream places outside the window;
+they do not matter. `untimed_possible` counts those that may have started in the window, for example a kernel that runs
+longer than 200 ms past its end; the capture then fails. `unread_bytes` is what CUPTI returned but did not hand out as
+records (the launch in progress during the flush).
+
 ## Several GPUs
 
 Each GPU writes its own buffer; their `%globaltimer`s differ (by seconds on the same node). Stamp the send / receive of

@@ -87,8 +87,10 @@ def collection_errors(run: str, hook: dict) -> list:
         try:
             with open(os.path.join(run, f"done-{pid}")) as f:
                 diag = json.load(f)
-            if diag.get("error") or diag.get("dropped"):
-                errors.append(f"collector {pid}: {diag.get('error') or 'dropped activity records'}")
+            if diag.get("error"):
+                errors.append(f"collector {pid}: {diag['error']}")
+            if diag.get("dropped"):
+                errors.append(f"collector {pid}: {diag['dropped']} dropped activity records")
         except (OSError, ValueError, AttributeError) as exc:
             errors.append(f"invalid collector receipt {pid}: {exc}")
     return errors

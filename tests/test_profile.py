@@ -153,6 +153,12 @@ def test_collection_rejects_partial_and_dropped_records(tmp_path):
     assert any("dropped activity" in e for e in errors)
 
 
+def test_a_collector_error_does_not_hide_dropped_records(tmp_path):
+    (tmp_path / "done-1").write_text('{"error": "activity records: X", "dropped": 4096}')
+    errors = P.collection_errors(str(tmp_path), {"seen": ["1"], "done": ["1"], "errors": []})
+    assert errors == ["collector 1: activity records: X", "collector 1: 4096 dropped activity records"]
+
+
 def test_start_failure_is_recorded(tmp_path):
     run = tmp_path / "run"
     assert P.run_profile([str(tmp_path / "missing-executable")], str(run), build=False, collector='python') == 1
