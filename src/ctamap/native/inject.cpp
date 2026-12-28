@@ -47,9 +47,13 @@ struct Batch {
 // Kernels of one stream start in launch order, and correlation numbers grow with every launch.
 struct Order {
   uint32_t device, context, stream;
-  uint32_t before = 0;            // last launch seen to start before the window
-  uint32_t after = UINT32_MAX;    // first launch seen to start after the window
-  std::vector<uint32_t> untimed;  // launches of kernels whose record has no times: not finished, or not measured
+  uint32_t before = 0;                    // last launch seen to start before the window
+  uint32_t first = UINT32_MAX, last = 0;  // launches seen to start in the window
+  uint32_t after = UINT32_MAX;            // first launch seen to start after the window
+  uint64_t lost = 0, outside = 0;         // kernels with a start but no end, by that start
+  std::vector<uint32_t> untimed;          // launches of kernels without a start: not finished, or not measured
+  // False when launches started out of order (threads sharing a stream): then the order proves nothing.
+  bool in_order() const { return before <= first && before <= after && last <= after; }
 };
 struct State {
   std::string run, error;
@@ -58,6 +62,7 @@ struct State {
   uint64_t unread = 0;       // bytes of completed buffers that CUPTI did not hand out as records
   uint64_t unreadable = 0;   // the part of them that does not look like kernel records either
   std::atomic<bool> flushing{false};  // the forced flush after the window
+  std::atomic<int> reading{0};        // complete() calls in progress
   std::mutex mu;
   std::atomic<uint64_t> begin{0}, end{0};
   std::atomic<bool> saved{false};
@@ -96,10 +101,10 @@ bool write(const std::string& name, const std::string& data) {
   f.close();
   return f && rename(tmp.c_str(), path.c_str()) == 0;
 }
-void error(const std::string& text) {
-  std::lock_guard<std::mutex> lock(state->mu);
+void add_error(const std::string& text) {  // with state->mu held
   if (state->errors.size() < 8 && state->errors.insert(text).second) state->error += (state->error.empty() ? "" : "; ") + text;
 }
+void error(const std::string& text) { std::lock_guard<std::mutex> lock(state->mu); add_error(text); }
 bool check(CUptiResult result, const char* what) {
   if (result == CUPTI_SUCCESS) return true;
   const char* text = nullptr; cuptiGetResultString(result, &text);
@@ -111,31 +116,34 @@ void CUPTIAPI request(uint8_t** buffer, size_t* size, size_t* max_records) {
   *buffer = static_cast<uint8_t*>(std::malloc(*size));
   if (!*buffer) { *size = 0; error("activity buffer allocation failed"); }
 }
-Order& order_of(std::vector<Order>& all, const Order& key) {
-  for (auto& o : all) if (o.stream == key.stream && o.context == key.context && o.device == key.device) return o;
-  all.push_back({key.device, key.context, key.stream});
+Order& order_of(std::vector<Order>& all, uint32_t device, uint32_t context, uint32_t stream) {
+  for (auto& o : all) if (o.stream == stream && o.context == context && o.device == device) return o;
+  all.push_back({device, context, stream});
   return all.back();
 }
 bool is_kernel(uint32_t kind) { return kind == CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL || kind == CUPTI_ACTIVITY_KIND_KERNEL; }
 // A forced flush also returns the buffer that CUPTI is writing. The record of a launch still in progress has the top bit
 // of its kind set, and cuptiActivityGetNextRecord stops there with CUPTI_ERROR_INVALID_KIND ("incomplete or invalid"; seen
 // with CUPTI 12.8, not documented). Note the launches from there on; whether they can belong to the window is decided in
-// judge(). Bytes that do not look like such records count as unreadable. Returns false when any do not.
+// judge(). A start in the window counts as lost; any other start is not used, as CUPTI has not declared it valid. Bytes that do not look like such records count as unreadable. Returns false when any do not.
 bool read_unfinished(const uint8_t* at, size_t bytes, std::vector<Order>& order) {
   if (!bytes || bytes % sizeof(KernelActivity)) return false;
   for (const uint8_t* end = at + bytes; at < end; at += sizeof(KernelActivity)) {
     KernelActivity r; std::memcpy(&r, at, sizeof r);
     if (!is_kernel(uint32_t(r.kind) & 0x7fffffffu) || !r.correlationId) return false;
-    order_of(order, {r.deviceId, r.contextId, r.streamId}).untimed.push_back(r.correlationId);
+    auto& o = order_of(order, r.deviceId, r.contextId, r.streamId);
+    if (r.start >= state->begin.load() && r.start <= state->end.load()) ++o.lost;
+    else o.untimed.push_back(r.correlationId);
   }
   return true;
 }
 void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t* buffer, size_t size, size_t valid) {
-  if (!state || state->saved.load()) { std::free(buffer); return; }
+  if (!state) { std::free(buffer); return; }
+  struct Reading { Reading() { ++state->reading; } ~Reading() { --state->reading; } } reading;
+  if (state->saved.load()) { std::free(buffer); return; }
   Batch batch;
   auto& rows = batch.rows;
   std::vector<Order> order;
-  size_t last = 0;  // the previous record's place in `order`: nearly always the same stream
   size_t read = 0;  // bytes of the records read
   CUpti_Activity* record = nullptr;
   CUptiResult result;
@@ -146,11 +154,14 @@ void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t* buffer, size
     read = reinterpret_cast<uint8_t*>(record) - buffer + sizeof(KernelActivity);
     uint64_t begin = state->begin.load(), end = state->end.load();
     if (!begin) continue;
-    if (last >= order.size() || order[last].stream != r->streamId || order[last].context != r->contextId || order[last].device != r->deviceId)
-      last = &order_of(order, {r->deviceId, r->contextId, r->streamId}) - order.data();
-    if (!r->start || r->end < r->start) { order[last].untimed.push_back(r->correlationId); continue; }
-    if (r->start < begin) { order[last].before = std::max(order[last].before, r->correlationId); continue; }
-    if (end && r->start > end) { order[last].after = std::min(order[last].after, r->correlationId); continue; }
+    auto& o = order_of(order, r->deviceId, r->contextId, r->streamId);
+    const uint32_t launch = r->correlationId;
+    const bool ended = r->end >= r->start;
+    if (!r->start) { o.untimed.push_back(launch); continue; }
+    if (r->start < begin) { o.before = std::max(o.before, launch); o.outside += !ended; continue; }
+    if (end && r->start > end) { o.after = std::min(o.after, launch); o.outside += !ended; continue; }
+    o.first = std::min(o.first, launch); o.last = std::max(o.last, launch);
+    if (!ended) { ++o.lost; continue; }
     if (rows.empty()) {
       rows.reserve(valid / sizeof(KernelActivity));
       batch.names.reserve(rows.capacity() * 64);
@@ -174,8 +185,10 @@ void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t* buffer, size
   { std::lock_guard<std::mutex> lock(state->mu); state->dropped += dropped;
     state->unread += unread; state->unreadable += unreadable;
     for (auto& o : order) {
-      auto& all = order_of(state->order, o);
+      auto& all = order_of(state->order, o.device, o.context, o.stream);
       all.before = std::max(all.before, o.before); all.after = std::min(all.after, o.after);
+      all.first = std::min(all.first, o.first); all.last = std::max(all.last, o.last);
+      all.lost += o.lost; all.outside += o.outside;
       all.untimed.insert(all.untimed.end(), o.untimed.begin(), o.untimed.end());
     }
     if (!rows.empty()) state->batches.push_back(std::move(batch)); }
@@ -233,21 +246,27 @@ std::string array(const std::vector<std::string>& values) {
   for (size_t i = 0; i < values.size(); ++i) { if (i) out << ','; out << values[i]; }
   return out.str() + ']';
 }
-// Kernels without times: outside the window when a later launch on their stream started before it, or an earlier one after it.
+// Unfinished kernels: by their start if they have one, else outside the window when a later launch on their stream started
+// before it, or an earlier one after it.
 // Any other may have run in the window, so the capture is not complete.
 void judge(uint64_t& outside, uint64_t& possible) {
   outside = possible = 0;
   std::lock_guard<std::mutex> lock(state->mu);
-  for (const auto& o : state->order)
-    for (uint32_t launch : o.untimed) ++(launch < o.before || launch > o.after ? outside : possible);
+  for (const auto& o : state->order) {
+    outside += o.outside; possible += o.lost;
+    for (uint32_t launch : o.untimed) ++(o.in_order() && (launch < o.before || launch > o.after) ? outside : possible);
+  }
 }
 void save() {
   if (state->saved.exchange(true)) return;
+  // A buffer that another thread is still reading may hold kernels of the window.
+  for (int i = 0; state->reading.load() && i < 2000; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  if (state->reading.load()) error("an activity buffer was still being read when the capture was saved");
   uint64_t outside, possible;
   judge(outside, possible);
-  if (possible) error("kernels without times that may belong to the window: " + std::to_string(possible) + " (still running after it, or not measured)");
+  if (possible) error("unfinished kernels that may belong to the window: " + std::to_string(possible) + " (still running at the flush after it, or not measured)");
   std::lock_guard<std::mutex> lock(state->mu);
-  if (state->unreadable) state->error += " (" + std::to_string(state->unreadable) + " bytes of records not read)";
+  if (state->unreadable) add_error(std::to_string(state->unreadable) + " bytes of activity records not read");
   std::string pid = std::to_string(getpid());
   std::string head = "\"pid\":" + pid + ",\"collector\":\"native\",\"window_cupti_ns\":[" + std::to_string(state->begin.load()) + ',' +
                      std::to_string(state->end.load()) + "],\"dropped\":" + std::to_string(state->dropped);
@@ -281,10 +300,10 @@ void save() {
   state->batches.clear();
   out << "]}";
   out.close();
-  if ((!out || rename(tmp.c_str(), path.c_str())) && state->error.empty()) state->error = "kernel trace write failed";
+  if (!out || rename(tmp.c_str(), path.c_str())) add_error("kernel trace write failed");
   if (!write("graphs-" + pid + ".json",
-             "{\"schema\":\"ctamap.graphs/1\",\"pid\":" + pid + ",\"graphs\":" + array(state->graphs) + '}') &&
-      state->error.empty()) state->error = "graph trace write failed";
+             "{\"schema\":\"ctamap.graphs/1\",\"pid\":" + pid + ",\"graphs\":" + array(state->graphs) + '}'))
+    add_error("graph trace write failed");
   write("done-" + pid, '{' + head + ",\"records\":" + std::to_string(count) +
         ",\"untimed_outside\":" + std::to_string(outside) + ",\"untimed_possible\":" + std::to_string(possible) +
         ",\"unread_bytes\":" + std::to_string(state->unread) + ",\"error\":" + (state->error.empty() ? "null" : quote(state->error.c_str())) + '}');
@@ -314,6 +333,11 @@ void refuse(const std::string& text) {
   write("seen-" + pid, "{\"collector\":\"native\"}");
   write("error-" + pid, "{\"error\":" + quote(text.c_str()) + '}');
 }
+void refuse_with_errors() {
+  std::string why;
+  { std::lock_guard<std::mutex> lock(state->mu); why = state->error; }
+  refuse(why);
+}
 bool one_cupti() {
   std::string own = own_cupti(), other = own.empty() ? "" : other_cupti(own);
   if (other.empty()) return true;
@@ -338,12 +362,12 @@ void watch() {
   }
   if (state->window_activity &&
       !check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "arm kernel activity")) {
-    write("error-" + std::to_string(getpid()), "{\"error\":\"cannot enable window activity\"}");
+    refuse_with_errors();
     return;
   }
   uint64_t t = 0;
   if (!check(cuptiGetTimestamp(&t), "begin timestamp")) {
-    write("error-" + std::to_string(getpid()), R"({"error":"cannot get begin timestamp"})");
+    refuse_with_errors();
     return;
   }
   state->begin = t;

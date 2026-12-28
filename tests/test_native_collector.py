@@ -13,6 +13,7 @@ from ctamap import native_inject, profile
 HERE = Path(__file__).parent / "native"
 CXX = os.environ.get("CXX", "g++")
 KERNEL, WRITING = 10, 10 | 1 << 31      # a record; the record of a launch still in progress, as CUPTI 12.8 leaves it
+CUT = ("buffer", "final")                # what follows arrives in another buffer
 pytestmark = pytest.mark.skipif(not shutil.which(CXX) or sys.platform == "win32", reason="needs a C++ compiler")
 
 
@@ -27,15 +28,19 @@ def program(tmp_path_factory):
     return out
 
 
-def capture(program, run, final, early=(), opening=(), dropped=0):
-    """(what the collector wrote on completion, launches it kept, errors `ctamap profile` reports, record size)."""
-    lines = [f"dropped {dropped}"]
-    for name, records in (("opening", opening), ("early", early), ("final", final)):
-        lines += [f"buffer {name}", *(" ".join(map(str, r)) for r in records)]
+def start(program, run, buffers, extra=()):
+    lines = [*extra]
+    for name, records in buffers:
+        lines += [f"buffer {name}", *(" ".join(map(str, (*r, *(0, 1)[len(r) - 5:]) if len(r) >= 5 else r)) for r in records)]
     (run / "buffers").write_text("\n".join(lines))
     (run / "arm").touch()
     (run / "disarm").touch()
-    p = subprocess.run([str(program)], env={**os.environ, "CTAMAP_RUN_DIR": str(run)}, capture_output=True, text=True, timeout=30)
+    return subprocess.run([str(program)], env={**os.environ, "CTAMAP_RUN_DIR": str(run)}, capture_output=True, text=True, timeout=30)
+
+
+def capture(program, run, final, early=(), opening=(), dropped=0, **more):
+    """(what the collector wrote on completion, launches it kept, errors `ctamap profile` reports, record size)."""
+    p = start(program, run, [("opening", opening), ("early", early), ("final", final), *more.items()], [f"dropped {dropped}"])
     receipt, = run.glob("done-*")
     pid = receipt.name.split("-")[1]
     kept = [r[3] for r in json.loads((run / f"kernels-{pid}.json").read_text())["records"]]
@@ -43,7 +48,7 @@ def capture(program, run, final, early=(), opening=(), dropped=0):
     return json.loads(receipt.read_text()), kept, errors, int(p.stdout)
 
 
-# launch, stream, start, end; the window is 1000 to 2000
+# kind, launch, stream, start, end (, device, context: 0, 1); the window is 1000 to 2000
 BEFORE, INSIDE, AFTER = (KERNEL, 1, 7, 900, 950), (KERNEL, 2, 7, 1500, 1600), (KERNEL, 3, 7, 2100, 2200)
 
 
@@ -86,7 +91,7 @@ def test_unreadable_bytes_stay_an_error_with_their_size(program, tmp_path, tail)
     receipt, _, errors, size = capture(program, tmp_path, [INSIDE, AFTER, *tail])
     size = 24 if tail[0][0] == "bytes" else size
     assert receipt["unread_bytes"] == size
-    assert len(errors) == 1 and "activity records: CUPTI_ERROR_" in errors[0] and f"({size} bytes of records not read)" in errors[0]
+    assert len(errors) == 1 and "activity records: CUPTI_ERROR_" in errors[0] and f"{size} bytes of activity records not read" in errors[0]
 
 
 @pytest.mark.parametrize("when", ["opening", "early"])
@@ -99,3 +104,83 @@ def test_no_error_hides_another(program, tmp_path):
     _, _, errors, _ = capture(program, tmp_path, [INSIDE, (KERNEL, 1, 8, 0, 0), ("bytes", 24)], dropped=4096)
     assert len(errors) == 2 and "CUPTI_ERROR_INVALID_KIND" in errors[0] and "may belong to the window" in errors[0]
     assert "4096 dropped activity records" in errors[1]
+
+
+@pytest.mark.parametrize("records, kept", [
+    ([(KERNEL, 5, 7, 900, 950), (KERNEL, 4, 7, 1500, 0)], []),              # its own start says it ran in the window
+    ([(KERNEL, 3, 7, 2100, 2200), (KERNEL, 5, 7, 0, 0), (KERNEL, 6, 7, 1500, 1600)], [6]),      # started out of order:
+    ([(KERNEL, 5, 7, 900, 950), (KERNEL, 4, 7, 0, 0), (KERNEL, 3, 7, 1500, 1600)], [3]),        # launch order proves nothing
+    ([(KERNEL, 5, 7, 900, 950), (KERNEL, 6, 7, 0, 0), (KERNEL, 3, 7, 2100, 2200)], []),
+    ([(KERNEL, 2, 7, 900, 950), (KERNEL, 2, 7, 0, 0)], []),                 # one graph launch across the window's begin
+    ([AFTER, (WRITING, 5, 7, 1500, 0)], []),
+])
+def test_possible_loss(program, tmp_path, records, kept):
+    receipt, rows, errors, _ = capture(program, tmp_path, records)
+    assert (rows, receipt["untimed_possible"], len(errors)) == (kept, 1, 1) and "may belong to the window: 1 " in errors[0]
+
+
+@pytest.mark.parametrize("record", [(KERNEL, 9, 8, 2100, 0), (KERNEL, 9, 8, 900, 0)])
+def test_a_start_outside_the_window_is_enough(program, tmp_path, record):
+    receipt, _, errors, _ = capture(program, tmp_path, [INSIDE, record])
+    assert not errors and (receipt["untimed_outside"], receipt["untimed_possible"]) == (1, 0)
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("records", [
+    [(KERNEL, 5, 7, 900, 950), (KERNEL, 3, 7, 800, 850), (KERNEL, 4, 7, 0, 0)],         # the last launch before the window counts
+    [(KERNEL, 6, 7, 2100, 2200), (KERNEL, 8, 7, 2300, 2400), (KERNEL, 7, 7, 0, 0)],     # the first one after it counts
+])
+def test_records_in_any_sequence(program, tmp_path, records, split):
+    receipt, _, errors, _ = capture(program, tmp_path, [records[0], CUT, *records[1:]] if split else records)
+    assert not errors and receipt["untimed_outside"] == 1
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("records", [
+    [(KERNEL, 4, 7, 2100, 2200), (KERNEL, 6, 7, 1500, 1600), (KERNEL, 2, 7, 1200, 1300), (KERNEL, 5, 7, 0, 0)],
+    [(KERNEL, 4, 7, 900, 950), (KERNEL, 2, 7, 1200, 1300), (KERNEL, 6, 7, 1500, 1600), (KERNEL, 3, 7, 0, 0)],
+])
+def test_out_of_order_is_seen_in_any_sequence(program, tmp_path, records, split):
+    # the launch that breaks the order is followed by one that does not
+    receipt, _, errors, _ = capture(program, tmp_path, [*records[:2], CUT, *records[2:]] if split else records)
+    assert receipt["untimed_possible"] == 1 and len(errors) == 1
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("stream, device, context", [(8, 0, 1), (7, 1, 1), (7, 0, 2)])
+def test_another_stream_proves_nothing(program, tmp_path, stream, device, context, split):
+    other = (KERNEL, 5, stream, 0, 0, device, context)
+    receipt, _, errors, _ = capture(program, tmp_path, [AFTER, CUT, other] if split else [AFTER, other])
+    assert receipt["untimed_possible"] == 1 and len(errors) == 1
+
+
+def test_graph_launches_across_both_ends_of_the_window_are_in_order(program, tmp_path):
+    receipt, kept, errors, _ = capture(program, tmp_path, [(KERNEL, 2, 7, 900, 950), (KERNEL, 2, 7, 1000, 1100), (KERNEL, 3, 7, 1900, 1950),
+                                                           (KERNEL, 3, 7, 2100, 2200), (KERNEL, 4, 7, 0, 0)])
+    assert kept == [2, 3] and not errors and receipt["untimed_outside"] == 1
+
+
+def test_records_delivered_before_the_window_are_left_out(program, tmp_path):
+    receipt, kept, errors, _ = capture(program, tmp_path, [INSIDE], opening=[BEFORE, (KERNEL, 1, 8, 0, 0)])
+    assert kept == [2] and not errors and (receipt["untimed_outside"], receipt["untimed_possible"]) == (0, 0)
+
+
+def test_a_buffer_still_being_read_is_waited_for(program, tmp_path):
+    _, kept, errors, _ = capture(program, tmp_path, [BEFORE], slow=[INSIDE])
+    assert kept == [2] and not errors
+
+
+def test_a_buffer_that_is_never_read_to_the_end_is_an_error(program, tmp_path):
+    _, _, errors, _ = capture(program, tmp_path, [BEFORE], stuck=[INSIDE])
+    assert len(errors) == 1 and "still being read" in errors[0]
+
+
+def test_a_failed_write_is_reported_next_to_other_errors(program, tmp_path):
+    start(program, tmp_path, [("final", [INSIDE, (KERNEL, 1, 8, 0, 0)])], ["blocked"])
+    error = json.loads(next(tmp_path.glob("done-*")).read_text())["error"]
+    assert "may belong to the window" in error and "kernel trace write failed" in error
+
+
+def test_a_failed_start_says_why(program, tmp_path):
+    start(program, tmp_path, [], ["noclock"])
+    assert json.loads(next(tmp_path.glob("error-*")).read_text())["error"] == "begin timestamp: CUPTI_ERROR_UNKNOWN"
