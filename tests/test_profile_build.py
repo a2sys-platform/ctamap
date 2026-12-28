@@ -154,3 +154,32 @@ def test_missing_edges_leave_other_gpu_maps_available(tmp_path, monkeypatch):
     assert "GPU 5" in json.dumps(perfetto.to_trace(doc))
     text = summary.render_text(summary.summarize(doc))
     assert "GPU 5" in text and "rank 0" not in text
+
+
+def test_step_excludes_calibration_without_removing_raw_clock_evidence(tmp_path, monkeypatch):
+    import ctamap.profile_build as builder
+    names = ['ctamap_clock_probe', 'ctamap_clock_probe_w12', 'ctamap_clock_probe_work']
+    raw = {0: [dict(kernel(name, 1, i*1000, i*1000+500), pid=1, correlation=i+1)
+               for i, name in enumerate(names)]}
+    saved = []
+    monkeypatch.setattr(builder, 'records', lambda run: raw)
+    monkeypatch.setattr(builder, 'outputs', lambda run, key, doc: saved.append(doc))
+    assert builder.main(['profile_build', str(tmp_path)]) == 0
+    assert saved[0]['capture_axis']['correlations'] == [3]
+    assert len(raw[0]) == 3
+    assert 'excluded 2 clock probes' in (tmp_path/'window.txt').read_text()
+
+
+def test_equal_counts_do_not_imply_same_launch_sequence(tmp_path, monkeypatch):
+    import ctamap.profile_build as builder
+    from ctamap import summary, view
+    rows = [dict(kernel(name, 7, t, t+duration), pid=1, correlation=i)
+            for i, (name, t, duration) in enumerate([('x', 0, 100), ('y', 30000, 300), ('x', 60000, 200)])]
+    saved = []
+    monkeypatch.setattr(builder, 'records', lambda run: {0: rows})
+    monkeypatch.setattr(builder, 'outputs', lambda run, key, doc: saved.append(doc))
+    assert builder.main(['profile_build', str(tmp_path)]) == 0
+    meta = summary.summarize(saved[0])['map']['meta']
+    assert meta['steps_like_this'] == 3 and meta['same_kernel_name_order'] == 2
+    assert meta['selected_group_1based'] == 3 and 'idle gap' in meta['split']
+    assert view.view_model(saved[0])['meta']['selection'] == meta['selection']
