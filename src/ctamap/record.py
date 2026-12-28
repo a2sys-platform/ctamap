@@ -19,6 +19,10 @@ Current magic 0xC7A4 stores ordered globaltimer phases and ns accumulations. Leg
 used direct globaltimer reads which can run ahead of deferred barriers;
 start/waited/end clock anchors remain for frequency diagnostics. Legacy magic 0xC7A2 stores phase cycles.
 
+``CTAMAP_*_ISSUE`` stamps are read without the ordering load: the time of submission, not of completion. Builds that allow
+them (``CTAMAP_ISSUE=1``) write the magics 0xC7A7 / A8 / A9 for 0xC7A4 / A5 / A6, and each such stamp is marked in its own
+word (``ISSUE_TAG`` in the high half; in a packed half, bit 31 clear), so ``StampSet.issue_phases`` names exactly them.
+
 Times. Legacy ``%clock64`` phase conversion assumes a constant SM frequency; DVFS can invalidate it; across SMs only ``%globaltimer`` is comparable. A phase clock is
 placed at ``gt_anchor + (clock - clock_anchor) / clock_ghz`` with the warp's own (or the CTA header's) start as
 anchor; ``clock_ghz`` is fitted from CTAs that ran >= 2 us. %globaltimer values are ~1.7e18 ns, where a float64 has a
@@ -51,6 +55,9 @@ NODE_ALIGN_WORDS = 16
 STALE_NS = 100_000  # a warp record whose start is this far outside its CTA header's window is an older replay's  # each node's slice starts at a 128-byte boundary
 PACKED_MAGIC = 0xC7A5
 LOOP_MAGIC = 0xC7A6
+ISSUE_MAGIC_STEP = 3  # ctamap.cuh: the three magics above + 3 = the same layout, ISSUE stamps allowed
+ISSUE_MAGICS = {m + ISSUE_MAGIC_STEP: m for m in (WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)}  # -> layout magic
+ISSUE_TAG = 0x40000000  # ctamap.cuh CTAMAP_ISSUE_TAG: high half of an ISSUE stamp in an unpacked named-phase word
 WARP_FORMATS = ("ctamap1", "ctamap1-packed")
 FORMATS = (*WARP_FORMATS, "cta1", "stamp2")
 
@@ -198,6 +205,7 @@ class WarpStamp:
     t: tuple  # ns from the step origin per phase (BASE_PHASES + named); None: not passed
     acc: tuple = ()  # (phase index, ns, count) of accumulated phases
     iterations: Optional[int] = None
+    issue: tuple = ()  # indexes into t stamped at submission (CTAMAP_*_ISSUE), not ordered
 
 
 @dataclass(frozen=True)
@@ -222,6 +230,8 @@ class StampSet:
     clock_ghz: float = 0.0
     sources: list = field(default_factory=list)  # per node "stamp" | "cupti" | "none"
     phase_clocks: list = field(default_factory=list)  # per node warp phase clock provenance
+    # per node {phase: "all" | "some"} of its stamps taken by CTAMAP_*_ISSUE; a loop's repeats count as one phase
+    issue_phases: list = field(default_factory=list)
 
 
 def fit_clock_ghz(anchors: Sequence[tuple], min_ns: int = 2000) -> float:
@@ -274,7 +284,8 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     q = r[HDR_WORDS + w * WARP_WORDS:HDR_WORDS + (w + 1) * WARP_WORDS]
                     u0 = _u(q[0])
                     if not hdr_ok:  # header-less record: the warp's word 0 identifies it
-                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
+                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC,
+                                            *ISSUE_MAGICS) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
                             continue
                         sm = (u0 >> 16) & 0xFFFF
                     q = [u0] + q[1:]  # keep format magic as well as role + 1
@@ -364,10 +375,12 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 ws = []
                 for w, q in warps:
                     gs, cs0 = q[LANE_GT_START], q[1]
-                    global_phases = q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
+                    magic = ISSUE_MAGICS.get(q[0] >> 48, q[0] >> 48)
+                    may_issue = q[0] >> 48 in ISSUE_MAGICS
+                    global_phases = magic in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
                     count = None
                     loop = (sl.flow or {}).get("loop")
-                    if (q[0] >> 48 == LOOP_MAGIC) != bool(loop):
+                    if (magic == LOOP_MAGIC) != bool(loop):
                         raise ValueError(f"{sl.name}: loop layout mismatch")
                     if loop:
                         if _u(q[27]) >> 32 != loop["tag"]:
@@ -375,14 +388,14 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         count = _u(q[28]) >> 32
                         if count == 0xffffffff:
                             raise ValueError(f"{sl.name}: loop counter saturated")
-                    packed = q[0] >> 48 in (PACKED_MAGIC, LOOP_MAGIC)
+                    packed = magic in (PACKED_MAGIC, LOOP_MAGIC)
                     if packed != (sl.fmt == "ctamap1-packed"):
                         raise ValueError(f"{sl.name}: packed stamp layout mismatch")
                     if packed and not 0 <= q[LANE_GT_END] - gs < (1 << 31):
                         raise ValueError(f"{sl.name}: ambiguous packed timer range")
                     hi = (rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(gs, j) + (q[4] - cs0) / ghz) + 1000.0
                     lo = rel(gs, j) - 1000.0
-                    ts, acc = [], []
+                    ts, acc, issue = [], [], []
                     for k in range(len(BASE_PHASES) if packed else nph):
                         x = q[1 + k] if 1 + k < LANE_GT_START else 0
                         gt_lane = {0: LANE_GT_START, 1: LANE_GT_WAITED, 3: LANE_GT_END}.get(k)
@@ -398,6 +411,13 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         if not x:
                             ts.append(None)
                             continue
+                        if magic == WARP_MAGIC and k >= len(BASE_PHASES) and _u(x) >> 32 == ISSUE_TAG:
+                            if not may_issue:  # a device function built with another CTAMAP_ISSUE than its kernel
+                                raise ValueError(f"{sl.name}: ISSUE stamp in a record of a build without CTAMAP_ISSUE")
+                            if q[LANE_GT_END] - gs >= 1 << 32:
+                                raise ValueError(f"{sl.name}: ambiguous ISSUE timer range")
+                            x = gs + ((x - gs) & 0xffffffff)  # the low half; recover the epoch across rollover
+                            issue.append(k)
                         t = rel(x, j) if global_phases and (k == 2 or k >= 4) else rel(gs, j) + (x - cs0) / ghz
                         ts.append(t if lo <= t <= hi else None)  # outside: a stale value from an earlier replay
                     for lane, shift in packed_fields:
@@ -407,15 +427,17 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                             ts.append(None)
                             continue
                         x = gs + ((v - gs) & 0x7fffffff)
-                        if v < 1 << 31 or x > q[LANE_GT_END]:
+                        if (v < 1 << 31 and not may_issue) or x > q[LANE_GT_END]:
                             raise ValueError(f"{sl.name}: invalid packed phase {len(ts)}")
+                        if v < 1 << 31:
+                            issue.append(len(ts))
                         ts.append(rel(x, j))
                     role1 = q[0] & 0xFFFF
                     role = role1 - 1 if 0 < role1 <= len(sl.roles) else -1
                     if loop:
                         from .flow import check_loop
                         check_loop(sl, ts, count, checked_shapes)
-                    ws.append(WarpStamp(w, role, tuple(ts), tuple(acc), count))
+                    ws.append(WarpStamp(w, role, tuple(ts), tuple(acc), count, tuple(issue)))
                 s = min(x.t[0] for x in ws if x.t[0] is not None) if any(x.t[0] is not None for x in ws) else \
                     min(rel(q[LANE_GT_START], j) for _, q in warps)
                 e = max(rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(q[LANE_GT_START], j) + (q[4] - q[1]) / ghz
@@ -449,12 +471,32 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
         sources.append("stamp" if cs else "none")
     phase_clocks = []
     for rows in rows_by_node:
-        clocks = {("globaltimer_ordered" if q[0] >> 48 in (WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC) else "globaltimer")
-                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
+        ordered = (WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC, *ISSUE_MAGICS)
+        clocks = {("globaltimer_ordered" if q[0] >> 48 in ordered else "globaltimer")
+                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, *ordered)
                   else "clock64_average_frequency"
                   for kind, _, _, warps in rows for _, q in warps}
         phase_clocks.append(next(iter(clocks)) if len(clocks) == 1 else "mixed" if clocks else "none")
-    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources, phase_clocks)
+    issue_phases = [_issue_phases(sl, cs) for sl, cs in zip(layout.slots, out)]
+    phase_clocks = ["globaltimer_issue" if i and c == "globaltimer_ordered" else c
+                    for i, c in zip(issue_phases, phase_clocks)]
+    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources, phase_clocks, issue_phases)
+
+
+def _issue_phases(sl: Slot, cs: Sequence[CtaStamp]) -> dict:
+    """{phase: "all" | "some"}: which phases hold ISSUE stamps, and whether every stamp of the phase is one."""
+    if not any(w.issue for x in cs for w in x.warps):
+        return {}
+    base = {m: name for name, marks in (sl.flow or {}).get("series", {}).items() for m in marks} \
+        if "loop" in (sl.flow or {}) else {}
+    kinds: dict = {}
+    for x in cs:
+        for w in x.warps:
+            for k in range(len(BASE_PHASES), len(w.t)):
+                if w.t[k] is not None:
+                    name = sl.all_phases[k]
+                    kinds.setdefault(base.get(name, name), set()).add(k in w.issue)
+    return {name: "some" if False in v else "all" for name, v in kinds.items() if True in v}
 
 
 def cupti_offset(st: StampSet, node_times: Mapping[int, tuple]) -> tuple:

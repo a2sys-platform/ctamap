@@ -97,12 +97,15 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
                 nd["job_source"] = "declared"
         if has_warps:
             nd["phase_clock"] = st.phase_clocks[j] if j < len(st.phase_clocks) else "unknown"
+            if j < len(st.issue_phases) and st.issue_phases[j]:
+                nd["issue_phases"] = st.issue_phases[j]
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
             nd["warp_summary"] = warp_summary(st, j)
             # Compute before pruning detail rows. Never infer idle from missing roles or stamps.
             from .info import _union, is_loader
-            if (sl.warps and len(cs) == sl.ctas and nd["phase_clock"] in ("globaltimer", "globaltimer_ordered")
+            if (sl.warps and len(cs) == sl.ctas and nd["phase_clock"] in (
+                    "globaltimer", "globaltimer_ordered", "globaltimer_issue")  # waited / end are ordered in all
                     and all(len(x.warps) == sl.warps and all(
                         0 <= w.role < len(sl.roles) and len(w.t) >= 4 and w.t[1] is not None
                         and w.t[3] is not None and w.t[1] <= w.t[3] for w in x.warps) for x in cs)):

@@ -349,6 +349,11 @@ def path_ctas(m: Mapping) -> list:
     return list(_cta_work(m))
 
 
+def _merge(kinds: set) -> Optional[str]:
+    """issue_kind over several launches: one answer only if they all agree."""
+    return next(iter(kinds)) if len(kinds) == 1 else "some"
+
+
 def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
     """Per kernel kind: the phases of its CTAs on the path, per lane, with mean µs per recorded CTA, summed overlap with that CTA's path work, and counters
     during each phase over all its launches on the path."""
@@ -359,7 +364,7 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
         agg: dict = {}
         launches, lanes, recorded = set(), {}, set()
         path_launches, path_count = set(), 0
-        intervals = {}
+        intervals, issue = {}, {}
         for (name, cta), windows in work.items():
             n = nodes.get(name)
             if n is None or n.get("kind", n["name"]) != kind:
@@ -379,6 +384,7 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
                 for ph, a, b in d["spans"]:
                     launches.add(name)
                     recorded.add((name, cta))
+                    issue.setdefault((lane, ph), set()).add(MI.issue_kind(n, ph))
                     intervals.setdefault((lane, ph), []).extend(d["warp_intervals"][ph])
                     on_path = _len(_intersect([(a, b)], windows))
                     agg.setdefault((lane, ph), []).append((a, b, a - c0, on_path))
@@ -388,7 +394,7 @@ def kind_phases(m: Mapping, ov: Overlay, kinds: Sequence[str]) -> list:
         for (lane, ph), v in agg.items():
             ivs = intervals[lane, ph]
             o = ov.over(ivs) if ov else {"counters": {}}
-            rows.append({"lane": lane, "phase": ph, "ctas": len(v), "warp_intervals": len(ivs),
+            rows.append({"lane": lane, "phase": ph, "issue": _merge(issue[lane, ph]), "ctas": len(v), "warp_intervals": len(ivs),
                          "us": round(sum(b - a for a, b, _, _ in v) / len(v), 3),
                          "path_work_overlap_us": round(sum(t for _, _, _, t in v), 3),
                          "at_us": round(sum(x for _, _, x, _ in v) / len(v), 3), **o})
@@ -705,10 +711,12 @@ def render_text(ov: Mapping) -> list:
             lanes = ", ".join(f"{ln} {d['warps']} warps ({'+'.join(d['roles'])})" for ln, d in k["lanes"].items())
             L.append(f"  {k['kind']}: phases recorded in {k['launches']}/{k.get('path_launches', k['launches'])} "
                      f"launches, {k['ctas']}/{k.get('path_ctas', k['ctas'])} CTAs on the path; {lanes}")
-            width = 13 + _width([r["phase"] for r in k["rows"]], 10, 32)
+            if any(r.get("issue") for r in k["rows"]):
+                L.append("  " + MI.ISSUE_NOTE)
+            width = 13 + _width([r["phase"] + MI.issue_mark(r) for r in k["rows"]], 10, 32)
             L.append(table_header(ov, "  lane    phase", width, f"{'µs':>9}{'full/n':>11}"))
             for r in k["rows"]:
-                L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}", width, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
+                L.append(table_row(ov, f"  {r['lane']:<7} {r['phase']}{MI.issue_mark(r)}", width, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
     h = ov.get("hbm_idle")
     if h:
         if h.get("has_full_sample") is False and h.get("eligible_us"):
@@ -786,7 +794,7 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             for lane, d in phase_spans(node, c).items():
                 lanes.append({"cta": c, "on_path": c in on_path, "lane": lane, "warps": d["warps"],
                               "roles": d["roles"],
-                              "rows": [{"phase": ph, "start": round(a, 3), "us": round(b - a, 3),
+                              "rows": [{"phase": ph, "issue": MI.issue_kind(node, ph), "start": round(a, 3), "us": round(b - a, 3),
                                         "warp_intervals": len(d["warp_intervals"][ph]), **over(d["warp_intervals"][ph])}
                                        for ph, a, b in d["spans"]]})
         jobs.append({"job": j["job"], "ctas": j["ctas"], "n": j["n"], "first_start": round(j["first_start"], 3),
@@ -798,7 +806,8 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
             "ctas": MI.grid_ctas(node) if cupti else len(node.get("ctas", [])),
             "source": "cupti" if cupti else "stamp", "start": round(t0, 3), "end": round(t1, 3), "us": round(t1 - t0, 3),
             "launch_index": order.index(name) if name in order else None, "launches_on_path": len(order),
-            "phase_flow": node.get("phase_flow"),
+            "phase_flow": node.get("phase_flow"), "phase_clock": node.get("phase_clock"),
+            "issue_phases": node.get("issue_phases"),
             "phases": node.get("phases", []), "roles": node.get("roles", []),
             "before": sname(prev_s), "after": sname(next_s), "segments": segs,
             "overlay": {**(ov.meta() if ov else {"labels": [], "gpus": 0}), "launch": over([(t0, t1)])},
@@ -815,6 +824,8 @@ def render_launch(d: Mapping) -> str:
          f"µs = {d['us']:.2f} µs; launch {d['launch_index']} of {d['launches_on_path']} of this kernel on the path",
          f"path around it: before {d['before'] or '-'}; after {d['after'] or '-'}",
          f"phases: {', '.join(d['phases'])}; roles: {', '.join(d['roles']) or '-'}"]
+    if d.get("issue_phases"):
+        L.append(f"phases stamped at submission: {MI.issue_text(d['issue_phases'])}; {MI.ISSUE_NOTE}")
     if not ov.get("labels"):
         L.append("counters: none in this map")
     else:
@@ -847,5 +858,5 @@ def render_launch(d: Mapping) -> str:
                      f"{ln['warps']} warps ({'+'.join(ln['roles'])}); phase = previous mark .. its mark:")
             L.append(table_header(ov, "    phase      start", 28, f"{'µs':>9}{'full/n':>11}"))
             for r in ln["rows"]:
-                L.append(table_row(ov, f"    {r['phase']:<10} {r['start']:.2f}", 28, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
+                L.append(table_row(ov, f"    {r['phase'] + MI.issue_mark(r):<10} {r['start']:.2f}", 28, r, f"{r['us']:9.2f}{_phase_support(r):>11}"))
     return "\n".join(L)

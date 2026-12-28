@@ -19,7 +19,7 @@ import json
 import re
 from typing import Mapping, Optional
 
-from .info import gpu_identity, gpu_label, opaque, render_opaque_text
+from .info import gpu_identity, gpu_label, issue_text, opaque, render_opaque_text
 
 
 def segments(m: Mapping) -> dict[str, float]:
@@ -111,6 +111,7 @@ def _changes(prev, cur, kernel, scope):
         counts = sorted(flow.get("counts", []), key=lambda r: (r["phase"], r["source"]))
         return dict(source=node.get("source"), grid=node.get("grid"), roles=node.get("roles"),
                     phases=node.get("phases"), jobs=node.get("jobs"), clock=node.get("phase_clock"),
+                    issue_phases=node.get("issue_phases"),
                     population=flow.get("population"), warps=flow.get("warps"),
                     dependencies=sorted((d["producer"], d["consumer"])
                                         for d in flow.get("declared_dependencies", [])),
@@ -239,6 +240,12 @@ def render_text(d: Mapping) -> str:
         label = gpu_label(row)
         prefix = f"{label} · " if label else ""
         lines.append(f"{prefix}{row['node']}: changed measurement fields: " + ", ".join(row["changed"]))
+        if clock := row.get("clock"):
+            lines.append(f"  phase clock: {clock['prev']} → {clock['cur']}")
+        if ph := row.get("issue_phases"):
+            a, b = (issue_text(ph[k]) or "none" for k in ("prev", "cur"))
+            lines.append(f"  phases stamped at submission: {a} → {b}. This alone moves the end of these phases "
+                         "and changes the overhead, so their times and the next phases' are not comparable")
         if pop := row.get("population"):
             lines.append(f"  population: {pop['prev']} → {pop['cur']}")
         if it := row.get("warp_iterations"):

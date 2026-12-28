@@ -249,7 +249,7 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
             for r in rows:
                 tw = T.thread(pid, f"warps {s['node']} cta {s['cta']} w{r[0]} ({r[1]})", 1000000 + len(seen))
                 for ph, a, b in OV.warp_spans(n.get("phases", []), r):
-                    T.x(pid, tw, ph, a, b, "warp")
+                    T.x(pid, tw, ph, a, b, "warp", *([{"stamped_at_submission": k}] if (k := MI.issue_kind(n, ph)) else []))
     # counters: this GPU's strips, then every other GPU's as its own process
     local = MI.local_counters(m)
     strips = {str(rank): local} if local.get("samples") else {}

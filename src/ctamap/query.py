@@ -930,6 +930,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                 for name, a, b in OV.warp_spans(ph, r):
                     d = acc.setdefault((keyf(n), str(r[1]), name), {"us": [], "at": [], "ctas": set(), "nodes": set(),
                                                                     "ivs": []})
+                    d.setdefault("issue", set()).add(MI.issue_kind(n, name))
                     d["us"].append(b - a)
                     if st is not None:
                         d["at"].append(b - st)
@@ -953,6 +954,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                 for (ta, _), (tb, pb) in zip(pts, pts[1:]):
                     d = acc.setdefault((keyf(n), role, pb), {"us": [], "at": [], "ctas": set(), "nodes": set(),
                                                             "ivs": []})
+                    d.setdefault("issue", set()).add(MI.issue_kind(n, pb))
                     d["us"].append(tb - ta)
                     d["at"].append(tb)
                     d["nodes"].add(n["name"])
@@ -963,6 +965,7 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
     rows = []
     for (g, role, phase), d in acc.items():
         r = {"group": g, "role": role, "lane": "loader" if MI.is_loader(role) else "compute", "phase": phase,
+             "issue": OV._merge(d.get("issue") or {None}),
              "samples": len(d["us"]), "ctas": len(d["ctas"]), "launches": len(d["nodes"]),
              "us_med": pct(d["us"], 50), "us_p90": pct(d["us"], 90), "us_max": _r(max(d["us"])),
              "at_med": pct(d["at"], 50) if d["at"] else None}
@@ -996,19 +999,23 @@ def compare_phases(cur: Mapping, prev: Mapping) -> dict:
                      and p["us_med"] is not None else None})
     for k, p in pk.items():
         if k not in seen:
-            rows.append({**{x: p[x] for x in ("group", "role", "lane", "phase", "at_med")}, "samples": 0, "ctas": 0,
+            rows.append({**{x: p[x] for x in ("group", "role", "lane", "phase", "at_med")}, "issue": None, "samples": 0, "ctas": 0,
                          "launches": 0, "us_med": None, "us_p90": None, "us_max": None, "prev_us_med": p["us_med"],
                          "prev_samples": p["samples"], "delta_us_med": None})
     for row in rows:
         old = pk.get((row["group"], row["role"], row["phase"]))
+        row["prev_issue"] = old.get("issue") if old else None
         if old and "counters" in old:
             row["prev_pm"] = {key: old[key] for key in ("counters", "ranks", "subsample_intervals",
                                                         "positive_intervals", "intervals_without_full_sample") if key in old}
         if old and "count_med" in old:
             row["prev_count_med"] = old["count_med"]
             row["prev_count_source"] = old.get("count_source", "unknown")
+    differ = [{k: r[k] for k in ("group", "role", "phase", "prev_issue", "issue")} for r in rows
+              if r["samples"] and r["prev_samples"] and r["issue"] != r["prev_issue"]]
     vs = {key: prev[key] for key in ("map", "launches", "ctas_with_warps", "source", "device_iterations", "counters")
           if key in prev}
+    vs["issue_differences"] = differ
     if cur.get("counters") or prev.get("counters"):
         a, b = (t.get("counters") or {} for t in (cur, prev))
         ma, mb = (t.get("metrics_by_label", {}) for t in (a, b))
@@ -1056,6 +1063,13 @@ def render_phases(d: Mapping) -> str:
     if vs:
         L.append(f"vs: {map_text(vs['map'])[5:]} ({vs['ctas_with_warps']} CTAs with warp rows "
                  f"in {vs['launches']} launches); delta = this map - vs")
+    if any(r.get("issue") or r.get("prev_issue") for r in d["rows"]):
+        L.append("stamps: " + MI.ISSUE_NOTE)
+    if vs and vs.get("issue_differences"):
+        names = list(dict.fromkeys(f"{r['group']} {r['phase']}" for r in vs["issue_differences"]))
+        L.append("WARNING: the two maps stamped these phases differently (one at submission, one ordered): "
+                 + ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+                 + ". Their deltas (!) and those of the phases after them do not show a change of the kernel")
     previous = (vs or {}).get("counters") or {}
     labs = (d.get("counters") or {}).get("labels") or []
     clabs = [x for x in COUNTER_TEXT if x in labs or x in previous.get("labels", [])]
@@ -1082,12 +1096,15 @@ def render_phases(d: Mapping) -> str:
     rows = d["rows"]
     G = _w([str(r["group"]) for r in rows], 6, 36)
     R = _w([r["role"] for r in rows], 4, 14)
-    P = _w([r["phase"] for r in rows], 5, 22)
+    marks = [MI.issue_mark(r) + ("!" if vs and r["samples"] and r["prev_samples"] and r.get("issue") != r.get("prev_issue")
+                                 else "") for r in rows]
+    names = [_cut(r["phase"], 22 - len(k)) + k for r, k in zip(rows, marks)]
+    P = _w(names, 5, 22)
     L.append(f"  {d['by']:<{G}} {'role':<{R}} {'lane':<7} {'phase':<{P}} {'warps':>6} {'ctas':>5} {'launch':>6} "
              f"{'at':>8} {'med':>8} {'p90':>8} {'max':>8}" + (f" {'vs_med':>8} {'delta':>8}" if vs else "") + ch)
     prefix_width = len(L[-1]) - len(ch)
-    for r in rows:
-        L.append(f"  {_cut(r['group'], G):<{G}} {_cut(r['role'], R):<{R}} {r['lane']:<7} {_cut(r['phase'], P):<{P}} "
+    for r, shown in zip(rows, names):
+        L.append(f"  {_cut(r['group'], G):<{G}} {_cut(r['role'], R):<{R}} {r['lane']:<7} {_cut(shown, P):<{P}} "
                  f"{r['samples']:>6} {r['ctas']:>5} {r['launches']:>6} {_f(r['at_med'], '8.2f', 8)} "
                  f"{_f(r['us_med'], '8.2f', 8)} {_f(r['us_p90'], '8.2f', 8)} {_f(r['us_max'], '8.2f', 8)}"
                  + (f" {_f(r.get('prev_us_med'), '8.2f', 8)} {_f(r.get('delta_us_med'), '+8.2f', 8)}" if vs else "")

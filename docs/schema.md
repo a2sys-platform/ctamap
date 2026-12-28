@@ -222,6 +222,18 @@ CTA's times and SM from its warps. Records with the v0.1 header are still read.
 | 16 + 32 w + 1 + k | Start/waited/end (k=0,1,3): `%clock64` frequency anchors; main/named (k=2,4..): `%globaltimer` ns. Bit 63 set: accumulated, bits 0..47 summed ns, 48..62 count. Legacy `0xC7A2` stores cycles for all these fields. |
 | 16 + 32 w + 29, 30, 31 | `%globaltimer` at warp w's start / waited / end |
 
+Packed records (magic `0xC7A5`, counted loops `0xC7A6`) hold two named phases per word, one in each half: 0 = not
+passed, else bit 31 set and bits 0..30 = the timer's low bits.
+
+A build with `CTAMAP_ISSUE=1` at Level 3 writes magic `0xC7A7`, `0xC7A8` or `0xC7A9` instead of `0xC7A4`, `0xC7A5` or
+`0xC7A6`. The layout is the same, and named phases may also hold `CTAMAP_*_ISSUE` stamps: high half `0x40000000` and the
+timer's low 32 bits in the low half; in a packed half, bit 31 clear and the timer's low 31 bits. An ISSUE stamp whose
+low 31 bits are all zero reads as not passed in a packed half (a counted loop then refuses the record). The timer
+steps by 32 ns on H100, so that is one value in 2^26, about 1.5e-8 per stamp.
+
+A reader that does not know these magics skips every such warp record: the CTAs are counted in `missing_records` and the
+node has no CTAs (`source: none`). It shows no times for that kernel, not wrong ones.
+
 Also read: `cta1` (the 16-word header only; Triton) and `stamp2` (the legacy per-warp layout).
 
 ### Communication evidence in summaries
@@ -247,4 +259,4 @@ retains original integer-nanosecond samples, acquisition bounds and excluded sam
 Selected step maps retain their own origin; a viewer must not link a different replay as the selected
 invocation's phase detail. `ctamap.comm` uses null phase totals when sent/received marks are absent.
 
-Warp-bearing nodes include `phase_clock`: `globaltimer_ordered`, `globaltimer`, `clock64_average_frequency`, `mixed`, or `unknown`. Human and machine summaries expose the same `warp_clock` evidence and warnings: legacy cycle conversion assumes constant SM frequency; direct globaltimer reads may precede deferred-barrier completion; unknown provenance does not certify sub-kernel alignment.
+Warp-bearing nodes include `phase_clock`: `globaltimer_ordered`, `globaltimer_issue`, `globaltimer`, `clock64_average_frequency`, `mixed`, or `unknown`. Human and machine summaries expose the same `warp_clock` evidence and warnings: legacy cycle conversion assumes constant SM frequency; direct globaltimer reads may precede deferred-barrier completion; unknown provenance does not certify sub-kernel alignment. `globaltimer_issue` means that some named phases hold submission times (`CTAMAP_*_ISSUE`). `issue_phases` maps each of them to `all`, or `some` if the phase also has ordered stamps; a counted loop's repeats are one entry. The other phases and start / waited / main / end are ordered. The field is absent when there are none. `ctamap.phases/1` rows, `ctamap.launch/1` lane rows and the summary's overlay phase rows carry `issue` (`all`, `some` or null) for the mark that ends the phase; with `--vs`, `prev_issue` and `vs.issue_differences` (rows whose two sides differ).
