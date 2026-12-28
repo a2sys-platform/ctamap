@@ -1,19 +1,29 @@
 // The native collector on a CUPTI that hands over the buffers written in <run>/buffers. The window is 1000 to 2000 ns.
-//   buffer opening|early|final|slow|stuck   a buffer delivered before the window, while it is open, or by the forced flush after it;
-//                        slow and stuck: by another thread, which is still reading (100 ms, 10 s) when the flush returns
+//   buffer opening|early|final|slow|stuck|late   a buffer delivered before the window, while it is open, or by the forced flush after it;
+//                        slow, stuck and late: by another thread. When the flush returns, slow and stuck are still reading
+//                        (100 ms, 10 s), and late has only just looked whether the capture is saved
 //   KIND LAUNCH STREAM START END DEVICE CONTEXT   one kernel record; a KIND with the top bit set, or 0, stops the reader like CUPTI does
-//   bytes N              N bytes that are no record;  dropped N   what CUPTI says it dropped
-//   blocked              the kernel file cannot be written;  noclock   CUPTI gives no time
+//   bytes N              N bytes that are no record;  cut N   the buffer is valid only up to N bytes before its end
+//    dropped N   what CUPTI says it dropped
+//   blocked NAME         the file NAME-<pid>.json cannot be written;  noclock   CUPTI gives no time
+#include <atomic>
+#include <chrono>
+#include <thread>
+namespace fake {
+std::atomic<int> look{0};
+// The test puts this around complete()'s look at `saved` (test_native_collector.py).
+bool looked(bool saved) { if (int ms = look.exchange(0)) std::this_thread::sleep_for(std::chrono::milliseconds(ms)); return saved; }
+}
 #include INJECT
 #include <cstdio>
 #include <sys/stat.h>
 namespace fake {
-struct Buffer { std::string when, bytes; };
+struct Buffer { std::string when, bytes; size_t cut = 0; };
 std::vector<Buffer> buffers; size_t dropped = 0; int asked = 0; bool noclock = false; std::atomic<int> hold{0};
 void (*request)(uint8_t**, size_t*, size_t*); void (*complete)(CUcontext, uint32_t, uint8_t*, size_t, size_t);
 void deliver(const char* when) {
   for (auto& b : buffers) if (b.when == when) {
-    uint8_t* p; size_t size, most; request(&p, &size, &most); std::memcpy(p, b.bytes.data(), b.bytes.size()); complete(nullptr, 0, p, size, b.bytes.size());
+    uint8_t* p; size_t size, most; request(&p, &size, &most); std::memcpy(p, b.bytes.data(), b.bytes.size()); complete(nullptr, 0, p, size, b.bytes.size() - b.cut);
   }
 }
 }
@@ -25,9 +35,10 @@ CUptiResult cuptiActivityEnable(CUpti_ActivityKind) { return CUPTI_SUCCESS; }
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind) { return CUPTI_SUCCESS; }
 CUptiResult cuptiActivityFlushAll(uint32_t) {
   fake::deliver("final");
-  for (const char* when : {"slow", "stuck"}) for (auto& b : fake::buffers) if (b.when == when) {
-    fake::hold = when[1] == 'l' ? 100 : 10000; std::thread([when] { fake::deliver(when); }).detach();
-    while (fake::hold) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  for (const char* when : {"slow", "stuck", "late"}) for (auto& b : fake::buffers) if (b.when == when) {
+    auto& wait = when[0] == 'l' ? fake::look : fake::hold;
+    wait = when[1] == 't' ? 10000 : 100; std::thread([when] { fake::deliver(when); }).detach();
+    while (wait) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   return CUPTI_SUCCESS;
 }
@@ -47,11 +58,12 @@ CUptiResult cuptiEnableDomain(uint32_t, CUpti_SubscriberHandle, CUpti_CallbackDo
 int main() {
   std::string run = std::getenv("CTAMAP_RUN_DIR"), word; std::ifstream in(run + "/buffers");
   while (in >> word) {
-    if (word == "buffer") { in >> word; fake::buffers.push_back({word, ""}); continue; }
-    if (word == "blocked") { mkdir((run + "/kernels-" + std::to_string(getpid()) + ".json").c_str(), 0700); continue; }
+    if (word == "buffer") { in >> word; fake::buffers.push_back({word, "", 0}); continue; }
+    if (word == "blocked") { in >> word; mkdir((run + "/" + word + "-" + std::to_string(getpid()) + ".json").c_str(), 0700); continue; }
     if (word == "noclock") { fake::noclock = true; continue; }
     if (word == "dropped") { in >> fake::dropped; continue; }
     auto& bytes = fake::buffers.back().bytes;
+    if (word == "cut") { in >> fake::buffers.back().cut; continue; }
     if (word == "bytes") { size_t n; in >> n; bytes.append(n, '\xAB'); continue; }
     KernelActivity r{}; r.kind = CUpti_ActivityKind(std::stoul(word)); in >> r.correlationId >> r.streamId >> r.start >> r.end >> r.deviceId >> r.contextId; r.name = "kernel";
     bytes.append(reinterpret_cast<char*>(&r), sizeof r);

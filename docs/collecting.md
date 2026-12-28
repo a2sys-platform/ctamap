@@ -84,7 +84,9 @@ launch order on their stream; they do not matter. `untimed_possible` counts thos
 the capture then fails. There are two usual reasons. A kernel started in the window and ran longer than 200 ms past its
 end: use a window that ends elsewhere. Or a stream was idle after its last kernel in the window and started one just
 before the flush: nothing shows that it started after the window, so the capture fails although it may be whole.
-Capture again. `unread_bytes` is what CUPTI returned but did not hand out as
+Capture again.
+One case is not detected: two threads share a stream, their launches are swapped by more than one place at the start of the
+window, and the overtaken kernel runs from the window past the flush, or CUPTI gave it no times. It can count as outside. `unread_bytes` is what CUPTI returned but did not hand out as
 records (the launch in progress during the flush).
 
 ## Several GPUs

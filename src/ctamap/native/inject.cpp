@@ -52,8 +52,14 @@ struct Order {
   uint32_t after = UINT32_MAX;            // first launch seen to start after the window
   uint64_t lost = 0, outside = 0;         // kernels with a start but no end, by that start
   std::vector<uint32_t> untimed;          // launches of kernels without a start: not finished, or not measured
-  // False when launches started out of order (threads sharing a stream): then the order proves nothing.
-  bool in_order() const { return before <= first && before <= after && last <= after; }
+  // Can a launch without a start not have run in the window? Threads sharing a stream swap neighbouring launches, so the
+  // launch has to lie beyond every launch seen in the window as well. A launch before the window that is still running
+  // blocks its stream: without a later start on the stream, `before` proves nothing.
+  bool outside_window(uint32_t launch) const {
+    if (before > after) return false;
+    const bool moved_on = first != UINT32_MAX || after != UINT32_MAX;
+    return (moved_on && launch < std::min(before, first)) || launch > std::max(after, last);
+  }
 };
 struct State {
   std::string run, error;
@@ -124,8 +130,9 @@ Order& order_of(std::vector<Order>& all, uint32_t device, uint32_t context, uint
 bool is_kernel(uint32_t kind) { return kind == CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL || kind == CUPTI_ACTIVITY_KIND_KERNEL; }
 // A forced flush also returns the buffer that CUPTI is writing. The record of a launch still in progress has the top bit
 // of its kind set, and cuptiActivityGetNextRecord stops there with CUPTI_ERROR_INVALID_KIND ("incomplete or invalid"; seen
-// with CUPTI 12.8, not documented). Note the launches from there on; whether they can belong to the window is decided in
-// judge(). A start in the window counts as lost; any other start is not used, as CUPTI has not declared it valid. Bytes that do not look like such records count as unreadable. Returns false when any do not.
+// with CUPTI 12.8, not documented). Note the launches from there on; judge() decides whether they can belong to the window.
+// A start in the window counts as lost. Any other start is not used, as CUPTI has not declared the record valid.
+// Returns false when some bytes do not look like such records.
 bool read_unfinished(const uint8_t* at, size_t bytes, std::vector<Order>& order) {
   if (!bytes || bytes % sizeof(KernelActivity)) return false;
   for (const uint8_t* end = at + bytes; at < end; at += sizeof(KernelActivity)) {
@@ -246,15 +253,14 @@ std::string array(const std::vector<std::string>& values) {
   for (size_t i = 0; i < values.size(); ++i) { if (i) out << ','; out << values[i]; }
   return out.str() + ']';
 }
-// Unfinished kernels: by their start if they have one, else outside the window when a later launch on their stream started
-// before it, or an earlier one after it.
+// Unfinished kernels: by their start if they have one, else by the launch order on their stream.
 // Any other may have run in the window, so the capture is not complete.
 void judge(uint64_t& outside, uint64_t& possible) {
   outside = possible = 0;
   std::lock_guard<std::mutex> lock(state->mu);
   for (const auto& o : state->order) {
     outside += o.outside; possible += o.lost;
-    for (uint32_t launch : o.untimed) ++(o.in_order() && (launch < o.before || launch > o.after) ? outside : possible);
+    for (uint32_t launch : o.untimed) ++(o.outside_window(launch) ? outside : possible);
   }
 }
 void save() {

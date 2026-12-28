@@ -20,7 +20,11 @@ pytestmark = pytest.mark.skipif(not shutil.which(CXX) or sys.platform == "win32"
 @pytest.fixture(scope="session")
 def program(tmp_path_factory):
     out = tmp_path_factory.mktemp("native") / "collector"
-    source = Path(native_inject.__file__).parent / "native/inject.cpp"
+    text = (Path(native_inject.__file__).parent / "native/inject.cpp").read_text()
+    look = "if (state->saved.load()) { std::free(buffer); return; }"
+    assert text.count(look) == 1
+    source = out.with_name("inject.cpp")        # the one change: "late" can pause between this look and what follows
+    source.write_text(text.replace(look, look.replace("state->saved.load()", "fake::looked(state->saved.load())")))
     extra = [f"-I{HERE / 'darwin'}"] if sys.platform == "darwin" else []
     p = subprocess.run([CXX, "-std=c++17", "-pthread", f'-DINJECT="{source}"', f"-I{HERE / 'fake'}", *extra,
                         str(HERE / "collector.cpp"), "-o", str(out), *([] if extra else ["-ldl"])], capture_output=True, text=True)
@@ -94,6 +98,33 @@ def test_unreadable_bytes_stay_an_error_with_their_size(program, tmp_path, tail)
     assert len(errors) == 1 and "activity records: CUPTI_ERROR_" in errors[0] and f"{size} bytes of activity records not read" in errors[0]
 
 
+def test_a_record_cut_short_is_not_read(program, tmp_path):
+    receipt, _, errors, size = capture(program, tmp_path, [INSIDE, AFTER, (WRITING, 5, 7, 0, 0), ("cut", 8)])
+    assert receipt["unread_bytes"] == size - 8 and f"{size - 8} bytes of activity records not read" in errors[0]
+
+
+def test_a_launch_in_progress_without_a_number_is_not_read(program, tmp_path):
+    receipt, _, errors, size = capture(program, tmp_path, [INSIDE, AFTER, (WRITING, 0, 7, 0, 0)])
+    assert receipt["untimed_possible"] == 0 and f"{size} bytes of activity records not read" in errors[0]
+
+
+def test_a_launch_in_progress_that_starts_after_the_window_is_harmless(program, tmp_path):
+    receipt, _, errors, _ = capture(program, tmp_path, [INSIDE, AFTER, (WRITING, 5, 7, 2100, 0)])
+    assert not errors and receipt["untimed_outside"] == 1
+
+
+@pytest.mark.parametrize("starts, unfinished", [
+    ([(11, 990), (10, 1005), (12, 1500), (20, 2100)], [21, 22]),
+    ([(2, 1500), (11, 1990), (10, 2005), (20, 2100)], [21]),
+    ([(4, 900), (11, 990), (10, 1005), (12, 1500)], [3]),
+])
+def test_neighbours_swapped_at_an_edge_of_the_window_are_harmless(program, tmp_path, starts, unfinished):
+    records = [(KERNEL, n, 7, t, t + 5) for n, t in starts] + [(KERNEL, n, 7, 0, 0) for n in unfinished]
+    receipt, kept, errors, _ = capture(program, tmp_path, records)
+    assert kept == [n for n, t in starts if 1000 <= t <= 2000] and not errors
+    assert receipt["untimed_outside"] == len(unfinished)
+
+
 @pytest.mark.parametrize("when", ["opening", "early"])
 def test_a_stop_before_the_forced_flush_stays_an_error(program, tmp_path, when):
     receipt, _, errors, size = capture(program, tmp_path, [AFTER], **{when: [BEFORE, (WRITING, 5, 7, 0, 0)]})
@@ -112,7 +143,9 @@ def test_no_error_hides_another(program, tmp_path):
     ([(KERNEL, 5, 7, 900, 950), (KERNEL, 4, 7, 0, 0), (KERNEL, 3, 7, 1500, 1600)], [3]),        # launch order proves nothing
     ([(KERNEL, 5, 7, 900, 950), (KERNEL, 6, 7, 0, 0), (KERNEL, 3, 7, 2100, 2200)], []),
     ([(KERNEL, 2, 7, 900, 950), (KERNEL, 2, 7, 0, 0)], []),                 # one graph launch across the window's begin
+    ([(KERNEL, 2, 7, 900, 950), (KERNEL, 2, 7, 1000, 1100), (KERNEL, 2, 7, 0, 0)], [2]),
     ([AFTER, (WRITING, 5, 7, 1500, 0)], []),
+    ([(KERNEL, 11, 7, 990, 995), (KERNEL, 10, 7, 0, 0)], []),               # overtaken by 11, and may run since the window began
 ])
 def test_possible_loss(program, tmp_path, records, kept):
     receipt, rows, errors, _ = capture(program, tmp_path, records)
@@ -127,7 +160,7 @@ def test_a_start_outside_the_window_is_enough(program, tmp_path, record):
 
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("records", [
-    [(KERNEL, 5, 7, 900, 950), (KERNEL, 3, 7, 800, 850), (KERNEL, 4, 7, 0, 0)],         # the last launch before the window counts
+    [(KERNEL, 5, 7, 900, 950), (KERNEL, 3, 7, 800, 850), (KERNEL, 4, 7, 0, 0), (KERNEL, 6, 7, 1500, 1600)],         # the last launch before the window counts
     [(KERNEL, 6, 7, 2100, 2200), (KERNEL, 8, 7, 2300, 2400), (KERNEL, 7, 7, 0, 0)],     # the first one after it counts
 ])
 def test_records_in_any_sequence(program, tmp_path, records, split):
@@ -160,6 +193,15 @@ def test_graph_launches_across_both_ends_of_the_window_are_in_order(program, tmp
     assert kept == [2, 3] and not errors and receipt["untimed_outside"] == 1
 
 
+@pytest.mark.parametrize("records", [
+    [(KERNEL, 5, 7, 900, 950), (KERNEL, 4, 7, 0, 0), (KERNEL, 6, 7, 2100, 2200)],       # nothing of the stream in the window
+    [(KERNEL, 3, 7, 900, 950), (KERNEL, 3, 7, 2100, 2200), (KERNEL, 4, 7, 0, 0)],       # one graph launch longer than the window
+])
+def test_a_stream_without_a_start_in_the_window(program, tmp_path, records):
+    receipt, kept, errors, _ = capture(program, tmp_path, records)
+    assert not kept and not errors and receipt["untimed_outside"] == 1
+
+
 def test_records_delivered_before_the_window_are_left_out(program, tmp_path):
     receipt, kept, errors, _ = capture(program, tmp_path, [INSIDE], opening=[BEFORE, (KERNEL, 1, 8, 0, 0)])
     assert kept == [2] and not errors and (receipt["untimed_outside"], receipt["untimed_possible"]) == (0, 0)
@@ -170,15 +212,21 @@ def test_a_buffer_still_being_read_is_waited_for(program, tmp_path):
     assert kept == [2] and not errors
 
 
+def test_a_buffer_about_to_be_read_is_waited_for(program, tmp_path):
+    _, kept, errors, _ = capture(program, tmp_path, [BEFORE], late=[INSIDE])
+    assert kept == [2] and not errors
+
+
 def test_a_buffer_that_is_never_read_to_the_end_is_an_error(program, tmp_path):
     _, _, errors, _ = capture(program, tmp_path, [BEFORE], stuck=[INSIDE])
     assert len(errors) == 1 and "still being read" in errors[0]
 
 
-def test_a_failed_write_is_reported_next_to_other_errors(program, tmp_path):
-    start(program, tmp_path, [("final", [INSIDE, (KERNEL, 1, 8, 0, 0)])], ["blocked"])
+@pytest.mark.parametrize("name, what", [("kernels", "kernel"), ("graphs", "graph")])
+def test_a_failed_write_is_reported_next_to_other_errors(program, tmp_path, name, what):
+    start(program, tmp_path, [("final", [INSIDE, (KERNEL, 1, 8, 0, 0)])], [f"blocked {name}"])
     error = json.loads(next(tmp_path.glob("done-*")).read_text())["error"]
-    assert "may belong to the window" in error and "kernel trace write failed" in error
+    assert "may belong to the window" in error and f"{what} trace write failed" in error
 
 
 def test_a_failed_start_says_why(program, tmp_path):
