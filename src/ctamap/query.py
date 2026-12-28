@@ -165,6 +165,7 @@ def map_head(m: Mapping, file: Optional[str] = None) -> dict:
     """``file``: the map's path (the CLI sets it); ``key`` / ``version`` from the map's meta (null when not stored)."""
     meta = m.get("meta") or {}
     return {"file": file, "key": meta.get("key"), "version": meta.get("version"), **MI.gpu_identity(m),
+            **({"pm_warning": meta["pm_warning"]} if meta.get("pm_warning") else {}),
             "span_us": m.get("span_us"), "nodes": len(m.get("nodes", [])), "path_segments": len(m.get("path", []))}
 
 
@@ -172,7 +173,8 @@ def map_text(mp: Mapping) -> str:
     """``map: <file> (key K, version V)``: the map's file when known, plus the store key / version when it has them."""
     kv = ", ".join(f"{k} {mp[k]}" for k in ("key", "version") if mp.get(k) is not None)
     name = mp.get("file") or "(not read from a file)"
-    return f"map: {name}" + (f" ({kv})" if kv else "")
+    warning = f"\n{mp['pm_warning']}" if mp.get("pm_warning") else ""
+    return f"map: {name}" + (f" ({kv})" if kv else "") + warning
 
 
 def _cta(v) -> str:
