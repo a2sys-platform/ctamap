@@ -18,6 +18,8 @@ Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
   E011  a mark inside a spin / poll loop (a loop that polls memory: ld.volatile / ld.acquire / ld.relaxed.sys /
         volatile reads / atomics read in its condition, directly or through a device function): the mark slows the
         polling it measures; mark CTAMAP_RECEIVED() after the loop exits (docs "Communication kernels")
+  E012  CTAMAP_PHASE_ISSUE / CTAMAP_ITER_ISSUE after a barrier, a fence or a wait (or a device function that wraps
+        one) with no ordered mark in between: its timer does not wait for them, so the stamp can precede the release
   W101  a dependency wait without CTAMAP_WAITED() (Level 1 incomplete: the map cannot split wait from work)
   W102  CTAMAP_WAITED() without a recognised dependency wait
   W103  a mark under a lane-divergent condition (marks are warp-collective; it records only if lane L takes it)
@@ -45,6 +47,11 @@ from typing import Optional
 POLL_PATTERNS = (r"ld\.volatile", r"ld\.acquire", r"ld\.relaxed", r"\(\s*(?:const\s+)?volatile\s+[\w ]+\*", r"atomic(?:Add|Or|CAS|Max|Min)\w*\s*\(",
                  r"ld_acquire\w*\s*\(", r"\bcuda::atomic", r"mbarrier\.try_wait", r"__nanosleep")
 WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
+# operations whose completion only an ordered mark sees
+SYNC_PATTERNS = (*WAIT_PATTERNS, r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*\(", r"\bbar(?:rier)?\.(?:cta\.)?(?:sync|red|arrive\.wait)",
+                 r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
+                 r"\bcuda::(?:std::)?atomic_thread_fence")
+ISSUE_MARKS = ("CTAMAP_PHASE_ISSUE", "CTAMAP_ITER_ISSUE")
 DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|%\s*32\b|&\s*31\b|"
                        r"\bthread_rank\(\)\s*==")  # threadIdx.x < N is the usual (warp-uniform) warpgroup split
 
@@ -324,6 +331,27 @@ def _marks(s: str, a: int, b: int) -> list:
     return out
 
 
+def _unmarked_sync(text: str, a: int, b: int, pos: int, marks: list, loops: list, sync_re) -> str:
+    """The barrier / fence / wait nearest before ``pos`` that no ordered mark follows, or ''. Textual order, plus the end
+    of the enclosing loop when nothing ordered comes before ``pos`` in its body (the previous pass ran it). ``text``
+    keeps string literals (a wait can be inline asm)."""
+    ordered = [m.start() for m in marks if m.group(1) not in ISSUE_MARKS and m.group(1) != "CTAMAP_ROLE"
+               and not m.group(1).startswith(("CTAMAP_LOOP_", "CTAMAP_ITERATION"))]
+
+    def last(x: int, y: int) -> str:
+        hits = list(sync_re.finditer(text, max([x, *(p for p in ordered if x <= p < y)]), y))
+        return " ".join(hits[-1].group().split()).rstrip("( ") if hits else ""
+
+    if op := last(a, pos):
+        return op
+    for x, y in sorted((t for t in loops if t[0] <= pos <= t[1]), key=lambda t: t[1] - t[0]):
+        if any(x <= p < pos for p in ordered):
+            return ""
+        if op := last(pos, y):
+            return op
+    return ""
+
+
 def check_cuda(src: str, path: str = "<source>") -> Report:
     rep = Report(path)
     s = _blank(src)
@@ -341,7 +369,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         try:
             loop = Loop(src)
             phases, roles, limit = loop.phases, list(loop.jobs), 46
-            marked = set(re.findall(r"\bCTAMAP_ITER\s*\(\s*(\w+)\s*\)", s))
+            marked = set(re.findall(r"\bCTAMAP_ITER(?:_ISSUE)?\s*\(\s*(\w+)\s*\)", s))
             if marked != set(loop.flow["series"]):
                 raise ValueError("iteration marks disagree with loop declaration")
             for mark in ("LOOP_BEGIN", "ITERATION", "LOOP_END"):
@@ -355,6 +383,9 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     waiters = {name for kind, name, _, _, a, b in funcs if kind == "device"
                and any(re.search(p, src[a:b]) for p in WAIT_PATTERNS)}
     wait_re = re.compile("|".join(list(WAIT_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(waiters)]))
+    syncs = {name for kind, name, _, _, a, b in funcs if kind == "device"
+             and any(re.search(p, nocomment[a:b]) for p in SYNC_PATTERNS)}
+    sync_re = re.compile("|".join(list(SYNC_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(syncs)]))
     # poll primitives: the patterns, and loop-free device functions that use them (a load wrapper); a device function
     # that loops itself (a whole wait, e.g. gather_sum) is not one: a mark around its call is outside the spin
     pollers = {name for kind, name, _, _, a, b in funcs if kind == "device"
@@ -364,6 +395,12 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         body = s[a + 1:b]
         marks = _marks(s, a, b)
         uses = bool(marks) or "CTAMAP_PARAM" in params
+        for m in marks:
+            if m.group(1) in ISSUE_MARKS and (op := _unmarked_sync(nocomment, a + 1, b, m.start(), marks,
+                                                                   _loop_spans(s, a + 1, b), sync_re)):
+                rep.findings.append(Finding(
+                    "E012", _line(s, m.start()), f"{m.group(1)}({m.group(2).strip()}) after '{op}' with no ordered mark in "
+                    "between: it does not wait for it and can record a time before the release; use the ordered mark", name))
         if kind == "device":
             if marks and "CTAMAP_FWD_PARAM" not in params:
                 rep.findings.append(Finding("E009", _line(s, a), "uses ctamap marks without CTAMAP_FWD_PARAM", name))
@@ -446,8 +483,8 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         # loops
         loops = _loop_spans(s, a + 1, b)
         for m in marks:
-            if m.group(1) in ("CTAMAP_PHASE", "CTAMAP_PHASE_AFTER") and any(x <= m.start() <= y for x, y in loops):
-                F("E006", m.start(), f"CTAMAP_PHASE({m.group(2)}) inside a loop: use CTAMAP_PHASE_LAST, "
+            if m.group(1) in ("CTAMAP_PHASE", "CTAMAP_PHASE_AFTER", "CTAMAP_PHASE_ISSUE") and any(x <= m.start() <= y for x, y in loops):
+                F("E006", m.start(), f"{m.group(1)}({m.group(2)}) inside a loop: use CTAMAP_PHASE_LAST, "
                                      "CTAMAP_PHASE_FIRST or CTAMAP_ACC_BEGIN/END")
             if m.group(1) in ("CTAMAP_START", "CTAMAP_END") and any(x <= m.start() <= y for x, y in loops):
                 F("E003" if m.group(1) == "CTAMAP_END" else "E002", m.start(), f"{m.group(1)} inside a loop")

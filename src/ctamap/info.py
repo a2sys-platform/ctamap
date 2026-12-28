@@ -419,6 +419,11 @@ def find_launch(m: Mapping, kernel: str, nth: Optional[int] = None) -> Optional[
     return max(cands, key=lambda x: x[1] - x[0])
 
 
+def issue_text(phases: Optional[Mapping]) -> str:
+    """``issue_phases`` of a node as text; a phase that also has ordered stamps says so."""
+    return ", ".join(k + (" (some stamps)" if v == "some" else "") for k, v in sorted((phases or {}).items()))
+
+
 def phase_clock_evidence(m: dict) -> dict:
     """Keep clock64 frequency assumptions visible in human and machine summaries."""
     clocks = {n["name"]: n.get("phase_clock", "unknown") for n in m.get("nodes", [])
@@ -428,6 +433,10 @@ def phase_clock_evidence(m: dict) -> dict:
         warnings.append("Warp phase times assume constant SM frequency; DVFS can distort legacy clock64 records.")
     if any(v in ("globaltimer", "mixed") for v in clocks.values()):
         warnings.append("Direct globaltimer phase reads may run ahead of deferred barriers; barrier completion is unverified.")
+    warnings.extend(f"{n['name']}: stamped at submission, not completion (CTAMAP_*_ISSUE): "
+                    f"{issue_text(n['issue_phases'])}. Work still in flight there is counted in the next phase; "
+                    "the other marks are ordered."
+                    for n in m.get("nodes", []) if n["name"] in clocks and n.get("issue_phases"))
     if "unknown" in clocks.values():
         warnings.append("Warp phase clock provenance is unknown; sub-kernel time alignment is not certified.")
     return {"by_node": clocks, "warnings": warnings}

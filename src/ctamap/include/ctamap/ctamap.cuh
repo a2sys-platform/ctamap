@@ -35,6 +35,8 @@
 //           3,5..28 %globaltimer at main / named phases (at most 24); no average-frequency conversion.
 //                  Bit 63 set: accumulated phase (CTAMAP_ACC_*), bits 0..47 = summed ns,
 //                  bits 48..62 = count mod 2^15. Legacy magic 0xC7A2 used clock cycles here.
+//                  Bits 32..63 == CTAMAP_ISSUE_TAG: a CTAMAP_*_ISSUE stamp, bits 0..31 = the timer's low half.
+//                  Packed halves: bit 31 set = ordered stamp, clear (and not 0) = ISSUE stamp; bits 0..30 the timer.
 //           29,30,31  %globaltimer at start / waited / end of this warp
 // The host parser is ctamap/record.py; tests/test_record.py checks these constants against it.
 //
@@ -56,6 +58,7 @@
 
 #define CTAMAP_MAGIC 0x43544D4150310000LL  // "CTMAP1\0\0": the CTA header magic of older versions (read by the host)
 #define CTAMAP_WARP_MAGIC 0xC7A4  // bits 48..63 of warp word 0
+#define CTAMAP_ISSUE_TAG 0x40000000  // high half of an unpacked ISSUE stamp; %globaltimer reaches it in 2116
 #define CTAMAP_HDR_WORDS 16
 #define CTAMAP_WARP_WORDS 32
 #define CTAMAP_MAX_NAMED 24
@@ -266,6 +269,22 @@ __device__ __forceinline__ void mark_first(long long* buf, St& s, unsigned L) {
   if (s.ln == L && s.r == 0) s.r = now(buf);
 #endif
 }
+// A mark without the ordering read: the time this instruction issued. Loads, stores and barriers before it may still
+// be in flight, so their remaining time falls into the next phase. The stamp says so itself (see the record above):
+// choosing the other high half costs no instruction, and the host labels exactly the phases that were marked this way.
+__device__ __forceinline__ void phase_issue(long long* buf, St& s, unsigned L) {
+  long long g;  // the 64-bit timer is a fixed-latency CS2R; %globaltimer_lo is a slower S2R
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g) :: "memory");
+#if CTAMAP_PACKED
+  const unsigned mark = (unsigned)g & 0x7fffffffu;
+  unsigned lo = (unsigned)s.r, hi = (unsigned)((unsigned long long)s.r >> 32);
+  if (L < CTAMAP_LANE_GT_START && s.ln == L) lo = mark;
+  if (L >= CTAMAP_LANE_GT_START && s.ln + CTAMAP_MAX_NAMED == L) hi = mark;
+  s.r = (long long)(((unsigned long long)hi << 32) | lo);
+#else
+  keep(buf, s, L, (long long)(((unsigned long long)CTAMAP_ISSUE_TAG << 32) | (unsigned)g));
+#endif
+}
 __device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.r, s.ln, 0, (s.r & ~0xFFFFLL) | role1); }
 // accumulated phase in lane L, modulo 2^64: begin subtracts the clock, end adds it back plus one count (2^48) and
 // sets bit 63; after n passes lane L holds 2^63 | n * 2^48 | summed nanoseconds. No extra register.
@@ -350,6 +369,8 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_MAIN(dep) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 3, ctamap::now_after(dep, ctamap_buf)))
 #define CTAMAP_ROLE(name) CTAMAP_ON_(ctamap::keep_role(ctamap_s, (long long)(ctamap_role_##name) + 1))
 #define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+// Submission time, not completion. Never right after a barrier, fence or wait (docs/instrumenting-kernels.md).
+#define CTAMAP_PHASE_ISSUE(name) CTAMAP_ON_(ctamap::phase_issue(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
 #define CTAMAP_PHASE_LAST(name) CTAMAP_PHASE(name)
 #define CTAMAP_PHASE_FIRST(name) \
   CTAMAP_ON_(ctamap::mark_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
@@ -406,12 +427,14 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #endif
 #if CTAMAP_LEVEL < 3
 #undef CTAMAP_PHASE
+#undef CTAMAP_PHASE_ISSUE
 #undef CTAMAP_PHASE_FIRST
 #undef CTAMAP_PHASE_AFTER
 #undef CTAMAP_PHASE_AT
 #undef CTAMAP_ACC_BEGIN
 #undef CTAMAP_ACC_END
 #define CTAMAP_PHASE(name) ((void)0)
+#define CTAMAP_PHASE_ISSUE(name) ((void)0)
 #define CTAMAP_PHASE_FIRST(name) ((void)0)
 #define CTAMAP_PHASE_AFTER(name, dep) ((void)0)
 #define CTAMAP_PHASE_AT(name0, i) ((void)0)
@@ -432,6 +455,7 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_MAIN(dep) ((void)0)
 #define CTAMAP_ROLE(name) ((void)0)
 #define CTAMAP_PHASE(name) ((void)0)
+#define CTAMAP_PHASE_ISSUE(name) ((void)0)
 #define CTAMAP_PHASE_LAST(name) ((void)0)
 #define CTAMAP_PHASE_FIRST(name) ((void)0)
 #define CTAMAP_PHASE_AFTER(name, dep) ((void)0)
@@ -500,6 +524,13 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
     ctamap::phase(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name##0 + CTAMAP_LOOP_WIDTH * ctamap_iter_,  \
                   ctamap::now(ctamap_buf)));                                                         \
 } while (0)
+// CTAMAP_ITER without the ordering read; the same meaning and limits as CTAMAP_PHASE_ISSUE.
+#define CTAMAP_ITER_ISSUE(name) do {                                                                 \
+  static_assert(ctamap_ph_##name##0 + (CTAMAP_LOOP_CAP - 1) * CTAMAP_LOOP_WIDTH < ctamap_ph_loop_tail, \
+                "ctamap: iteration mark exceeds loop layout");                                       \
+  CTAMAP_ON_(if (ctamap_iter_ < CTAMAP_LOOP_CAP)                                                     \
+    ctamap::phase_issue(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name##0 + CTAMAP_LOOP_WIDTH * ctamap_iter_)); \
+} while (0)
 #define CTAMAP_LOOP_END() do { \
   if (ctamap_count_ > CTAMAP_LOOP_CAP) { CTAMAP_PHASE(loop_tail); } \
   CTAMAP_ON_(if (ctamap_s.ln == 27 || ctamap_s.ln == 28) { \
@@ -510,5 +541,6 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
 #define CTAMAP_LOOP_BEGIN() ((void)0)
 #define CTAMAP_ITERATION() ((void)0)
 #define CTAMAP_ITER(name) ((void)0)
+#define CTAMAP_ITER_ISSUE(name) ((void)0)
 #define CTAMAP_LOOP_END() ((void)0)
 #endif

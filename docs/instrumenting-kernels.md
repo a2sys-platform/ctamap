@@ -125,6 +125,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_ACC_BEGIN_IF(name, cond)` / `CTAMAP_ACC_END_IF(name, cond)` | ACC on sampled passes only (e.g. `(i & 3) == 0`); the count says how many were summed |
 | `CTAMAP_PHASE_AFTER(name, dep)` | a phase whose read cannot be hoisted above the computation of `dep` |
 | `CTAMAP_PHASE_AT(name0, i)` | phase `name0 + i` of consecutively declared names (`arrive0..arrive7`) for a runtime `i` |
+| `CTAMAP_PHASE_ISSUE(name)` / `CTAMAP_ITER_ISSUE(name)` | `CTAMAP_PHASE` / `CTAMAP_ITER` without the ordering read: when the warp got here, not when the work before it finished; see [ISSUE marks](#issue-marks) |
 | `CTAMAP_END()` | the warp's end; writes the warp's record (every lane its own word, one 256-byte store) |
 | `CTAMAP_SENT()` / `CTAMAP_WAIT()` / `CTAMAP_RECEIVED()` | communication kernels, Level 1: this warp's data is out / it starts polling (optional) / everything it waits for has arrived; phases `sent`, `wait`, `received`; `_IF(cond)` forms; see [Communication kernels](#communication-kernels) |
 
@@ -151,6 +152,30 @@ A CTA's `main` is taken from the lowest recorded warp that passed `CTAMAP_MAIN` 
 
 One `CTAMAP_PHASES` / `CTAMAP_ROLES` list per translation unit: every kernel of the file numbers its phases by that
 list, so the host `Slot` of each kernel gives the whole list, in the same order.
+
+## ISSUE marks
+
+An ordinary mark first reads the CTA's reserved header word, so its time is taken after the barriers and memory
+operations before it. `CTAMAP_PHASE_ISSUE` and `CTAMAP_ITER_ISSUE` leave that read out. They cost less
+([overhead.md](overhead.md)) and record the time of **submission**: loads, stores, copies and barriers before the mark
+may still be running. **That unfinished work is counted in the next phase.** A phase that ends in an ISSUE mark looks
+shorter than with an ordered mark, and the next one longer, although the kernel did not change.
+
+Use one only where submission is what you want to know: right after `cp.async` copies were issued and committed, when an
+ordered mark closes the wait for them later. Do not use one
+
+- after `__syncthreads`, a store followed by `__threadfence`, `griddepcontrol.wait` or any other wait, unless an ordered
+  mark comes first. The timer does not wait for them and can be read before they release. `ctamap check-kernel` reports
+  this as E012. It reads the source as text and does not see a barrier inside an included header.
+- to end a phase whose duration you will quote, or to compare a phase with a capture that used an ordered mark there.
+
+There is no ISSUE form of `START`, `WAITED`, `MAIN` and `END`, so CTA times, the walked path and Level 1 results do not depend
+on this choice, except for the change in overhead.
+
+Each ISSUE stamp is marked in the record itself. A node with any has `phase_clock: globaltimer_issue` and
+`issue_phases`, which names them; a node may mix both kinds. `ctamap summary` and the viewer print a warning with the
+phase names, and `ctamap diff` lists `clock` and `issue_phases` under changed measurement fields. ISSUE stamps limit a
+warp to 4.29 s from start to end (2.15 s with packed marks, as for ordered packed marks); a longer one is refused.
 
 ## Where to put the marks
 
