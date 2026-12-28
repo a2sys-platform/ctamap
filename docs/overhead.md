@@ -1,5 +1,43 @@
 # Measured overhead
 
+## Ordered against ISSUE marks on two short kernels
+
+H100, 2026-12-29, job `7cd9187e`, ctamap `fd3259f`. Two 512-thread DSV indexer kernels, each launched alone (12-27 µs, one
+CTA per SM, 128 registers) on synthetic keys. 12 interleaved rounds of 20 launches, CUPTI medians, no PM sampling.
+Build options: `CTAMAP_LOCAL_HEADER=1 CTAMAP_EARLY=0 CTAMAP_WARPS=16`, `CTAMAP_ENTRY_CLOCK=1`, packed counted-loop marks.
+Added kernel time at 4K / 153.6K context:
+
+| marks | ratio-2 kernel | block-score kernel |
+|---|---|---|
+| all marks ordered | 18.7 / 15.2 % | 20.7 / 17.0 % |
+| the three load-submission marks as `*_ISSUE`, the others ordered | 17.0 / 12.6 % | 11.7 / 10.1 % |
+| `CTAMAP_LEVEL=1` | 6.2 / 2.4 % | 6.0 / 2.1 % |
+| `CTAMAP_LEVEL=1`, CTA mode (`CTAMAP_WARPS=1 CTAMAP_GUARD=1`) | 1.4 / 0.1 % | 2.8 / 1.9 % |
+
+Two controls ran in the same rounds. The header before ISSUE marks (`2cb3d1f`) compiles the ordered source to the same
+machine code and measured within 0.2 points of it. ISSUE marks without the label in the record have the same instruction
+count and measured within 0.3 points. An earlier run of the same comparison (job `1bb16604`) differed by up to 0.8 points
+per cell. Every build gave the same output.
+
+ISSUE marks also change the phase shares: over all recorded warps, 2.6 to 4.1 % of the time sits in another phase than
+with ordered marks (two halves of the ordered captures differ by 0.4 to 0.6 %). At 153.6K the ratio-2 kernel's
+`load_prefetch` reads 13.3 % ordered and 14.4 % ISSUE, the phase after it 37.5 % and 34.0 %. Part of this is the
+smaller overhead and part is time assigned to another phase; the capture cannot separate the two. So quote shares
+together with the build they came from, and never mix the two builds in one comparison.
+
+For kernels this short, take times from the unstamped build or a Level 1 CTA-mode capture, and phase shares from a
+second capture with all marks ordered. CTA mode records warp 0 only. Join the two per kernel, not per CTA: in three of
+the four cases, two launches named the same last CTA at most 14 % of the time, even with the same build.
+
+### Marking fewer passes, warps or CTAs
+
+These numbers come from an earlier job (`a12d60ac`, 2026-12-29, same kernels and method) and an experimental header that
+was not merged (`44ad1f5`: ISSUE marks plus two further shortcuts). The sampling was an edit in the benchmark; **ctamap
+has no option for it.** Against full marks with that same header, marking every 2nd, 4th or 8th loop pass saved at most
+1.2 points. Marking one warp in four cost 1 to 10 points more, and one CTA in eight from 1.5 points less to 4 more.
+
+## Ordered timer and shared boundaries
+
 H100, 2026-12-22 (`j-6367feec1c23`, `445f3a1`). With Tensor/HBM sampling at 2 µs, CTA-scoped global
 header reads reduced synthetic step overhead from 10.00% to 7.39% (20 iterations) and 8.44% to
 5.15% (200) vs activity only. Each won 5/5 pairs. Both kept 33,792 bytes of static shared memory
@@ -24,7 +62,7 @@ duration still increased by 23.31% and 16.76%.
 Each variant ran in five interleaved rounds of 20 steps. The updated header was faster in all ten paired
 comparisons. It used 62 registers instead of 60, with four resident CTAs per SM and no spills. The test
 checked eight accumulations per warp and equal output across 1,320 warps. This benchmark covers a synthetic
-producer-consumer step. DSV overhead remains unmeasured.
+producer-consumer step. It does not cover DSV kernels (see the first section).
 
 A late reference read exceeded 2 µs even with the original FIRST implementation. The test now reads the
 reference immediately after the mark, before the store predicate and repeated call. The maximum gap over
