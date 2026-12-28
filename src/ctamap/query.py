@@ -471,9 +471,14 @@ def _ftext(f: Mapping) -> str:
 # ------------------------------------------------------------------------------------------- path
 
 
-def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, around: Optional[str] = None) -> list:
+def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, around: Optional[str] = None,
+              *, coverage=None) -> list:
     nodes = {n["name"]: n for n in m.get("nodes", [])}
     P = m.get("path", [])
+    from .commq import comm_query
+    if coverage is None:
+        coverage = comm_query(m, top=0)["path_coverage"]
+    excluded = coverage["excluded"]
     lo, hi = 0, len(P)
     if around and flt.node_filters():
         raise ValueError("--around lists the path around one node: drop --kernel / --name / --layer (--seg and "
@@ -496,7 +501,7 @@ def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, arou
         if not _overlaps(min(s["start"], s["end"]), max(s["start"], s["end"]), flt.window):
             continue
         prod = (s.get("producer") or [None, None])
-        out.append({"i": i, "kind": s["kind"], "node": s["node"], "node_kind": n.get("kind", s["node"]),
+        out.append({"i": i, "kind": s["kind"], **MI.path_detail(s, excluded), "node": s["node"], "node_kind": n.get("kind", s["node"]),
                     "cta": s["cta"], "start": _r(s["start"]), "end": _r(s["end"]), "us": _r(s["end"] - s["start"]),
                     "producer": prod[0], "producer_cta": prod[1] if len(prod) > 1 else None,
                     "producer_kind": (nodes.get(prod[0]) or {}).get("kind") if prod[0] else None,
@@ -506,7 +511,10 @@ def path_rows(m: Mapping, flt: Filter, seg: Optional[Sequence[str]] = None, arou
 
 def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, around=None, sort: Optional[str] = None,
                top: int = 60) -> dict:
-    rows = path_rows(m, flt, seg, around)
+    from .commq import comm_query
+    comm = comm_query(m, top=0)
+    coverage = comm["path_coverage"]
+    rows = path_rows(m, flt, seg, around, coverage=coverage)
     span = float(m.get("span_us") or 0.0)
     tot = {k: _r(sum(r["us"] for r in rows if r["kind"] == k)) for k in SEG_KINDS}
     out = {"schema": "ctamap.path/1", "map": map_head(m), "filter": flt.to_json(), "segment_kinds": list(seg or []),
@@ -514,6 +522,19 @@ def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, arou
            "totals": {**tot, "on_span_us": _r(sum(r["us"] for r in rows)),
                       "pct_of_span": _r(100 * sum(r["us"] for r in rows) / span, 2) if span else None,
                       "producer_working_us": _r(sum(r["producer_working_us"] for r in rows)), "segments": len(rows)}}
+    backwards = [r for r in rows if r["us"] < 0]
+    out["totals"]["inverted_segments"] = len(backwards)
+    out["totals"]["inverted_us"] = _r(sum(r["us"] for r in backwards))
+    if backwards:
+        out["note"] += (f"; signed path totals include {len(backwards)} reversed segments "
+                        f"({out['totals']['inverted_us']} µs), not negative execution time")
+    if coverage["candidates"] or m.get("comm") is not None or "skew" in (seg or []):
+        out["map_comm_coverage"] = coverage
+        if comm.get("warning"):
+            out["note"] += "; " + comm["warning"]
+        elif coverage["excluded"]:
+            out["note"] += (f"; whole map: {coverage['complete']}/{coverage['candidates']} complete "
+                            "communication splits; raw path retains incomplete launches")
     if by:
         gkeys = {"us": "on_span_us", "n": "segments", "name": "key", "work": "work", "handoff": "handoff",
                  "prodw": "producer_working"}
@@ -553,6 +574,11 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
     for r in rows:
         d = g.setdefault(keyf(r), {"key": keyf(r), "segments": 0, "launches": set(), **{k: 0.0 for k in SEG_KINDS},
                                    "producer_working": 0.0})
+        if r.get("comm_excluded"):
+            d.setdefault("comm_excluded", set()).add(r["node"])
+        if r["us"] < 0:
+            d["inverted_segments"] = d.get("inverted_segments", 0) + 1
+            d["inverted_us"] = d.get("inverted_us", 0.0) + r["us"]
         d["segments"] += 1
         d["launches"].add(r["node"])
         d[r["kind"]] += r["us"]
@@ -562,6 +588,8 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
         on = sum(d[k] for k in SEG_KINDS)
         n = len(d["launches"])
         out.append({"key": d["key"], "segments": d["segments"], "launches": n,
+                    "comm_excluded_launches": len(d.get("comm_excluded", ())),
+                    "inverted_segments": d.get("inverted_segments", 0), "inverted_us": _r(d.get("inverted_us", 0.0)),
                     **{k: _r(d[k]) for k in SEG_KINDS}, "producer_working": _r(d["producer_working"]),
                     "on_span_us": _r(on), "per_launch_us": _r(on / n) if n else None})
     return out
@@ -576,21 +604,27 @@ def render_path(d: Mapping) -> str:
          + (f"; around {d['around']}" if d["around"] else ""),
          f"note: {d['note']}",
          "units: µs on the map's axis; path segments are contiguous and sum to the span; work = the launch's own "
-         "CTA work, handoff = producer done, consumer not yet released, slot = previous CTA end to release (includes resident time), launch = before "
+         "CTA work, handoff = release delay or transit + poll, skew = waiting for the last sender, slot = previous CTA end to release (includes resident time), launch = before "
          "the first kernel; prodw = consumer resident while its producer still worked (overlapped, not on the span)",
          f"matched: {t['segments']} segments, {t['on_span_us']} µs ({t['pct_of_span']}% of the span) = work "
-         f"{t['work']} + handoff {t['handoff']} + slot {t['slot']} + launch {t['launch']}; prodw "
+         f"{t['work']} + handoff {t['handoff']} + skew {t['skew']} + slot {t['slot']} + launch {t['launch']}; prodw "
          f"{t['producer_working_us']}"]
     if d.get("groups") is not None:
         gs = d["groups"]
         W = _w([str(g["key"]) for g in gs], 8, 60)
+        if any(g.get("comm_excluded_launches") for g in gs):
+            L.append("incomplete = launches without a complete communication breakdown (included in raw path time)")
         L.append(f"by {d['by']} ({d['n_groups']} groups):")
         L.append(f"  {d['by']:<{W}} {'segs':>5} {'launch':>6} {'on_span':>9} {'%span':>6} {'work':>9} {'handoff':>8} "
-                 f"{'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
+                 f"{'skew':>7} {'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
         for g in gs:
             L.append(f"  {_cut(g['key'], W):<{W}} {g['segments']:>5} {g['launches']:>6} {g['on_span_us']:>9.1f} "
-                     f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['slot']:>7.1f} "
+                     f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['skew']:>7.1f} {g['slot']:>7.1f} "
                      f"{g['launch']:>7.1f} {g['producer_working']:>8.1f} {_f(g['per_launch_us'], '8.2f', 8)}")
+            if g.get("inverted_segments"):
+                L[-1] += f"  reversed={g['inverted_segments']} ({g['inverted_us']} µs)"
+            if g.get("comm_excluded_launches"):
+                L[-1] += f"  incomplete={g['comm_excluded_launches']}"
         L += _more(d["n_groups"], len(gs))
         return "\n".join(L)
     rows = d["rows"]
@@ -601,7 +635,7 @@ def render_path(d: Mapping) -> str:
     for r in rows:
         L.append(f"  {r['i']:>5} {r['kind']:<8} {_cut(r['node'], W):<{W}} {_cta(r['cta']):>5} {r['start']:>10.2f} "
                  f"{r['end']:>10.2f} {r['us']:>8.2f} {_cut(r['producer'] or '-', P):<{P}} "
-                 f"{_cta(r['producer_cta']):>5} {r['producer_working_us']:>8.2f}")
+                 f"{_cta(r['producer_cta']):>5} {r['producer_working_us']:>8.2f}" + (f"  {r['phase_label']}" if r.get("phase_label") else ""))
     L += _more(d["n_rows"], len(rows))
     return "\n".join(L)
 
@@ -794,9 +828,9 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
     n_ctas = n_launch = n_all = 0
     src = Counter()
     for n in nodes:
-        n_all += len(n.get("ctas", []))
         warps = n.get("warps") or {}
         onp = (pbn.get(n["name"]) or {}).get("ctas", set())
+        n_all += len(onp) if flt.on_path else len(n.get("ctas", []))
         ph = n.get("phases", [])
         used = False
         for cta, rows in warps.items():
@@ -824,7 +858,8 @@ def phase_table(m: Mapping, flt: Filter, by: str = "kind", launch: Optional[str]
                 d.setdefault("count", []).append(cnt)
                 d["ctas"].add((n["name"], cta))
                 d["nodes"].add(n["name"])
-        if not used and n.get("warp_summary") and not warps:
+        # Launch-wide medians have no CTA identity; never attribute them to the critical path.
+        if not flt.on_path and n.get("warp_summary") and not warps:
             used = True
             src["warp_summary"] += 1
             for role, ws in n["warp_summary"].items():
@@ -892,8 +927,8 @@ def render_phases(d: Mapping) -> str:
          "units: µs; a phase runs from the previous mark the warp passed to its own mark (waited = resident before "
          "release); med/p90/max over the warps of the group; at = median time of the mark after the warp's start; "
          "(acc) = accumulated loop phase: summed µs per warp, count = iterations",
-         f"records: warp rows for {d['ctas_with_warps']} of {d['ctas_all']} CTAs in {d['launches']} launches (maps keep "
-         "warp rows for the CTAs on the path and the last-ending CTA of each launch; other CTAs record no warp phases)"
+         f"records: warp rows for {d['ctas_with_warps']} of {d['ctas_all']} selected CTAs; "
+         f"{d['launches']} launches contributed records"
          + (f"; {d['source'].get('warp_summary')} launches from warp_summary medians only" if d["source"].get(
              "warp_summary") else "")]
     if vs:

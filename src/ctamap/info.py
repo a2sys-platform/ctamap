@@ -9,10 +9,9 @@ map viewer (Figure 13, App. H) that the viewer, ``summary`` and ``diff`` show.
   kernel is flagged as readily as a long step's; ``min_us`` adds an absolute floor, 0 by default). CUPTI-only kernels
   (Level 0, ``cupti: true``) are opaque too: their bar is the kernel's interval, waits included. Inform only: never
   a failure.
-- ``compute_gaps(m)``: the times when no compute CTA on the GPU works (µSmith's amber bands: "no compute warp on the
-  GPU is working"): the complement of the union of every non-communication node's CTA work intervals
-  [``waited``, ``end``] (the per-CTA record; per-warp records exist only for the CTAs on the path), within the
-  walked span. Communication kernels (all-reduce / all-gather) do not count as compute.
+- ``compute_gaps(m)``: gaps in recorded non-communication work [waited, end] within the walked span.
+  Complete globaltimer maps exclude loader warps; otherwise use CTA envelopes. These may contain internal
+  waits, and missing stamps can leave gaps. See ``compute_scope(m)`` for coverage.
 - ``cta_jobs(node)``: the CTAs of a node grouped by the job they do (their warps' role set; kernels that set no
   ``CTAMAP_ROLE`` are one job), with the CTA index ranges and counts (Figure 13's rows).
 - ``lanes(node, cta)``: per CTA the compute-warp interval (thick lane) and the loader-warp interval (thin lane,
@@ -21,6 +20,8 @@ map viewer (Figure 13, App. H) that the viewer, ``summary`` and ``diff`` show.
 """
 from __future__ import annotations
 
+import re
+from functools import lru_cache
 from typing import Mapping, Optional, Sequence
 
 # "opaque" hint: opaque span >= 5 % of the walked path, per map (relative; OPAQUE_MIN_US is an optional absolute
@@ -30,7 +31,7 @@ OPAQUE_MIN_US = 0.0
 OPAQUE_TOP_BELOW = 5  # the text output also lists this many opaque kernels below the threshold
 OPAQUE_ADVICE = "add CTAMAP_ROLE / CTAMAP_PHASE marks (instrumentation Level 2-3) to see inside"
 BASE_PHASES = ("start", "waited", "main", "end")  # what Level 1 records without any named phase
-LOADER_ROLES = ("load", "tma", "producer", "dma", "copy", "prefetch")  # role names of a loader (thin-lane) warp
+LOADER_ROLES = ("load", "loader", "tma", "producer", "dma", "copy", "prefetch", "prefetcher")  # role names of a loader (thin-lane) warp
 COMM_PREFIXES = ("ar_", "ag_", "allgather", "allreduce", "bulk_ar", "all_reduce", "all_gather", "a2a", "alltoall",
                  "comm", "send", "recv", "nccl")
 
@@ -39,6 +40,23 @@ def kernel_of(node: Mapping) -> str:
     """The kernel a node runs, as the hint names it: its kind without the ``cu_`` prefix."""
     k = str(node.get("kind", node.get("name", "?")))
     return k[3:] if k.startswith("cu_") else k
+
+
+def path_detail(segment: Mapping, excluded: Mapping) -> dict:
+    """Keep the raw path kind for totals, and the measured communication phase for inspection."""
+    detail = {k: segment[k] for k in ("part", "transit", "producer_rank") if k in segment}
+    reason = excluded.get(segment["node"])
+    if reason:
+        return {**detail, "comm_excluded": reason, "phase_label": f"{segment['kind']} (comm split unknown: {reason})"}
+    phase = {"send": "send", "after_receive": "after receive"}.get(segment.get("part"))
+    if segment.get("transit"):
+        phase = "transit + poll"
+    elif segment["kind"] == "skew":
+        phase = "rank skew"
+    if phase:
+        rank = segment.get("producer_rank")
+        detail["phase_label"] = phase + (f" (last sender: rank {rank})" if rank is not None else "")
+    return detail
 
 
 def is_comm(node: Mapping) -> bool:
@@ -82,7 +100,8 @@ def cta_count_text(node: Mapping) -> str:
     """How many CTAs a launch has, for labels: the recorded CTAs, or for a CUPTI-only launch its grid."""
     if is_cupti_only(node) or not node.get("ctas"):
         n = grid_ctas(node)
-        return (f"{n} CTAs" if n else "grid unknown") + ", CUPTI only"
+        source = "CUPTI only" if is_cupti_only(node) else "no CTA records"
+        return (f"{n} CTAs" if n else "grid unknown") + ", " + source
     return f"{len(node['ctas'])} CTAs"
 
 
@@ -163,11 +182,21 @@ def _union(ivs: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
     return [(a, b) for a, b in out]
 
 
+def compute_scope(m: Mapping) -> dict:
+    nodes = [n for n in m.get("nodes", []) if not is_comm(n)]
+    warp = sum("compute_warp_intervals_us" in n for n in nodes)
+    return {"warp_nodes": warp, "cta_nodes": len(nodes) - warp,
+             "note": "Recorded non-communication [waited, end] intervals include internal waits; not GPU utilization."}
+
+
 def compute_intervals(m: Mapping) -> list[tuple[float, float]]:
-    """Union of the work intervals [waited, end] (µs) of every CTA of every compute node."""
+    """Union of recorded non-loader warp [waited, end] spans, falling back to CTA envelopes."""
     ivs = []
     for n in m.get("nodes", []):
         if is_comm(n):
+            continue
+        if "compute_warp_intervals_us" in n:
+            ivs.extend(n["compute_warp_intervals_us"])
             continue
         for c in n.get("ctas", []):
             w, e = c[3], c[5]
@@ -177,7 +206,7 @@ def compute_intervals(m: Mapping) -> list[tuple[float, float]]:
 
 
 def compute_gaps(m: Mapping, min_us: float = 0.0) -> dict:
-    """Times in [0, span] when no compute CTA works: {"gaps": [[t0, t1], ...] (>= ``min_us`` each), "no_compute_us",
+    """Times in [0, span] without a recorded compute span: {"gaps": [[t0, t1], ...] (>= ``min_us`` each), "no_compute_us",
     "pct" of the span}."""
     span = float(m.get("span_us") or 0.0)
     busy = compute_intervals(m)
@@ -201,9 +230,11 @@ def role_of(warp_row: Sequence) -> str:
     return str(warp_row[1])
 
 
+@lru_cache(maxsize=512)
 def is_loader(role: str) -> bool:
-    r = role.lower()
-    return any(k in r for k in LOADER_ROLES)
+    # Match words in snake_case and CamelCase, never the "tma" inside "softmax".
+    words = re.findall(r"[A-Z]+(?=[A-Z][a-z]|[^a-zA-Z]|$)|[A-Z]?[a-z]+", role)
+    return any(word.lower() in LOADER_ROLES for word in words)
 
 
 def _ranges(ids: Sequence[int]) -> str:
@@ -324,6 +355,8 @@ def window(m: Mapping, t0: float, t1: float) -> dict:
         if not cs:
             continue
         n2 = dict(n)
+        if "compute_warp_intervals_us" in n:
+            n2["compute_warp_intervals_us"] = [[sh(a), sh(b)] for a, b in n["compute_warp_intervals_us"]]
         n2["ctas"] = [[c[0], c[1], sh(c[2]), sh(c[3]), sh(c[4]), sh(c[5])] for c in n["ctas"]]
         if n.get("warps"):
             n2["warps"] = {k: [[r[0], r[1], *[sh(t) for t in r[2:]]] for r in rows] for k, rows in n["warps"].items()}

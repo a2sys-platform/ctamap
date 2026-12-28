@@ -64,8 +64,4 @@ class Session:
 
     def save_raw(self, path: str, raw: Optional[Sequence[int]] = None, extra: Optional[Mapping] = None) -> None:
         """Raw words + layout as JSON (``ctamap build --raw`` reads it): for building the map elsewhere."""
-        import json
-
-        with open(path, "w") as f:
-            json.dump({"schema": "ctamap.raw/1", "layout": self.layout.to_json(),
-                       "words": raw if raw is not None else self.raw(), **dict(extra or {})}, f)
+        self.layout.save_raw(path, raw if raw is not None else self.raw(), extra)

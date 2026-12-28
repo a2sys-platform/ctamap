@@ -19,6 +19,7 @@ late (open that GPU's map at the same launch: its release vs the others').
 """
 from __future__ import annotations
 
+from math import isfinite
 from statistics import median
 from typing import Mapping, Optional
 
@@ -29,6 +30,14 @@ SCHEMA = "ctamap.comm/1"
 
 def _r(v, nd=3):
     return None if v is None else round(float(v), nd)
+
+
+def _complete_split(segments):
+    # split_path omits zero-length waits, but always keeps both work endpoints.
+    order = [s.get("part") if s["kind"] == "work" else s["kind"] for s in segments]
+    return (order in (["send", "after_receive"], ["send", "skew", "after_receive"],
+                      ["send", "handoff", "after_receive"], ["send", "skew", "handoff", "after_receive"])
+            and all(a["end"] == b["start"] for a, b in zip(segments, segments[1:])))
 
 
 def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) -> dict:
@@ -58,8 +67,12 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
                                  "send": 0.0, "skew": 0.0, "transit": 0.0, "after": 0.0, "handoff_in": 0.0,
                                  "prodw": 0.0, "late": None, "on_path": True})
         dur = float(s["end"]) - float(s["start"])
-        if dur < 0:
+        if not isfinite(dur):
+            excluded[nm] = "nonfinite"
+        elif dur < 0:
             excluded[nm] = "inverted"
+        if s["kind"] in ("skew", "work") or s.get("transit"):
+            parts.setdefault(nm, {}).setdefault(s.get("cta"), []).append(s)
         if s["kind"] == "skew":
             d["skew"] += dur
             d["late"] = s.get("producer_rank")
@@ -76,12 +89,11 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
             if part not in ("send", "after_receive"):
                 excluded.setdefault(nm, "unsplit")
                 continue
-            parts.setdefault(nm, {}).setdefault(s.get("cta"), set()).add(part)
             d["after" if part == "after_receive" else "send"] += dur
             d["prodw"] += float(s.get("wait_producer") or 0.0)
     out_rows = []
     for nm, d in rows.items():
-        if nm not in parts or any(len(pair) != 2 for pair in parts[nm].values()):
+        if nm not in parts or not all(_complete_split(group) for group in parts[nm].values()):
             excluded.setdefault(nm, "unsplit")
         if nm in excluded:
             continue
@@ -141,8 +153,7 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
         out["groups"] = groups[:top] if top else groups
         out["rows"] = []
     else:
-        out_rows.sort(key=lambda r: [x["node"] for x in path].index(r["name"]) if r["name"] in
-                      {x["node"] for x in path} else 0)
+        # rows preserves first appearance on the forward path.
         out["rows"] = out_rows[:top] if top else out_rows
         out["n_rows"] = len(out_rows)
     if out_rows:

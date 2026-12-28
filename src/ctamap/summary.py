@@ -14,6 +14,7 @@ from typing import Mapping, Optional
 
 from . import info, overlay
 from .diff import segments
+from .flow import evidence_lines
 from .mapjson import inverted_segments
 from .perturb import flagged_kinds
 
@@ -71,7 +72,7 @@ def segment_matcher(m: Mapping, kernel: Optional[str]):
     return ok
 
 
-def _boundaries(m, rows, gaps):
+def _boundaries(m, rows, gaps, excluded):
     """Join measured handoffs by launch name, never by adjacency in a stream."""
     kinds = {n["name"]: n.get("kind", n["name"]) for n in m["nodes"]}
     by_name = {r["name"]: r for r in rows}
@@ -80,6 +81,8 @@ def _boundaries(m, rows, gaps):
     for seg in m.get("path", []):
         src = (seg.get("producer") or [None])[0]
         dst = seg["node"]
+        if dst in excluded:
+            continue  # An excluded collective's input cannot reappear as another launch's output.
         if seg["kind"] == "handoff" and not seg.get("transit") and src in by_name and dst not in by_name:
             exits.setdefault(src, []).append((kinds.get(dst, dst), seg))
             name = src
@@ -217,7 +220,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
         "overlapped_waits": overlapped,
         "by_kind": by_kind[:top],
         "no_compute": {"us": gaps["no_compute_us"], "pct": gaps["pct"], "gaps": gaps["n_gaps"],
-                       "longest_us": round(longest, 3)},
+                       "longest_us": round(longest, 3), "scope": info.compute_scope(m)},
         "opaque": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["hints"]
                    if not krx or krx.search(h["kernel"])],
         "opaque_below": [{k: h[k] for k in ("kernel", "opaque_us", "frac", "nodes", "cupti")} for h in op["below"]
@@ -241,11 +244,20 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
              and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))}
     if flows:
         out["phase_flow"] = flows
+    measured = [n for n in nodes if len(n.get("phases", [])) > 4
+                and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))]
+    if measured:
+        counted = sum(any(r["source"] != "phase_presence" for r in flows.get(n["name"], {}).get("counts", []))
+                      for n in measured)
+        out["map"]["phase_coverage"] = {
+            "nodes_with_phases": len(measured), "nodes_with_any_counts": counted,
+            "scope": "phase_presence means marked or unmarked. A phase stamp does not establish repetition count, "
+                     "data dependence or whether work can move before a wait."}
     from .commq import comm_query
     communication = comm_query(m, top=0)
     if communication["rows"]:
         totals = communication["totals"]
-        boundaries = _boundaries(m, communication["rows"], gaps["gaps"])
+        boundaries = _boundaries(m, communication["rows"], gaps["gaps"], communication["path_coverage"]["excluded"])
         handoff_out = sum(g["handoff_out"] for g in boundaries)
         out["communication"] = {
             "path_coverage": communication["path_coverage"],
@@ -284,7 +296,7 @@ def render_text(s: Mapping) -> str:
     mp = s["map"]
     L.append(f"nodes: {mp['nodes']} (stamped {mp['stamped_nodes']}, cupti-only {mp['cupti_nodes']}, unseen "
              f"{mp['unseen_nodes']}); missing records {mp['missing_records']}; timer step {mp['timer_resolution_ns']} ns"
-             + (f"; {mp['inverted_segments']} path segments end before they start (edge not a full dependency)"
+             + (f"; {mp['inverted_segments']} path segments end before they start (signed totals; check dependency and timestamp order)"
                 if mp["inverted_segments"] else ""))
     L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + "
              + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + "slot "
@@ -299,6 +311,23 @@ def render_text(s: Mapping) -> str:
     else:
         L.append("perturbation: not measured (run the unstamped pass; see collecting.md)")
     L.extend("warp clock: " + message for message in s.get("warp_clock", {}).get("warnings", []))
+    coverage = mp.get("phase_coverage")
+    if coverage:
+        L.append(f"phase count coverage: {coverage['nodes_with_any_counts']}/{coverage['nodes_with_phases']} "
+                 f"nodes with phases. {coverage['scope']}")
+    for name, flow in s.get("phase_flow", {}).items():
+        for line in evidence_lines(flow):
+            L.append(f"phase flow: {name} ({flow.get('population', 'unknown population')}) {line}")
+        if not flow.get("counts"):
+            continue
+        L.append(f"phase counts: {name} ({flow.get('population', 'unknown population')}; count × warps)")
+        for row in flow["counts"]:
+            if row["source"] == "phase_presence":
+                bins = row["warps_by_count"]
+                hist = f"{bins.get('1', 0)} marked, {bins.get('0', 0)} unmarked warps"
+            else:
+                hist = ", ".join(f"{n} × {warps}" for n, warps in row["warps_by_count"].items())
+            L.append(f"  {row['phase']} [{row['source']}]: {hist}")
     L.append(f"decision: {s['decision_rule']}")
     comm = s.get("communication", {})
     if "boundary_cost_us" in comm:
@@ -335,6 +364,8 @@ def render_text(s: Mapping) -> str:
     nc = s["no_compute"]
     L.append(f"no_compute: {nc['us']:.1f} µs ({nc['pct'] or 0:.1f}% of path) in {nc['gaps']} gaps, longest "
              f"{nc['longest_us']:.1f} µs")
+    if scope := nc.get("scope"):
+        L.append(f"  non-loader warp spans: {scope['warp_nodes']} nodes; CTA fallback: {scope['cta_nodes']}. {scope['note']}")
     if s["opaque"]:
         L.append(f"opaque (kernels on the path the map cannot see inside, >= {100 * info.OPAQUE_FRAC:.0f}% of the path; "
                  "CUPTI only: stamp it (Level 1); stamped: add Level 2-3 marks): " + "; ".join(
