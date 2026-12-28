@@ -19,9 +19,9 @@ Current magic 0xC7A4 stores ordered globaltimer phases and ns accumulations. Leg
 used direct globaltimer reads which can run ahead of deferred barriers;
 start/waited/end clock anchors remain for frequency diagnostics. Legacy magic 0xC7A2 stores phase cycles.
 
-``CTAMAP_*_ISSUE`` stamps are read without the ordering load: the time of submission, not of completion. Each such stamp
-is marked in its own word (``ISSUE_TAG`` in the high half; in a packed half, bit 31 clear), so the magic is unchanged and
-``StampSet.issue_phases`` names exactly the phases stamped this way.
+``CTAMAP_*_ISSUE`` stamps are read without the ordering load: the time of submission, not of completion. Builds that allow
+them (``CTAMAP_ISSUE=1``) write the magics 0xC7A7 / A8 / A9 for 0xC7A4 / A5 / A6, and each such stamp is marked in its own
+word (``ISSUE_TAG`` in the high half; in a packed half, bit 31 clear), so ``StampSet.issue_phases`` names exactly them.
 
 Times. Legacy ``%clock64`` phase conversion assumes a constant SM frequency; DVFS can invalidate it; across SMs only ``%globaltimer`` is comparable. A phase clock is
 placed at ``gt_anchor + (clock - clock_anchor) / clock_ghz`` with the warp's own (or the CTA header's) start as
@@ -55,6 +55,8 @@ NODE_ALIGN_WORDS = 16
 STALE_NS = 100_000  # a warp record whose start is this far outside its CTA header's window is an older replay's  # each node's slice starts at a 128-byte boundary
 PACKED_MAGIC = 0xC7A5
 LOOP_MAGIC = 0xC7A6
+ISSUE_MAGIC_STEP = 3  # ctamap.cuh: the three magics above + 3 = the same layout, ISSUE stamps allowed
+ISSUE_MAGICS = {m + ISSUE_MAGIC_STEP: m for m in (WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)}  # -> layout magic
 ISSUE_TAG = 0x40000000  # ctamap.cuh CTAMAP_ISSUE_TAG: high half of an ISSUE stamp in an unpacked named-phase word
 WARP_FORMATS = ("ctamap1", "ctamap1-packed")
 FORMATS = (*WARP_FORMATS, "cta1", "stamp2")
@@ -282,7 +284,8 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                     q = r[HDR_WORDS + w * WARP_WORDS:HDR_WORDS + (w + 1) * WARP_WORDS]
                     u0 = _u(q[0])
                     if not hdr_ok:  # header-less record: the warp's word 0 identifies it
-                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
+                        if u0 >> 48 not in (LEGACY_WARP_MAGIC, DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC,
+                                            *ISSUE_MAGICS) or (u0 >> 32) & 0xFFFF != c & 0xFFFF:
                             continue
                         sm = (u0 >> 16) & 0xFFFF
                     q = [u0] + q[1:]  # keep format magic as well as role + 1
@@ -372,10 +375,12 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                 ws = []
                 for w, q in warps:
                     gs, cs0 = q[LANE_GT_START], q[1]
-                    global_phases = q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
+                    magic = ISSUE_MAGICS.get(q[0] >> 48, q[0] >> 48)
+                    may_issue = q[0] >> 48 in ISSUE_MAGICS
+                    global_phases = magic in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
                     count = None
                     loop = (sl.flow or {}).get("loop")
-                    if (q[0] >> 48 == LOOP_MAGIC) != bool(loop):
+                    if (magic == LOOP_MAGIC) != bool(loop):
                         raise ValueError(f"{sl.name}: loop layout mismatch")
                     if loop:
                         if _u(q[27]) >> 32 != loop["tag"]:
@@ -383,7 +388,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         count = _u(q[28]) >> 32
                         if count == 0xffffffff:
                             raise ValueError(f"{sl.name}: loop counter saturated")
-                    packed = q[0] >> 48 in (PACKED_MAGIC, LOOP_MAGIC)
+                    packed = magic in (PACKED_MAGIC, LOOP_MAGIC)
                     if packed != (sl.fmt == "ctamap1-packed"):
                         raise ValueError(f"{sl.name}: packed stamp layout mismatch")
                     if packed and not 0 <= q[LANE_GT_END] - gs < (1 << 31):
@@ -406,7 +411,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         if not x:
                             ts.append(None)
                             continue
-                        if k >= len(BASE_PHASES) and q[0] >> 48 == WARP_MAGIC and _u(x) >> 32 == ISSUE_TAG:
+                        if may_issue and k >= len(BASE_PHASES) and _u(x) >> 32 == ISSUE_TAG:
                             if q[LANE_GT_END] - gs >= 1 << 32:
                                 raise ValueError(f"{sl.name}: ambiguous ISSUE timer range")
                             x = gs + ((x - gs) & 0xffffffff)  # the low half; recover the epoch across rollover
@@ -420,7 +425,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                             ts.append(None)
                             continue
                         x = gs + ((v - gs) & 0x7fffffff)
-                        if x > q[LANE_GT_END]:
+                        if (v < 1 << 31 and not may_issue) or x > q[LANE_GT_END]:
                             raise ValueError(f"{sl.name}: invalid packed phase {len(ts)}")
                         if v < 1 << 31:
                             issue.append(len(ts))
@@ -464,8 +469,9 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
         sources.append("stamp" if cs else "none")
     phase_clocks = []
     for rows in rows_by_node:
-        clocks = {("globaltimer_ordered" if q[0] >> 48 in (WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC) else "globaltimer")
-                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC)
+        ordered = (WARP_MAGIC, PACKED_MAGIC, LOOP_MAGIC, *ISSUE_MAGICS)
+        clocks = {("globaltimer_ordered" if q[0] >> 48 in ordered else "globaltimer")
+                  if kind == "w" and q[0] >> 48 in (DIRECT_GLOBALTIMER_MAGIC, *ordered)
                   else "clock64_average_frequency"
                   for kind, _, _, warps in rows for _, q in warps}
         phase_clocks.append(next(iter(clocks)) if len(clocks) == 1 else "mixed" if clocks else "none")

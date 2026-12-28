@@ -22,10 +22,12 @@ All notable changes are listed here. Versions follow semantic versioning; schema
   per launch the late GPU, how late, this GPU's skew / transit and the floors. `build_maps` does this when the
   launches stamp `sent` / `received`; per-peer `arrive<src>` maps keep the older pairs fit.
 - `ctamap comm MAP [--by op|kind|layer|late]` (`ctamap.comm/1`): the facts per comm launch on the path.
-- **`CTAMAP_PHASE_ISSUE` / `CTAMAP_ITER_ISSUE`**: marks without the ordering read, for submissions. Work still running at
-  the mark is counted in the next phase (docs/instrumenting-kernels.md "ISSUE marks"). Each such stamp is marked in the
-  record; maps carry `phase_clock: globaltimer_issue` and `issue_phases`, and summary, viewer and diff show them.
-  `ctamap check-kernel` E012: an ISSUE mark after a barrier, fence or wait with no ordered mark in between.
+- **`CTAMAP_PHASE_ISSUE` / `CTAMAP_ITER_ISSUE`**: marks without the ordering read, for submissions; enable them with
+  `CTAMAP_ISSUE=1` (docs/instrumenting-kernels.md "ISSUE marks"). Such builds write the record magics `0xC7A7` to
+  `0xC7A9`, which older readers skip as missing records. Each ISSUE stamp is marked in the record; maps carry
+  `phase_clock: globaltimer_issue` and `issue_phases`, and summary, viewer, diff and `phases` show them.
+  `ctamap check-kernel` E012 / W106: an ISSUE mark that runs / can run after a barrier, fence or wait with no ordered
+  mark in between.
 - `ctamap check-kernel` E011: a mark inside a loop that polls memory.
 - Templates `allreduce_oneshot` (CUDA C++, CuTe DSL) use the new marks; GPU check `tests/gpu/comm_check.py` (overhead
   of the marks vs normal and vs per-peer marks; attribution with an injected producer delay), `run_gpu.sh comm`.

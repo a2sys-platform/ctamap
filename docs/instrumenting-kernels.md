@@ -135,6 +135,7 @@ nothing; the host `Slot(warps=...)` must match), optionally:
 - `-DCTAMAP_LEVEL=1|2|3`: compile out the marks above that level.
 - `-DCTAMAP_LOCAL_HEADER=1` (CUDA C++): use a CTA-scoped read of the CTA's reserved global
   header. No shared memory is allocated. Validate timing before using it with grid or peer synchronization.
+- `-DCTAMAP_ISSUE=1` (CUDA C++): allow [ISSUE marks](#issue-marks). It changes only the magic in the record.
 - `-DCTAMAP_EARLY=0`: compute the record address at `CTAMAP_END()` instead of `CTAMAP_START()`. The default (1) keeps
   the warp's end short, which is what counts when the end is on the critical path (PDL consumers, reductions:
   `reduce_kernel` +0.06 µs vs +0.29 µs with 0); 0 starts the kernel's own work sooner and suits short kernels launched
@@ -158,24 +159,32 @@ list, so the host `Slot` of each kernel gives the whole list, in the same order.
 An ordinary mark first reads the CTA's reserved header word, so its time is taken after the barriers and memory
 operations before it. `CTAMAP_PHASE_ISSUE` and `CTAMAP_ITER_ISSUE` leave that read out. They cost less
 ([overhead.md](overhead.md)) and record the time of **submission**: loads, stores, copies and barriers before the mark
-may still be running. **That unfinished work is counted in the next phase.** A phase that ends in an ISSUE mark looks
-shorter than with an ordered mark, and the next one longer, although the kernel did not change.
+may still be running. Enable them per translation unit with `#define CTAMAP_ISSUE 1` before the include, or
+`-DCTAMAP_ISSUE=1`; without it they do not compile at Level 3.
+
+**An ISSUE mark moves the boundary between two phases** to where the work was submitted, so work still in flight there
+is timed in the phases after it. It also changes how much the marks disturb the kernel, which moves every phase. A phase
+can come out longer or shorter than with an ordered mark: in the four measured cases of overhead.md the share of
+the phase that ends in an ISSUE mark grew. Do not read such a difference as a change of the kernel.
 
 Use one only where submission is what you want to know: right after `cp.async` copies were issued and committed, when an
 ordered mark closes the wait for them later. Do not use one
 
 - after `__syncthreads`, a store followed by `__threadfence`, `griddepcontrol.wait` or any other wait, unless an ordered
   mark comes first. The timer does not wait for them and can be read before they release. `ctamap check-kernel` reports
-  this as E012. It reads the source as text and does not see a barrier inside an included header.
+  this as E012, or as the warning W106 if it depends on a branch, a loop that may not run or an `_IF` mark. It reads
+  the source as text: it does not see a barrier inside an included header, nor that two conditions are related.
 - to end a phase whose duration you will quote, or to compare a phase with a capture that used an ordered mark there.
 
-There is no ISSUE form of `START`, `WAITED`, `MAIN` and `END`, so CTA times, the walked path and Level 1 results do not depend
-on this choice, except for the change in overhead.
+There is no ISSUE form of `START`, `WAITED`, `MAIN` and `END`, so CTA times, the walked path and Level 1 results do not
+depend on this choice, except for the change in overhead.
 
 Each ISSUE stamp is marked in the record itself. A node with any has `phase_clock: globaltimer_issue` and
 `issue_phases`, which names them; a node may mix both kinds. `ctamap summary` and the viewer print a warning with the
-phase names, and `ctamap diff` lists `clock` and `issue_phases` under changed measurement fields. ISSUE stamps limit a
-warp to 4.29 s from start to end (2.15 s with packed marks, as for ordered packed marks); a longer one is refused.
+phase names. `ctamap phases` and `summary --launch` mark the rows with `*` (`~` if only some stamps are ISSUE stamps),
+`phases --vs` warns when the two sides differ, and `ctamap diff` lists `clock` and `issue_phases` under changed
+measurement fields. ISSUE stamps limit a warp to 4.29 s from start to end (2.15 s with packed marks, as for ordered
+packed marks); a longer one is refused.
 
 ## Where to put the marks
 

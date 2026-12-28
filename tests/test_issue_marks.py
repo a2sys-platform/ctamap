@@ -8,7 +8,7 @@ import subprocess
 import pytest
 import synth
 
-from ctamap import diff, info, record as R, summary
+from ctamap import diff, info, overlay, query, record as R, summary
 from ctamap.build import build_map
 from ctamap.check import check_cuda
 from ctamap.loop import Loop
@@ -71,7 +71,7 @@ int main() {{
   for (long long x : buf) printf("%lld\\n", x);
 }}'''
     (tmp_path / "k.cpp").write_text(src)
-    args = ["CTAMAP=1", "CTAMAP_WARPS=1", *defines, *(loop.defines() if loop else ())]
+    args = ["CTAMAP=1", "CTAMAP_WARPS=1", *(["CTAMAP_ISSUE=1"] if "_ISSUE(" in body else []), *defines, *(loop.defines() if loop else ())]
     subprocess.run([CXX, "-std=c++17", "-w", *["-D" + a for a in args], "-o", tmp_path / "k", tmp_path / "k.cpp"], check=True)
     return lay, [int(x) for x in subprocess.run([tmp_path / "k"], capture_output=True, text=True, check=True).stdout.split()]
 
@@ -96,8 +96,25 @@ def test_issue_mark_stamps_its_own_phase_with_the_same_time(tmp_path, packed, st
     a, b = parse(ordered[1], ordered[0]), parse(issue[1], issue[0])
     assert (a.phase_clocks, a.issue_phases) == (["globaltimer_ordered"], [{}])
     assert (b.phase_clocks, b.issue_phases) == (["globaltimer_issue"], [{"b": "all"}])
-    # only the word of phase b (lane 6) differs: every ordered word is written exactly as before
-    assert [i - R.HDR_WORDS for i, (x, y) in enumerate(zip(ordered[1], issue[1])) if x != y] == [6]
+    # besides the magic only the word of phase b (lane 6) differs: every ordered word is written exactly as before
+    assert [i - R.HDR_WORDS for i, (x, y) in enumerate(zip(ordered[1], issue[1])) if x != y] == [0, 6]
+    magic = [(x[R.HDR_WORDS] >> 48) & 0xFFFF for x in (ordered[1], issue[1])]
+    assert magic == ([R.PACKED_MAGIC, 0xC7A8] if packed else [R.WARP_MAGIC, 0xC7A7]) and R.ISSUE_MAGICS[magic[1]] == magic[0]
+    # an ISSUE stamp under the ordered magic is a corrupt record, as before ISSUE marks existed
+    issue[1][R.HDR_WORDS] = ordered[1][R.HDR_WORDS]
+    if packed:
+        with pytest.raises(ValueError, match="invalid packed phase"):
+            parse(issue[1], issue[0])
+    else:
+        assert "b" not in times(*issue)
+
+
+def test_issue_marks_do_not_compile_without_the_option(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError):
+        capture(tmp_path, STRAIGHT % "CTAMAP_PHASE_ISSUE", phases=("a", "b", "c"), defines=["CTAMAP_ISSUE=0"])
+    # below Level 3 the marks are gone and the record is the ordered one
+    _, raw = capture(tmp_path, STRAIGHT % "CTAMAP_PHASE_ISSUE", phases=("a", "b", "c"), defines=["CTAMAP_LEVEL=1"])
+    assert (raw[R.HDR_WORDS] >> 48) & 0xFFFF == R.WARP_MAGIC
 
 
 @pytest.mark.parametrize("name", ["p0", "p23", "p24", "p47"])
@@ -137,12 +154,48 @@ def test_summary_viewer_and_diff_name_the_issue_phases(tmp_path):
     row, = diff.compare(a, b)["measurement_changes"]
     assert row["changed"] == ["clock", "issue_phases"]
     text = diff.render_text(diff.compare(a, b))
-    assert "globaltimer_ordered → globaltimer_issue" in text and "submission: none → fetch;" in text
+    assert "globaltimer_ordered → globaltimer_issue" in text and "submission: none → fetch. This alone moves the end" in text
     # one more phase switched in a kernel that already had ISSUE marks
     row, = diff.compare(b, c)["measurement_changes"]
     assert row["changed"] == ["issue_phases"]
-    assert "submission: fetch → fetch, setup;" in diff.render_text(diff.compare(b, c))
+    assert "submission: fetch → fetch, setup." in diff.render_text(diff.compare(b, c))
     assert not diff.compare(b, copy.deepcopy(b))["measurement_changes"]
+
+
+def rows_of(table, *keys):
+    return {r["phase"]: tuple(r[k] for k in keys) for r in table["rows"]}
+
+
+def test_phase_tables_label_issue_rows_and_warn_when_the_sides_differ(tmp_path):
+    a, b = (build_map(*loop_capture(tmp_path, f)) for f in ("CTAMAP_ITER", "CTAMAP_ITER_ISSUE"))
+    ta, tb = (query.phase_table(m, query.Filter()) for m in (a, b))
+    assert set(rows_of(ta, "issue").values()) == {(None,)} and "submission" not in query.render_phases(ta)
+    kinds = {k: v for k, (v,) in rows_of(tb, "issue").items() if v}
+    assert kinds == {f"fetch{i}": "all" for i in range(3)}
+    text = query.render_phases(tb)
+    assert " fetch0* " in text and " add0 " in text and "* = the mark that ends this phase" in text
+    # a launch whose warp rows were pruned keeps the label through its medians
+    pruned = copy.deepcopy(b)
+    pruned["nodes"][0]["warps"] = {}
+    assert rows_of(query.phase_table(pruned, query.Filter()), "issue")["fetch0"] == ("all",)
+
+    vs = query.compare_phases(tb, ta)
+    assert rows_of(vs, "issue", "prev_issue")["fetch1"] == ("all", None)
+    assert [r["phase"] for r in vs["vs"]["issue_differences"]] == ["fetch0", "fetch1", "fetch2"]
+    text = query.render_phases(vs)
+    assert "WARNING: the two maps stamped these phases differently" in text and " fetch0*! " in text
+    same = query.compare_phases(tb, tb)
+    assert not same["vs"]["issue_differences"] and "WARNING" not in query.render_phases(same)
+
+    detail = overlay.launch_detail(b, "k")
+    assert detail["phase_clock"] == "globaltimer_issue" and detail["issue_phases"] == {"fetch": "all"}
+    lane, = detail["jobs"][0]["lanes"]
+    assert rows_of(lane, "issue")["fetch2"] == ("all",) and rows_of(lane, "issue")["add2"] == (None,)
+    text = overlay.render_launch(detail)
+    assert "phases stamped at submission: fetch;" in text and "fetch0* " in text and "add0* " not in text
+    assert "submission" not in overlay.render_launch(overlay.launch_detail(a, "k"))
+    kind, = overlay.kind_phases(b, overlay.Overlay(b), ["k"])
+    assert rows_of(kind, "issue")["fetch0"] == ("all",) and rows_of(kind, "issue")["store"] == (None,)
 
 
 def test_one_phase_stamped_both_ways_is_labelled_so(tmp_path):
@@ -201,6 +254,32 @@ def test_issue_mark_after_the_previous_pass_barrier():
     assert not found(loop % ("", "", "CTAMAP_ITER(b);")) and not found(loop % ("CTAMAP_ITER(b);", "", ""))
     assert not found("x[0] = 1; CTAMAP_PHASE_ISSUE(a); __syncthreads();")  # the barrier is later
     assert not found("/* __syncthreads(); */ CTAMAP_PHASE_ISSUE(a);")
+
+
+@pytest.mark.parametrize("body, code", [
+    ("h(x CTAMAP_FWD); CTAMAP_PHASE_ISSUE(b);", None),  # the helper's own ordered mark follows its barrier
+    ("late(x CTAMAP_FWD); CTAMAP_PHASE_ISSUE(b);", "E012"),  # its barrier comes last
+    ("__syncthreads(); plain(x); CTAMAP_PHASE_ISSUE(b);", "E012"),  # a helper without either changes nothing
+    ("if (n) { __syncthreads(); } else { CTAMAP_PHASE_ISSUE(b); }", None),
+    ("if (n) __syncthreads(); else CTAMAP_PHASE_ISSUE(b);", None),
+    ("if (n) { __syncthreads(); CTAMAP_END(); return; } CTAMAP_PHASE_ISSUE(b);", None),
+    ("if (n) { __syncthreads(); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); if (n) { CTAMAP_PHASE(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); if (n) CTAMAP_PHASE(a); else CTAMAP_PHASE(b); CTAMAP_PHASE_ISSUE(b);", None),
+    ("__syncthreads(); if (n) { x[0] = 1; } else if (x[1]) { x[2] = 1; } CTAMAP_PHASE_ISSUE(b);", "E012"),
+    ("__syncthreads(); CTAMAP_PHASE_IF(a, n == 0); CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); for (int i = 0; i < n; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); do { CTAMAP_PHASE_LAST(a); } while (--n); CTAMAP_PHASE_ISSUE(b);", None),
+    ("while (n--) { if (x[0]) { __syncthreads(); break; } CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("switch (n) { case 0: __syncthreads(); break; default: CTAMAP_PHASE_ISSUE(b); }", None),
+    ("switch (n) { case 0: __syncthreads(); case 1: CTAMAP_PHASE_ISSUE(b); }", "W106"),
+    ("__syncthreads();\n#if defined(X)\nCTAMAP_PHASE(a);\n#endif\nCTAMAP_PHASE_ISSUE(b);", None)])
+def test_issue_mark_follows_branches_and_helpers(body, code):
+    src = KERNEL.replace("__global__", """__device__ void h(float* x CTAMAP_FWD_PARAM) { __syncthreads(); CTAMAP_PHASE(a); }
+__device__ void late(float* x CTAMAP_FWD_PARAM) { CTAMAP_PHASE(a); __syncthreads(); }
+__device__ void plain(float* x) { x[0] = 1; }
+__global__""") % body
+    assert [f.code for f in check_cuda(src).findings if f.code in ("E012", "W106")] == ([code] if code else [])
 
 
 def test_issue_mark_in_a_device_helper_is_checked():

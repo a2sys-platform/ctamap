@@ -18,13 +18,14 @@ Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
   E011  a mark inside a spin / poll loop (a loop that polls memory: ld.volatile / ld.acquire / ld.relaxed.sys /
         volatile reads / atomics read in its condition, directly or through a device function): the mark slows the
         polling it measures; mark CTAMAP_RECEIVED() after the loop exits (docs "Communication kernels")
-  E012  CTAMAP_PHASE_ISSUE / CTAMAP_ITER_ISSUE after a barrier, a fence or a wait (or a device function that wraps
+  E012  CTAMAP_PHASE_ISSUE / CTAMAP_ITER_ISSUE after a barrier, a fence or a wait (or a device function that ends with
         one) with no ordered mark in between: its timer does not wait for them, so the stamp can precede the release
   W101  a dependency wait without CTAMAP_WAITED() (Level 1 incomplete: the map cannot split wait from work)
   W102  CTAMAP_WAITED() without a recognised dependency wait
   W103  a mark under a lane-divergent condition (marks are warp-collective; it records only if lane L takes it)
   W104  more than 6 named phases used by one kernel (keep 3-5 coarse phases)
   W105  CTAMAP_WAITED() is not the statement right after the wait
+  W106  E012 on some paths only: the barrier or the ordered mark is in a branch, a loop that may not run, or an _IF mark
 
 CuTe DSL (``.py``): the same rules on ``@cute.kernel`` functions that call a ``ctamap.cute.Stamp``.
 
@@ -331,25 +332,155 @@ def _marks(s: str, a: int, b: int) -> list:
     return out
 
 
-def _unmarked_sync(text: str, a: int, b: int, pos: int, marks: list, loops: list, sync_re) -> str:
-    """The barrier / fence / wait nearest before ``pos`` that no ordered mark follows, or ''. Textual order, plus the end
-    of the enclosing loop when nothing ordered comes before ``pos`` in its body (the previous pass ran it). ``text``
-    keeps string literals (a wait can be inline asm)."""
-    ordered = [m.start() for m in marks if m.group(1) not in ISSUE_MARKS and m.group(1) != "CTAMAP_ROLE"
-               and not m.group(1).startswith(("CTAMAP_LOOP_", "CTAMAP_ITERATION"))]
+_FLOW = re.compile(r"\b(if|for|while|do|switch|return|break|continue|case|default)\b")
+_NO_READ = ("CTAMAP_ROLE", "CTAMAP_LOOP_BEGIN", "CTAMAP_LOOP_END", "CTAMAP_ITERATION")  # LOOP_END reads only on overflow
+_CALLER = "\0"  # state at a helper's entry: whatever its caller had
 
-    def last(x: int, y: int) -> str:
-        hits = list(sync_re.finditer(text, max([x, *(p for p in ordered if x <= p < y)]), y))
-        return " ".join(hits[-1].group().split()).rstrip("( ") if hits else ""
 
-    if op := last(a, pos):
-        return op
-    for x, y in sorted((t for t in loops if t[0] <= pos <= t[1]), key=lambda t: t[1] - t[0]):
-        if any(x <= p < pos for p in ordered):
-            return ""
-        if op := last(pos, y):
-            return op
-    return ""
+class _SyncFlow:
+    """Which barrier / fence / wait can still be without an ordered mark when an ISSUE mark runs. A state is the set of
+    possible last events: "" (an ordered mark, or nothing yet) or the name of an operation; an empty set is unreachable.
+    Branches join, a loop body runs twice (first pass, later pass), a helper contributes what it leaves behind."""
+
+    def __init__(self, s: str, text: str, funcs: list):
+        # text keeps string literals: a wait can be inline asm. Preprocessor lines are not control flow (#if), and
+        # both sides of an #else are read in turn.
+        for m in re.finditer(r"(?m)^[ \t]*#(?:[^\n\\]|\\.|\\\n)*", s):
+            gap = re.sub(r"[^\n]", " ", m.group())
+            s, text = (x[:m.start()] + gap + x[m.end():] for x in (s, text))
+        self.s, self.text = s, text
+        self.helpers: dict = {}
+        for kind, name, _, _, a, b in funcs:
+            if kind == "device":
+                self.helpers.setdefault(name, []).append((a + 1, b))
+        self.sync = re.compile("|".join(SYNC_PATTERNS))
+        self.call = re.compile(r"\b(" + "|".join(map(re.escape, self.helpers)) + r")\s*\(") if self.helpers else None
+        self.left: dict = {}
+        self.found: dict = {}  # mark position -> [operation, certain]
+
+    def function(self, a: int, b: int, entry: str = "") -> frozenset:
+        """The state after s[a:b], over the end and every return."""
+        outer = getattr(self, "exits", None), getattr(self, "jumps", None)
+        self.exits, self.jumps = set(), []
+        out = self.block(a, b, frozenset({entry})) | self.exits
+        self.exits, self.jumps = outer
+        return frozenset(out)
+
+    def helper(self, name: str) -> frozenset:
+        if name not in self.left:
+            self.left[name] = frozenset({_CALLER})  # recursion: no effect
+            out = frozenset().union(*(self.function(a, b, _CALLER) for a, b in self.helpers[name]))
+            self.left[name] = frozenset(x if x in ("", _CALLER) else name for x in out)
+        return self.left[name]
+
+    def events(self, a: int, b: int, st: frozenset) -> frozenset:
+        """Straight-line code."""
+        ev = [(m.start(), "mark", m) for m in _marks(self.s, a, b)]
+        ev += [(m.start(), "sync", " ".join(m.group().split()).rstrip("( ")) for m in self.sync.finditer(self.text, a, b)]
+        ev += [(m.start(), "call", m.group(1)) for m in self.call.finditer(self.s, a, b)] if self.call else []
+        for pos, kind, x in sorted(ev, key=lambda e: e[0]):
+            if not st:
+                break
+            if kind == "sync":
+                st = frozenset({x})
+            elif kind == "call":
+                left = self.helper(x)
+                st = (left - {_CALLER}) | (st if _CALLER in left else frozenset())
+            elif x.group(1) in ISSUE_MARKS:
+                ops = sorted(st - {"", _CALLER})
+                if ops:
+                    f = self.found.setdefault(pos, [ops[0], False])
+                    f[1] |= len(ops) == len(st)  # on every path of this visit
+            elif x.group(1).endswith("_IF") or x.group(1) == "CTAMAP_PHASE_FIRST":  # may not read the timer
+                st |= {""}
+            elif x.group(1) not in _NO_READ:
+                st = frozenset({""})
+        return st
+
+    def skip(self, k: int, b: int) -> int:
+        while k < b and self.s[k] in " \t\r\n":
+            k += 1
+        return k
+
+    def end(self, k: int, b: int) -> int:
+        """End of the statement at k."""
+        s, k = self.s, self.skip(k, b)
+        if k >= b:
+            return b
+        if s[k] == "{":
+            e = _match(s, k, "{", "}")
+            return b if e < 0 else e + 1
+        m = _FLOW.match(s, k)
+        if m and m.group(1) in ("if", "for", "while", "switch"):
+            e = self.end(self.paren(m.end(), b)[1] + 1, b)
+            n = self.skip(e, b)
+            return self.end(n + 4, b) if m.group(1) == "if" and re.match(r"else\b", s[n:n + 5]) else e
+        e = s.find(";", self.end(m.end(), b) if m and m.group(1) == "do" else k)
+        return b if e < 0 or e >= b else e + 1
+
+    def paren(self, k: int, b: int) -> tuple:
+        p = self.s.find("(", k)
+        q = _match(self.s, p, "(", ")") if 0 <= p < b else -1
+        return (p, q) if 0 <= q < b else (b, b)
+
+    def loop(self, st: frozenset, header: tuple, body: tuple, at_least_once: bool) -> frozenset:
+        out = frozenset() if at_least_once else self.events(*header, st)
+        for _ in range(2):  # first pass, then a pass that follows another
+            self.jumps.append({"break": set(), "continue": set()})
+            if not at_least_once:
+                st = self.events(*header, st)
+            st = self.block(*body, st) | self.jumps[-1]["continue"]
+            if at_least_once:
+                st = self.events(*header, st)
+            out |= st | self.jumps.pop()["break"]
+        return out
+
+    def block(self, a: int, b: int, st: frozenset) -> frozenset:
+        s, k = self.s, a
+        while k < b:
+            m = _FLOW.search(s, k, b)
+            if not m:
+                return self.events(k, b, st)
+            st, word = self.events(k, m.start(), st), m.group(1)
+            if word == "if":
+                p, q = self.paren(m.end(), b)
+                st = self.events(p, q, st)
+                e = self.end(q + 1, b)
+                n = self.skip(e, b)
+                then = self.block(min(q + 1, b), e, st)
+                if re.match(r"else\b", s[n:n + 5]):
+                    e = self.end(n + 4, b)
+                    st = self.block(n + 4, e, st)
+                st, k = st | then, e
+            elif word in ("for", "while"):
+                p, q = self.paren(m.end(), b)
+                k = self.end(q + 1, b)
+                st = self.loop(st, (p, q), (min(q + 1, b), k), False)
+            elif word == "do":
+                e = self.end(m.end(), b)
+                p, q = self.paren(e, b)
+                st = self.loop(st, (p, q), (m.end(), e), True)
+                k = q + 1
+            elif word == "switch":
+                p, q = self.paren(m.end(), b)
+                st, k = self.events(p, q, st), self.end(q + 1, b)
+                self.jumps.append({"break": set(), "continue": set(), "case": st})
+                st = st | self.block(min(q + 1, b), k, frozenset())
+                top = self.jumps.pop()
+                st |= top["break"]
+                if self.jumps:
+                    self.jumps[-1]["continue"] |= top["continue"]
+            elif word in ("case", "default"):
+                st, k = st | (self.jumps[-1].get("case", frozenset()) if self.jumps else frozenset()), m.end()
+            else:
+                k = self.end(m.start(), b)
+                st = self.events(m.end(), k, st)
+                if word == "return":
+                    self.exits |= st
+                elif self.jumps:
+                    self.jumps[-1][word] |= st
+                st = frozenset()
+        return st
 
 
 def check_cuda(src: str, path: str = "<source>") -> Report:
@@ -383,9 +514,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     waiters = {name for kind, name, _, _, a, b in funcs if kind == "device"
                and any(re.search(p, src[a:b]) for p in WAIT_PATTERNS)}
     wait_re = re.compile("|".join(list(WAIT_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(waiters)]))
-    syncs = {name for kind, name, _, _, a, b in funcs if kind == "device"
-             and any(re.search(p, nocomment[a:b]) for p in SYNC_PATTERNS)}
-    sync_re = re.compile("|".join(list(SYNC_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(syncs)]))
+    flow = _SyncFlow(s, nocomment, funcs)
     # poll primitives: the patterns, and loop-free device functions that use them (a load wrapper); a device function
     # that loops itself (a whole wait, e.g. gather_sum) is not one: a mark around its call is outside the spin
     pollers = {name for kind, name, _, _, a, b in funcs if kind == "device"
@@ -395,12 +524,17 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         body = s[a + 1:b]
         marks = _marks(s, a, b)
         uses = bool(marks) or "CTAMAP_PARAM" in params
-        for m in marks:
-            if m.group(1) in ISSUE_MARKS and (op := _unmarked_sync(nocomment, a + 1, b, m.start(), marks,
-                                                                   _loop_spans(s, a + 1, b), sync_re)):
-                rep.findings.append(Finding(
-                    "E012", _line(s, m.start()), f"{m.group(1)}({m.group(2).strip()}) after '{op}' with no ordered mark in "
-                    "between: it does not wait for it and can record a time before the release; use the ordered mark", name))
+        if any(m.group(1) in ISSUE_MARKS for m in marks):
+            flow.found = {}
+            flow.function(a + 1, b)
+            for m in marks:
+                if m.start() in flow.found:
+                    op, sure = flow.found[m.start()]
+                    rep.findings.append(Finding(
+                        "E012" if sure else "W106", _line(s, m.start()),
+                        f"{m.group(1)}({m.group(2).strip()}) {'runs' if sure else 'can run'} after '{op}' with no ordered "
+                        "mark in between: it does not wait for it and can record a time before the release; use the "
+                        "ordered mark", name))
         if kind == "device":
             if marks and "CTAMAP_FWD_PARAM" not in params:
                 rep.findings.append(Finding("E009", _line(s, a), "uses ctamap marks without CTAMAP_FWD_PARAM", name))

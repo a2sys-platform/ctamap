@@ -54,7 +54,7 @@ def run():
             ("flat", FLAT, "copy_rows", "CTAMAP_PHASE(submit)", "CTAMAP_PHASE_ISSUE(submit)", "submit"),
             ("loop", LOOP, "sum_rows", "CTAMAP_ITER(fetch)", "CTAMAP_ITER_ISSUE(fetch)", "fetch")):
         maps = []
-        for s in (source, source.replace(a, b)):
+        for s in (source, "#define CTAMAP_ISSUE 1\n" + source.replace(a, b)):
             slot = Loop(s).slot(name, warps=1) if kind == "loop" else Slot(name, warps=1, phases=("submit", "loaded"))
             maps.append(capture(s, name, slot))
         (ordered, t0, d0), (issue, t1, d1) = maps

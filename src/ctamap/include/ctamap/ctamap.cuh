@@ -35,8 +35,9 @@
 //           3,5..28 %globaltimer at main / named phases (at most 24); no average-frequency conversion.
 //                  Bit 63 set: accumulated phase (CTAMAP_ACC_*), bits 0..47 = summed ns,
 //                  bits 48..62 = count mod 2^15. Legacy magic 0xC7A2 used clock cycles here.
-//                  Bits 32..63 == CTAMAP_ISSUE_TAG: a CTAMAP_*_ISSUE stamp, bits 0..31 = the timer's low half.
-//                  Packed halves: bit 31 set = ordered stamp, clear (and not 0) = ISSUE stamp; bits 0..30 the timer.
+//                  Builds with CTAMAP_ISSUE=1 write the next magics (CTAMAP_ISSUE_MAGIC_STEP) and may hold ISSUE stamps:
+//                  bits 32..63 == CTAMAP_ISSUE_TAG, bits 0..31 = the timer's low half. In a packed half bit 31 is set
+//                  for an ordered stamp and clear (half not 0) for an ISSUE stamp; bits 0..30 are the timer.
 //           29,30,31  %globaltimer at start / waited / end of this warp
 // The host parser is ctamap/record.py; tests/test_record.py checks these constants against it.
 //
@@ -59,11 +60,15 @@
 #define CTAMAP_MAGIC 0x43544D4150310000LL  // "CTMAP1\0\0": the CTA header magic of older versions (read by the host)
 #define CTAMAP_WARP_MAGIC 0xC7A4  // bits 48..63 of warp word 0
 #define CTAMAP_ISSUE_TAG 0x40000000  // high half of an unpacked ISSUE stamp; %globaltimer reaches it in 2116
+#define CTAMAP_ISSUE_MAGIC_STEP 3  // 0xC7A4 / A5 / A6 -> 0xC7A7 / A8 / A9: the record may hold ISSUE stamps
 #define CTAMAP_HDR_WORDS 16
 #define CTAMAP_WARP_WORDS 32
 #define CTAMAP_MAX_NAMED 24
 #ifndef CTAMAP_PACKED
 #define CTAMAP_PACKED 0
+#endif
+#ifndef CTAMAP_ISSUE  // 1: allow CTAMAP_PHASE_ISSUE / CTAMAP_ITER_ISSUE in this translation unit; changes the magic only
+#define CTAMAP_ISSUE 0
 #endif
 #define CTAMAP_LANE_GT_START 29
 #define CTAMAP_LANE_GT_WAITED 30
@@ -88,6 +93,11 @@
 #define CTAMAP_PACKED_MAGIC 0xC7A6
 #else
 #define CTAMAP_PACKED_MAGIC 0xC7A5
+#endif
+#if CTAMAP_ISSUE && CTAMAP_LEVEL >= 3
+#define CTAMAP_REC_MAGIC_ ((CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC) + CTAMAP_ISSUE_MAGIC_STEP)
+#else
+#define CTAMAP_REC_MAGIC_ (CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC)
 #endif
 #ifndef CTAMAP_DIRECT  // 1: also store every mark to global memory at once (lane 0; the older design). For overhead
 #define CTAMAP_DIRECT 0  // comparisons only (tests/gpu/overhead.py): FIRST / ACC keep register semantics.
@@ -200,7 +210,7 @@ __device__ __forceinline__ unsigned warp() {
 }
 // word 0 of the warp record without the role: magic | cta id mod 2^16 | %smid
 __device__ __forceinline__ long long ident(unsigned id) {
-  return (long long)(((unsigned long long)(CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC) << 48) | ((unsigned long long)(id & 0xFFFFu) << 32) |
+  return (long long)(((unsigned long long)CTAMAP_REC_MAGIC_ << 48) | ((unsigned long long)(id & 0xFFFFu) << 32) |
                      ((unsigned long long)smid() << 16));
 }
 // word offset of lane ln's record word from the stamp pointer; ~0u for warps that record nothing
@@ -370,7 +380,9 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_ROLE(name) CTAMAP_ON_(ctamap::keep_role(ctamap_s, (long long)(ctamap_role_##name) + 1))
 #define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
 // Submission time, not completion. Never right after a barrier, fence or wait (docs/instrumenting-kernels.md).
-#define CTAMAP_PHASE_ISSUE(name) CTAMAP_ON_(ctamap::phase_issue(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
+#define CTAMAP_PHASE_ISSUE(name) \
+  CTAMAP_ON_(CTAMAP_ISSUE_ON_; ctamap::phase_issue(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
+#define CTAMAP_ISSUE_ON_ static_assert(CTAMAP_ISSUE, "ctamap: ISSUE marks need CTAMAP_ISSUE=1 (it sets the record magic)")
 #define CTAMAP_PHASE_LAST(name) CTAMAP_PHASE(name)
 #define CTAMAP_PHASE_FIRST(name) \
   CTAMAP_ON_(ctamap::mark_first(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name)))
@@ -528,7 +540,7 @@ static_assert(CTAMAP_PACKED && ctamap_ph__end_ - 4 <= 46, "ctamap: loop metadata
 #define CTAMAP_ITER_ISSUE(name) do {                                                                 \
   static_assert(ctamap_ph_##name##0 + (CTAMAP_LOOP_CAP - 1) * CTAMAP_LOOP_WIDTH < ctamap_ph_loop_tail, \
                 "ctamap: iteration mark exceeds loop layout");                                       \
-  CTAMAP_ON_(if (ctamap_iter_ < CTAMAP_LOOP_CAP)                                                     \
+  CTAMAP_ON_(CTAMAP_ISSUE_ON_; if (ctamap_iter_ < CTAMAP_LOOP_CAP)                                   \
     ctamap::phase_issue(ctamap_buf, ctamap_s, 1u + ctamap_ph_##name##0 + CTAMAP_LOOP_WIDTH * ctamap_iter_)); \
 } while (0)
 #define CTAMAP_LOOP_END() do { \

@@ -244,8 +244,8 @@ def render_text(d: Mapping) -> str:
             lines.append(f"  phase clock: {clock['prev']} → {clock['cur']}")
         if ph := row.get("issue_phases"):
             a, b = (issue_text(ph[k]) or "none" for k in ("prev", "cur"))
-            lines.append(f"  phases stamped at submission: {a} → {b}; this alone moves time from such a phase "
-                         "into the next one")
+            lines.append(f"  phases stamped at submission: {a} → {b}. This alone moves the end of these phases "
+                         "and changes the overhead, so their times and the next phases' are not comparable")
         if pop := row.get("population"):
             lines.append(f"  population: {pop['prev']} → {pop['cur']}")
         if it := row.get("warp_iterations"):
