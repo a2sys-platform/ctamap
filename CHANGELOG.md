@@ -10,6 +10,13 @@ All notable changes are listed here. Versions follow semantic versioning; schema
   Two copies made a profiled server fail to start or exit. If a second copy is loaded anyway, the native collector refuses,
   names both libraries, and the profiled program keeps running. `CUPTI_HOME`, when set, is the only place searched, and an
   unusable one is an error. `ctamap profile` prints why a collector failed instead of waiting for the full timeout.
+- **`CUPTI_ERROR_INVALID_KIND` from the native collector**: the forced flush after the window also returns the record of a
+  launch still in progress, and CUPTI's reader stops there. The collector now uses the start time, or else the launch order on each stream, to
+  tell whether an unfinished kernel can belong to the window. If it cannot, the capture is complete; if it may, the
+  capture fails. This also catches a kernel that started in the window and was still running at the flush: until now it
+  was left out without a message. The receipt `done-<pid>` has the window (`window_cupti_ns`), `untimed_outside`,
+  `untimed_possible` and `unread_bytes`. Every collector error and the number of dropped records are reported, not
+  only the first.
 - **Communication marks outside poll loops** (docs/instrumenting-kernels.md "Communication kernels"): `CTAMAP_SENT()`,
   `CTAMAP_WAIT()`, `CTAMAP_RECEIVED()` (+ `_IF`) in `ctamap.cuh`, `st.sent / wait / received` in `ctamap.cute`; Level 1.
   Per-peer marks inside a poll loop serialised the polls and made a stamped all-reduce report its transit + poll as
