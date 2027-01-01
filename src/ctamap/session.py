@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Mapping, Optional, Sequence
 
+from . import passes
 from .build import build_map
 from .graph import Graph
 from .record import Layout, Slot, parse
@@ -30,7 +31,8 @@ class Session:
         import torch  # noqa: PLC0415
 
         self.torch = torch
-        self.layout = Layout(tuple(slots), align_words)
+        self.layout = Layout(tuple(map(passes.slot, slots)), align_words)  # `ctamap pair` runs one pass at a time
+        self._dropped = {a.name for a, b in zip(slots, self.layout.slots) if a.stamped and not b.stamped}
         self.device = torch.device(device)
         self.buf = torch.zeros(max(self.layout.words, 1), dtype=torch.int64, device=self.device)
         self._off = dict(zip(self.layout.names, self.layout.offsets))
@@ -38,6 +40,8 @@ class Session:
     def ptr(self, name: str) -> int:
         """Device address of ``name``'s records (pass it as the stamped kernel's last argument)."""
         sl = self.layout.slots[self.layout.index(name)]
+        if name in self._dropped:
+            return 0  # the normal pass: Kernel.launch leaves this argument out
         if not sl.stamped:
             raise ValueError(f"{name} is not stamped (Slot(stamped=False)): launch its normal build without a pointer")
         return int(self.buf.data_ptr()) + 8 * self._off[name]
@@ -63,5 +67,8 @@ class Session:
         return build_map(self.layout, raw if raw is not None else self.raw(), graph, **kw)
 
     def save_raw(self, path: str, raw: Optional[Sequence[int]] = None, extra: Optional[Mapping] = None) -> None:
-        """Raw words + layout as JSON (``ctamap build --raw`` reads it): for building the map elsewhere."""
+        """Raw words + layout as JSON (``ctamap build --raw`` reads it): for building the map elsewhere.
+        Writes nothing in the normal pass of ``ctamap pair``, which has no records."""
+        if self._dropped:
+            return
         self.layout.save_raw(path, raw if raw is not None else self.raw(), extra)

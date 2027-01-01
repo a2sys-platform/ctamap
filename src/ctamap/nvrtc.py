@@ -17,6 +17,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
+from . import passes
+
 INCLUDE = os.path.abspath(os.path.join(os.path.dirname(__file__), "include"))  # holds ctamap/ctamap.cuh
 
 
@@ -122,13 +124,18 @@ class Kernel:
     module: object = None
     func: object = None
     defines: list = field(default_factory=list)
+    drop_stamp: bool = False  # asked for stamped, built normal (`ctamap pair`): launch without the stamp pointer
 
     @classmethod
     def build(cls, src: str, name: str, stamped: bool = False, warps: int = 4, defines: Sequence[str] = (),
               arch: Optional[str] = None, include_dirs: Sequence[str] = (), load: bool = True) -> "Kernel":
-        d = list(defines) + ([f"CTAMAP=1", f"CTAMAP_WARPS={int(warps)}"] if stamped else [])
+        marks = passes.macros(warps) if stamped else {}
+        d = list(defines)
+        if stamped and passes.current() in ("normal", "light"):  # this pass decides the level and the warps
+            d = [x for x in d if x.partition("=")[0] not in ("CTAMAP", "CTAMAP_LEVEL", "CTAMAP_WARPS", "CTAMAP_GUARD")]
+        d += [f"{key}={value}" for key, value in marks.items()]
         cub, log = compile_cubin(src, d, arch, include_dirs)
-        k = cls(name, stamped, cub, log, defines=d)
+        k = cls(name, bool(marks), cub, log, defines=d, drop_stamp=stamped and not marks)
         if load:
             k.load()
         return k
@@ -166,6 +173,8 @@ class Kernel:
         if cooperative and pdl:
             raise ValueError("cooperative and PDL launches cannot be combined")
         cu = _cu()
+        if self.drop_stamp:
+            args = args[:-1]
         g = tuple(grid) + (1,) * (3 - len(tuple(grid)))
         b = tuple(block) + (1,) * (3 - len(tuple(block)))
         params = (tuple(a[0] for a in args), tuple(a[1] for a in args)) if args else 0
