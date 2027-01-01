@@ -32,7 +32,11 @@ CuTe DSL (``.py``): the same rules on ``@cute.kernel`` functions that call a ``c
 
 Limits (a text-level checker, not a compiler): a ``return`` inside a lambda, a label or a ``case`` right before
 ``CTAMAP_END()`` can be reported as E003; divergence through an alias (``tid = threadIdx.x``) or a ``switch`` on a lane
-expression is not seen. ``--build --sass`` on a real compiler is the backstop for the off-build guarantee.
+expression is not seen. E012 / W106: a ``return`` ends only its lambda for plain lambdas; a capture that holds an
+index (``[v = a[0]]``), a template lambda, ``noexcept(...)``, a macro and a local struct are not recognised, so a
+``return`` there still ends the check. A ``goto`` is not followed.
+
+``--build --sass`` on a real compiler is the backstop for the off-build guarantee.
 
 With ``--sass`` (needs NVRTC from cuda-python; no GPU): the normal build of the source must compile to the same
 machine code as the source with every mark stripped (``codegen.off_identity``). With ``--build`` (NVRTC; a GPU gives
@@ -54,8 +58,8 @@ SYNC_PATTERNS = (*WAIT_PATTERNS, r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*
                  r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
                  r"\bcuda::(?:std::)?atomic_thread_fence")
 # asynchronous copies handed to the hardware (not their commit or wait)
-SUBMIT_PATTERNS = (r"\bcp\.async\.(?!(?:bulk\.)?(?:commit_group|wait_))",
-                   r"\bcp_async(?!\w*(?:commit|wait))\w*\s*(?:<[^<>;]*>)?\s*\(")
+SUBMIT_ASM = re.compile(r"\bcp\.async\.(?:bulk\.(?:cluster\.)?(?:tensor|shared|global)|c[ag])\.")  # inside asm only
+SUBMIT_CALL = re.compile(r"\b(cp_async\d*|cp_async_bulk)\s*(?:<[^<>;]*>)?\s*\(")  # exact names: a header's wrapper
 ISSUE_MARKS = ("CTAMAP_PHASE_ISSUE", "CTAMAP_ITER_ISSUE")
 DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|%\s*32\b|&\s*31\b|"
                        r"\bthread_rank\(\)\s*==")  # threadIdx.x < N is the usual (warp-uniform) warpgroup split
@@ -354,6 +358,7 @@ class _SyncFlow:
     def __init__(self, s: str, text: str, funcs: list):
         # text keeps string literals: a wait can be inline asm. Preprocessor lines are not control flow (#if), and
         # both sides of an #else are read in turn.
+        source = s
         for m in re.finditer(r"(?m)^[ \t]*#(?:[^\n\\]|\\.|\\\n)*", s):
             gap = re.sub(r"[^\n]", " ", m.group())
             s, text = (x[:m.start()] + gap + x[m.end():] for x in (s, text))
@@ -363,12 +368,53 @@ class _SyncFlow:
             if kind == "device":
                 self.helpers.setdefault(name, []).append((a + 1, b))
         self.sync = re.compile("|".join(SYNC_PATTERNS))
-        self.submit = re.compile("|".join(SUBMIT_PATTERNS))
         self.call = re.compile(r"\b(" + "|".join(map(re.escape, self.helpers)) + r")\s*\(") if self.helpers else None
         self.left: dict = {}
         self.found: dict = {}  # mark position -> [operation, certain]
-        values = re.findall(r"\bconstexpr\b[\w\s]*?\b(\w+)\s*=\s*(\d+)[uUlL]*\s*;", s)  # names of fixed trip counts
-        self.constants = {name: int(v) for name, v in values if [n for n, _ in values].count(name) == 1}
+        asm = [(m.end(), _match(s, m.end() - 1, "(", ")"))
+               for m in re.finditer(r"\b(?:__)?asm(?:__)?(?:\s+(?:__)?volatile(?:__)?)?\s*\(", s)]
+        self.submits = [m.start() for m in SUBMIT_ASM.finditer(text) if any(a <= m.start() < b for a, b in asm)]
+        self.submits += [m.start() for m in SUBMIT_CALL.finditer(s) if m.group(1) not in self.helpers]
+        self.constants: dict = {}  # fixed trip counts: name -> (value, from, to), where the name is visible
+        for m in re.finditer(r"\bconstexpr\b[\w\s]*?\b(\w+)\s*=\s*(\d+)[uUlL]*\s*;", s):
+            if not self.declared_again(m.group(1), m.start(1), source):
+                self.constants[m.group(1)] = (int(m.group(2)), m.end(), self.scope_end(m.start()))
+
+    def declared_again(self, name: str, pos: int, source: str) -> bool:
+        """The name may also be a parameter, a variable, a template argument or a macro: a use cannot be told apart
+        without scopes, so it is not taken as a constant. Errs towards True."""
+        s, n = self.s, re.escape(name)
+        if re.search(rf"(?m)^[ \t]*#[ \t]*define[^\n]*\b{n}\b", source):
+            return True
+        for m in re.finditer(rf"\b{n}\b", s):
+            if m.start() == pos:
+                continue
+            before, after = s[max(0, m.start() - 200):m.start()], s[m.end():m.end() + 80]
+            if re.match(r"\s*=(?!=)", after):  # a constexpr is never assigned: another variable or an init capture
+                return True
+            word = re.search(r"(\w+|[>\]])\s*(?:&{1,2}\s*|\s)$", before)
+            if word and word.group(1) not in ("return", "case", "else", "throw", "co_return", "do", "and", "or", "not"):
+                return True  # "int m", "T& m", "template <int m"
+            if re.search(r",\s*&?\s*$", before) and re.match(r"\s*[;,\[{\]]", after):
+                return True  # "int a, m;" and "auto [a, m]"; also a call's middle argument
+            if re.search(r"\bauto\b[\s&]*\[\s*$", before):
+                return True
+        return False
+
+    def scope_end(self, pos: int) -> int:
+        """Where the block around pos ends; the file's end at file and namespace scope."""
+        depth, k = 0, pos
+        while (k := k - 1) >= 0:
+            if self.s[k] == "}":
+                depth += 1
+            elif self.s[k] == "{":
+                depth -= 1
+                if depth < 0:
+                    if not re.search(r"\b(?:namespace\b[\w\s:]*|extern\s*\"[^\"]*\"\s*)$", self.s[max(0, k - 200):k]):
+                        e = _match(self.s, k, "{", "}")
+                        return len(self.s) if e < 0 else e
+                    depth = 0
+        return len(self.s)
 
     def function(self, a: int, b: int, entry=frozenset({""})) -> frozenset:
         """The state after s[a:b], over the end and every return."""
@@ -394,7 +440,7 @@ class _SyncFlow:
         """Straight-line code."""
         ev = [(m.start(), "mark", m) for m in _marks(self.s, a, b)]
         ev += [(m.start(), "sync", " ".join(m.group().split()).rstrip("( ")) for m in self.sync.finditer(self.text, a, b)]
-        ev += [(m.start(), "submit", None) for m in self.submit.finditer(self.text, a, b)]
+        ev += [(p, "submit", None) for p in self.submits if a <= p < b]
         ev += [(m.start(), "call", m.group(1)) for m in self.call.finditer(self.s, a, b)] if self.call else []
         for pos, kind, x in sorted(ev, key=lambda e: e[0]):
             if not st:
@@ -443,16 +489,25 @@ class _SyncFlow:
             e = b if close < 0 else close + 1
         return min(e + 1, b)
 
-    def runs(self, p: int, q: int) -> bool:
-        """The loop with this header runs at least once: its first test is on numbers known here, or there is none."""
+    def runs(self, p: int, q: int, end: int) -> bool:
+        """The loop with this header runs at least once: its first test is on numbers known here, or there is none. Not
+        with a goto in its body, which can leave before the mark: where it goes is not followed."""
         head = self.s[p + 1:q]
+        if re.search(r"\bgoto\b", self.s[q:end]):
+            return False
         if head.strip() in ("true", "1") or re.fullmatch(r"[^;]*;\s*;[^;]*", head):
             return True
         m = re.match(r"[^;=,]*?(\w+)\s*=\s*(\w+)\s*;\s*(\w+)\s*(<=|>=|<|>|!=)\s*(\w+)\s*;", head)
         if not m or m.group(1) != m.group(3):
             return False
-        x, y = (int(v.rstrip("uUlL")) if re.fullmatch(r"\d+[uUlL]*", v) else self.constants.get(v)
-                for v in m.group(2, 5))
+
+        def value(v):
+            if re.fullmatch(r"\d+[uUlL]*", v):
+                return int(v.rstrip("uUlL"))
+            number, lo, hi = self.constants.get(v, (None, 0, 0))
+            return number if lo <= p < hi else None
+
+        x, y = map(value, m.group(2, 5))
         if x is None or y is None:
             return False
         return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "!=": x != y}[m.group(4)]
@@ -508,11 +563,11 @@ class _SyncFlow:
             elif word in ("for", "while"):
                 p, q = self.paren(m.end(), b)
                 k = self.end(q + 1, b)
-                st = self.loop(st, (p, q), (min(q + 1, b), k), self.runs(p, q))
+                st = self.loop(st, (p, q), (min(q + 1, b), k), self.runs(p, q, k))
             elif word == "do":
                 e = self.end(m.end(), b)
                 p, q = self.paren(e, b)
-                st = self.loop(st, (p, q), (m.end(), e), True)
+                st = self.loop(st, (p, q), (m.end(), e), not re.search(r"\bgoto\b", s[m.end():e]))
                 k = q + 1
             elif word == "switch":
                 p, q = self.paren(m.end(), b)

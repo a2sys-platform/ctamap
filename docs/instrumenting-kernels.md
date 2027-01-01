@@ -177,7 +177,8 @@ ordered mark closes the wait for them later. Do not use one
   only W106 when new `cp.async` copies are submitted between the barrier and the mark: no measurement shows yet that
   this order is wrong. It reads the source as text: it does not see a barrier inside an included header, nor that two
   conditions are related. It takes a loop as running at least once if its first test is on numbers written in the
-  header or in a `constexpr` of the same file.
+  header or in a `constexpr` that is visible there and whose name the file declares only once, and its body has no
+  `goto`.
 - to end a phase whose duration you will quote, or to compare a phase with a capture that used an ordered mark there.
 
 There is no ISSUE form of `START`, `WAITED`, `MAIN` and `END`, so CTA times, the walked path and Level 1 results do not
