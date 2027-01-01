@@ -47,7 +47,7 @@ class Capture:
         self.folder = folder
         self.round, self.which = folder.name.split("-", 1)
         graphs = graph_edges(folder)
-        self.steps: dict = {}  # device -> {signature: [step, ...]}
+        self.steps: dict = {}  # device -> {(signature, process, graph nodes): [step, ...]}
         self.graphs: dict = {}
         for device, rows in records(folder).items():
             rows = [r for r in rows if not re.fullmatch(r"ctamap_clock_probe(?:_w[0-9]+)?", r["name"])]
@@ -56,14 +56,26 @@ class Capture:
             for step in steps:
                 # issue order: start order can differ between replays of parallel branches
                 step = sorted(step, key=lambda r: (r["graph_node"] or 0, r["correlation"], r["start"]))
-                by[signature(step)].append(step)
+                # equal launches of two CUDA graphs are two steps: their nodes have other ids
+                by[signature(step), step[0]["pid"], tuple(r["graph_node"] for r in step)].append(step)
             if by:
                 self.steps[device] = dict(by)
             self.graphs[device] = graphs
-        self.raws = {p.name: json.loads(p.read_text()) for p in sorted(folder.glob("*.raw.json"))}
+        self.raws = {p.name: raw_file(p) for p in sorted(folder.glob("*.raw.json"))}
 
     def __str__(self):
         return f"{self.which} capture, round {self.round}"
+
+
+def raw_file(path: Path) -> dict:
+    raw = json.loads(path.read_text())
+    layout = raw.get("layout") if isinstance(raw, dict) else None
+    slots = layout.get("slots") if isinstance(layout, dict) else None
+    if not isinstance(slots, list) or not all(isinstance(s, dict) for s in slots):
+        raise Mismatch(f"{path.parent.name}/{path.name} is not a ctamap.raw/1 file: no layout with slots")
+    if not isinstance(raw.get("meta") or {}, dict):
+        raise Mismatch(f"{path.parent.name}/{path.name}: meta is not an object")
+    return raw
 
 
 def signature(step: Sequence[Mapping]) -> tuple:
@@ -99,20 +111,35 @@ def common_step(captures: Sequence[Capture], device: int) -> list:
     """Per capture, the steps of the one launch sequence that all captures have (the most frequent such one)."""
     ref = next(c for c in captures if c.which == "ordered")
     best, most = None, 0
-    for sig, steps in ref.steps[device].items():
-        found = []
-        for c in captures:
-            # two builds of one kernel in a step give two signatures that both fit: that is not one step
-            fits = [s for s in c.steps[device] if difference(sig, s) is None]
-            if len(fits) != 1:
-                break
-            found.append(c.steps[device][fits[0]])
-        else:
-            n = min(map(len, found))
+    unclear, seen = "", 0
+    for sig in {key[0]: None for key in ref.steps[device]}:
+        fits = [[key for key in c.steps[device] if difference(sig, key[0]) is None] for c in captures]
+        if not all(fits):
+            continue
+        n = min(sum(len(c.steps[device][key]) for key in keys) for c, keys in zip(captures, fits))
+        several = next(((c, keys) for c, keys in zip(captures, fits) if len(keys) > 1), None)
+        if several is None:
             if n > most:
-                best, most = found, n
+                best, most = [c.steps[device][keys[0]] for c, keys in zip(captures, fits)], n
+        elif n > seen:
+            c, keys = several
+            what = (
+                "processes"
+                if len({key[1] for key in keys}) > 1
+                else "builds of one step"
+                if len({key[0] for key in keys}) > 1
+                else "CUDA graphs"
+            )
+            seen = n
+            unclear = (
+                f"{c} has {len(keys)} {what} with the same kernels, grids and blocks "
+                f"({', '.join(str(len(c.steps[device][key])) for key in keys)} steps). Their times and records cannot "
+                "be told apart: run only one of them in the window"
+            )
+    if seen >= most and unclear:
+        raise Mismatch(f"GPU {device}: {unclear}")
     if best is None:
-        usual = {c: max(c.steps[device], key=lambda s: len(c.steps[device][s])) for c in captures}
+        usual = {c: max(c.steps[device], key=lambda s: len(c.steps[device][s]))[0] for c in captures}
         for c in captures:
             why = difference(usual[ref], usual[c])
             if why:
@@ -155,13 +182,14 @@ def _three(grid) -> list:
     return [*map(int, grid), 1, 1, 1][:3]
 
 
-def place(layout, step: Sequence[Mapping]) -> dict:
-    """Stamped slot number -> launch number of the step."""
+def called(slot, row: Mapping) -> bool:
     from .cupti import _is
 
-    def called(slot, row):
-        return any(x and _is(row["name"], x) for x in (slot.kind, slot.name))
+    return any(x and _is(row["name"], x) for x in (slot.kind, slot.name))
 
+
+def place(layout, step: Sequence[Mapping]) -> dict:
+    """Stamped slot number -> launch number of the step."""
     slots = list(enumerate(layout.slots))
     if len(slots) == len(step):
         at = {j: j for j, s in slots if s.stamped}
@@ -243,22 +271,55 @@ def check_light(capture: Capture, found: list) -> None:
                 )
 
 
-def same_records(light: list, ordered: list) -> None:
-    """Both captures describe the same launches and the same input."""
-    a, b = ({name: (raw, st.layout, at) for name, raw, st, at in found} for found in (light, ordered))
+def same_input(name: str, one: Capture, a: Mapping, other: Capture, b: Mapping) -> None:
+    for key in ("key", "inputs"):
+        x, y = ((raw.get("meta") or {}).get(key) for raw in (a, b))
+        if x != y:
+            raise Mismatch(f"{name}: meta.{key} is {x!r} in the {one} and {y!r} in the {other}")
+
+
+def same_records(one: Capture, first: list, other: Capture, second: list) -> None:
+    """Two captures, of any pass and round, describe the same launches and the same input."""
+    a, b = ({name: (raw, st.layout, at) for name, raw, st, at in found} for found in (first, second))
     if a.keys() != b.keys():
         raise Mismatch(
-            f"raw files of this step: {', '.join(sorted(a))} in the light capture, {', '.join(sorted(b))} in the "
-            "ordered one"
+            f"raw files of this step: {', '.join(sorted(a))} in the {one}, {', '.join(sorted(b))} in the {other}"
         )
     for name in a:
         (ra, la, ia), (rb, lb, ib) = a[name], b[name]
         if la.names != lb.names or ia != ib:
-            raise Mismatch(f"{name}: the light and the ordered capture stamp different launches")
-        for key in ("key", "inputs"):
-            x, y = ((r.get("meta") or {}).get(key) for r in (ra, rb))
-            if x != y:
-                raise Mismatch(f"{name}: meta.{key} is {x!r} in the light capture and {y!r} in the ordered one")
+            raise Mismatch(f"{name}: the {one} and the {other} stamp different launches")
+        same_input(name, one, ra, other, rb)
+
+
+def check_normal(capture: Capture, step: Sequence[Mapping], light: Capture, light_step, found: list) -> list:
+    """Refuses a normal capture that has marks or another input; returns what could not be checked."""
+    out = []
+    saved = True
+    for name, raw, _, at in found:
+        mine = capture.raws.get(name)
+        if mine is None:
+            saved = False
+        else:
+            same_input(name, light, raw, capture, mine)
+        for i in at.values():
+            a, b = step[i]["name"], light_step[i]["name"]
+            if a == b and a.startswith("_Z") and a.endswith("Px"):
+                raise Mismatch(
+                    f"{capture}: launch {i} is {a}, with the stamp pointer of the light capture, so this is not the "
+                    f"normal build. The program has to build its kernels for {ENV} (ctamap.passes)"
+                )
+            if a == b and mine is None:
+                out.append(
+                    f"{capture}: launch {i} has the same kernel name as in the light capture ({a}), so nothing shows "
+                    "that it was built without marks. If it was not, the normal times and both overheads are wrong"
+                )
+    if not saved:
+        out.append(
+            f"{capture}: it does not name its input, so another input than in the marked captures would go unnoticed "
+            "(save the meta in the normal pass too; Session.save_raw does)"
+        )
+    return out
 
 
 def phase_times(st, j: int) -> dict:
@@ -404,7 +465,32 @@ def join_device(captures: Sequence[Capture], device: int, devices: int, threshol
     issue: dict = defaultdict(set)
     warps: dict = {}
     names: dict = {}
-    light = {c.round: stamps(c, device, devices, steps[c][0])[0] for c in captures if c.which == "light"}
+    light = {}
+    marked = []  # every light and ordered capture with its records
+    for c in captures:
+        if c.which != "normal":
+            found, others = stamps(c, device, devices, steps[c][0])
+            warnings += [f"{c}: not used, {why}" for why in others]
+            marked.append((c, found))
+            if c.which == "light":
+                light[c.round] = found
+    for c, found in marked[1:]:
+        same_records(*marked[0], c, found)
+    for name, _, st, at in marked[0][1]:
+        for j, i in at.items():
+            if not called(st.layout.slots[j], first[i]):
+                warnings.append(
+                    f"{name}: no kernel name fits slot {st.layout.slots[j].name}. It was placed by its position, on "
+                    f"{first[i]['name']}; set Slot.kind to the kernel's symbol to have this checked"
+                )
+    for c, found in marked:
+        for _, _, st, at in found:
+            for j in at:
+                slot = st.layout.slots[j]
+                lost = slot.ctas - len(st.ctas[j])
+                if lost and st.ctas[j]:
+                    warnings.append(f"{c}: {slot.name}: {lost} of {slot.ctas} CTAs wrote no record")
+    ordered = {c.round: found for c, found in marked if c.which == "ordered"}
     for c in captures:
         if c.which == "normal" and any(
             s.get("stamped", True) for raw in c.raws.values() for s in raw["layout"]["slots"]
@@ -413,13 +499,14 @@ def join_device(captures: Sequence[Capture], device: int, devices: int, threshol
                 f"{c}: the program saved stamp records, so this is not the normal build. It has to build its "
                 f"kernels for {ENV} (ctamap.passes)"
             )
+        if c.which == "normal":
+            other = next(x for x in captures if x.which == "light" and x.round == c.round)
+            warnings += check_normal(c, steps[c][0], other, steps[other][0], light[c.round])
         if c.which == "light":
             check_light(c, light[c.round])
         if c.which != "ordered":
             continue
-        found, others = stamps(c, device, devices, steps[c][0])
-        warnings += [f"{c}: not used, {why}" for why in others]
-        same_records(light[c.round], found)
+        found = ordered[c.round]
         per = shares[c.round] = {}
         for name, _, st, at in found:
             for j, i in at.items():
@@ -428,9 +515,6 @@ def join_device(captures: Sequence[Capture], device: int, devices: int, threshol
                     raise Mismatch(f"{c}: {slot.name} ({name}) recorded nothing")
                 if i in per:
                     raise Mismatch(f"{c}: launch {i} ({slot.name}) has records in two raw files")
-                lost = slot.ctas - len(st.ctas[j])
-                if lost:
-                    warnings.append(f"{c}: {slot.name}: {lost} of {slot.ctas} CTAs wrote no record")
                 if slot.fmt != "cta1" and not st.phase_clocks[j].startswith("globaltimer_"):
                     warnings.append(f"{c}: {slot.name}: its marks are not ordered ({st.phase_clocks[j]})")
                 issue[i] |= set(st.issue_phases[j])
@@ -550,10 +634,17 @@ def join(run, gap_us: float = 20.0, threshold_pct: float = DEFAULT_THRESHOLD_PCT
             f"{run}: every round needs the folders <round>-light and <round>-ordered, and -normal in all or none"
         )
     for p in folders:
-        report = json.loads((p / "profile.json").read_text()) if (p / "profile.json").exists() else {}
-        bad = [*([report["error"]] if report.get("error") else []), *report.get("collection_errors", [])]
-        if bad or report.get("status") in ("failed", "cancelled"):
-            raise Mismatch(f"{p.name} is not a complete capture: " + ("; ".join(bad) or f"exit {report.get('exit')}"))
+        try:
+            report = json.loads((p / "profile.json").read_text())
+        except (OSError, ValueError) as exc:
+            raise Mismatch(f"{p.name} is not a complete capture: no readable profile.json ({exc})") from None
+        report = report if isinstance(report, dict) else {}
+        bad = [*([report["error"]] if report.get("error") else []), *(report.get("collection_errors") or [])]
+        if bad or report.get("status") != "complete":
+            raise Mismatch(
+                f"{p.name} is not a complete capture: "
+                + ("; ".join(map(str, bad)) or f"its status is {report.get('status')!r}")
+            )
     captures = [Capture(p, gap_us) for p in folders]
     have = {c: sorted(c.steps) for c in captures}
     for c in captures:
@@ -676,11 +767,11 @@ def render(doc: Mapping, top: int = 30) -> str:
 
 
 def finish(run: Path, gap_us: float, as_json: bool, top: int) -> int:
+    for stale in ("pair.json", "pair.txt"):  # first: no failure may leave an earlier result
+        (run / stale).unlink(missing_ok=True)
     try:
         doc = join(run, gap_us)
-    except (Mismatch, OSError, ValueError, KeyError) as exc:
-        for stale in ("pair.json", "pair.txt"):
-            (run / stale).unlink(missing_ok=True)
+    except (Mismatch, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         print(f"ctamap pair: not joined: {exc}", file=sys.stderr)
         return 1
     text = render(doc, top)

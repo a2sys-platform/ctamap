@@ -104,7 +104,30 @@ def write(
     if raw and which != "normal":
         lay = layout or layout_for(which)
         lay.save_raw(str(d / "step.raw.json"), words(lay, which, marks), {"meta": meta or {"key": "B1"}})
+    elif raw:  # as Session.save_raw in the normal pass: no records, but the input
+        layout_for("normal").save_raw(str(d / "step.raw.json"), [], {"meta": meta or {"key": "B1"}})
     return d
+
+
+def add_graph(d, steps, ns, edge="programmatic"):
+    """A second CUDA graph with the same kernels and grids in an existing capture."""
+    doc, graphs = (json.loads((d / f"{n}-9.json").read_text()) for n in ("kernels", "graphs"))
+    old = [r for r in doc["records"] if r[3] == 7]
+    end = max(r[2] for r in doc["records"])
+    for s in range(steps):
+        for r in old:
+            start = r[1] + end + s * 1_000_000
+            doc["records"].append([r[0], start, start + ns, 1000 + s, *r[4:6], r[6] + (1 << 32), *r[7:]])
+    shift = 1 << 32
+    g = graphs["graphs"][0]
+    graphs["graphs"].append(
+        {
+            "nodes": [[n + shift, t] for n, t in g["nodes"]],
+            "edges": [[a + shift, b + shift, edge] for a, b, _ in g["edges"]],
+        }
+    )
+    (d / "kernels-9.json").write_text(json.dumps(doc))
+    (d / "graphs-9.json").write_text(json.dumps(graphs))
 
 
 def captures(run, rounds=1, reference=True, **per):
@@ -151,7 +174,9 @@ def test_times_come_from_the_light_and_shares_from_the_ordered_capture(tmp_path,
             "edge from launch 0 to 1 is programmatic in the ordered capture, round 1 and completion",
         ),
         ("light", dict(graph=False), "in a CUDA graph in one of them only"),
-        ("light", dict(meta={"key": "B8"}), "meta.key is 'B8' in the light capture and 'B1'"),
+        ("light", dict(meta={"key": "B8"}), "meta.key is 'B8' in the light capture, round 1 and 'B1' in the ordered"),
+        ("normal", dict(meta={"key": "B8"}), "meta.key is 'B1' in the light capture, round 1 and 'B8' in the normal"),
+        ("normal", dict(symbol="_Z11gemm_kernelPfPx"), "so this is not the normal build"),
         ("light", dict(raw=False), "no \\*.raw.json"),
         ("ordered", dict(marks=False), "no named phase"),
         ("light", dict(layout=layout_for("ordered")), "2 warps per CTA. The program has to build"),
@@ -368,3 +393,106 @@ def test_builds_and_slots_follow_the_pass(monkeypatch):
     monkeypatch.setenv(passes.ENV, "fast")
     with pytest.raises(ValueError, match="one of normal, light, ordered"):
         passes.current()
+
+
+def test_rounds_with_another_input_are_refused(tmp_path):
+    captures(tmp_path)
+    for which in passes.PASSES:  # round 2 agrees with itself
+        write(tmp_path, 2, which, gemm=40_000, meta={"key": "B8"})
+    with pytest.raises(pair.Mismatch, match="'B1' in the light capture, round 1 and 'B8' in the light .*round 2"):
+        pair.join(tmp_path)
+
+
+def test_two_graphs_with_the_same_kernels_are_refused(tmp_path):
+    captures(tmp_path)
+    add_graph(tmp_path / "1-light", 20, 30_000)
+    with pytest.raises(pair.Mismatch, match=r"light capture, round 1 has 2 CUDA graphs .*\(12, 20 steps\)"):
+        pair.join(tmp_path)
+    for which in ("normal", "ordered"):  # an edge that differs in the second graph only
+        add_graph(tmp_path / f"1-{which}", 20, 30_000, edge="completion" if which == "ordered" else "programmatic")
+    with pytest.raises(pair.Mismatch, match="2 CUDA graphs with the same kernels"):
+        pair.join(tmp_path)
+
+
+def test_two_processes_with_the_same_step_are_refused(tmp_path):
+    captures(tmp_path, **{w: dict(graph=False) for w in passes.PASSES})
+    doc = json.loads((tmp_path / "1-light/kernels-9.json").read_text())
+    (tmp_path / "1-light/kernels-10.json").write_text(json.dumps({**doc, "pid": 10}))
+    with pytest.raises(pair.Mismatch, match="2 processes with the same kernels"):
+        pair.join(tmp_path)
+
+
+@pytest.mark.parametrize("report", [None, "", "{}", "[]", '{"status": "running"}', '{"status": "failed"}'])
+def test_only_a_complete_capture_counts(tmp_path, report):
+    captures(tmp_path)
+    p = tmp_path / "1-light/profile.json"
+    p.unlink() if report is None else p.write_text(report)
+    with pytest.raises(pair.Mismatch, match="1-light is not a complete capture"):
+        pair.join(tmp_path)
+
+
+def test_a_normal_capture_that_shows_nothing_is_said(tmp_path):
+    captures(tmp_path, normal=dict(raw=False))
+    doc = pair.join(tmp_path)
+    (w,) = doc["devices"][0]["warnings"]
+    assert "does not name its input" in w and len(doc["warnings"]) == 1  # only "one round"
+    plain = {w: dict(symbol="gemm_kernel") for w in passes.PASSES}  # extern "C": the name does not show the marks
+    plain["normal"]["raw"] = False
+    (tmp_path / "c").mkdir()
+    found = pair.join(captures(tmp_path / "c", **plain))["devices"][0]["warnings"]
+    assert any("nothing shows that it was built without marks" in w for w in found) and len(found) == 2
+    plain["normal"]["raw"] = True  # Session and Kernel follow the pass together
+    (tmp_path / "d").mkdir()
+    assert not pair.join(captures(tmp_path / "d", **plain))["devices"][0]["warnings"]
+
+
+@pytest.mark.parametrize("which", ["light", "ordered"])
+def test_lost_ctas_are_said_for_both_captures(tmp_path, which):
+    captures(tmp_path)
+    lay = layout_for(which)
+    raw = words(lay, which)
+    b = lay.offsets[1] + lay.slots[1].rec_words
+    raw[b : b + lay.slots[1].rec_words] = [0] * lay.slots[1].rec_words
+    lay.save_raw(str(tmp_path / f"1-{which}/step.raw.json"), raw, {"meta": {"key": "B1"}})
+    warnings = pair.join(tmp_path)["devices"][0]["warnings"]
+    assert warnings == [f"{which} capture, round 1: gemm: 1 of 2 CTAs wrote no record"]
+
+
+def test_a_slot_placed_by_position_is_said(tmp_path):
+    captures(tmp_path)
+    for which in passes.PASSES:
+        p = tmp_path / f"1-{which}/step.raw.json"
+        raw = json.loads(p.read_text())
+        raw["layout"]["slots"][1].update(name="mine", kind="custom")
+        p.write_text(json.dumps(raw))
+    (w,) = pair.join(tmp_path)["devices"][0]["warnings"]
+    assert "no kernel name fits slot mine. It was placed by its position" in w
+
+
+@pytest.mark.parametrize("change", [dict(layout=[]), dict(layout={"slots": [1]}), dict(layout=None), dict(meta=[1])])
+def test_a_raw_file_of_another_shape_is_refused(tmp_path, capsys, change):
+    captures(tmp_path)
+    (tmp_path / "pair.json").write_text("{}")
+    p = tmp_path / "1-light/step.raw.json"
+    p.write_text(json.dumps({**json.loads(p.read_text()), **change}))
+    assert main(["pair", "--join", str(tmp_path)]) == 1
+    assert "1-light/step.raw.json" in capsys.readouterr().err and not (tmp_path / "pair.json").exists()
+
+
+def test_no_failure_leaves_an_earlier_result(tmp_path, monkeypatch):
+    (tmp_path / "pair.json").write_text("{}")
+    monkeypatch.setattr(pair, "join", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        pair.finish(tmp_path, 20, False, 5)
+    assert not (tmp_path / "pair.json").exists()
+
+
+def test_the_session_saves_its_input_in_the_normal_pass(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from ctamap.session import Session
+
+    monkeypatch.setenv(passes.ENV, "normal")
+    s = Session([Slot("k", grid=(2,), phases=PHASES)], device="cpu")
+    s.save_raw(str(tmp_path / "x.raw.json"), extra={"meta": {"key": "B1"}})
+    doc = json.loads((tmp_path / "x.raw.json").read_text())
+    assert doc["meta"] == {"key": "B1"} and doc["words"] == [] and not doc["layout"]["slots"][0]["stamped"]

@@ -2,9 +2,9 @@
 
     python tests/gpu/pair_step.py OUT_DIR
 
-Checks that the captures join, that the edges stay programmatic in every pass, that the phases are there, and that a
-program whose grid changes in one pass is refused. Prints RES lines and PAIR_OK / PAIR_FAIL. The same file is the
-program that is captured (``--step graph|plain``).
+Checks that the captures join, that the edges stay programmatic in every pass and that the phases are there. A program
+whose grid changes in one pass, or that replays two graphs with the same kernels, has to be refused. Prints RES lines and
+PAIR_OK / PAIR_FAIL. The same file is the program that is captured (``--step``).
 """
 
 import argparse
@@ -69,6 +69,16 @@ def program(how, steps, ctas):
         with torch.cuda.graph(graph):
             launches()
         step = graph.replay
+    if how == "two-graphs":  # the same launches captured twice
+        two = [torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()]
+        for g in two:
+            with torch.cuda.graph(g):
+                launches()
+
+        def step():
+            two.append(two.pop(0))
+            two[0].replay()
+
     for _ in range(20):
         step()
     torch.cuda.synchronize()
@@ -107,6 +117,8 @@ def main(out):
         if how == "plain":
             ok &= json.loads(done.stdout)["schema"] == "ctamap.pair/1"  # nothing else on stdout
         by = {k["name"]: k for k in d["launches"] if k["name"]}
+        # the normal pass is checked too
+        ok &= not any("name its input" in w or "without marks" in w for w in d["warnings"])
         print(
             "RES",
             json.dumps(
@@ -144,6 +156,8 @@ def main(out):
             ok &= kinds == {"programmatic"}
     done = pair(out / "other", "--step", "graph", "--other-grid-in", "ordered", "--steps", "20")
     ok &= done.returncode == 1 and "has grid" in done.stderr and not (out / "other/pair.json").exists()
+    done = pair(out / "two-graphs", "--step", "two-graphs", "--steps", "40")
+    ok &= done.returncode == 1 and "2 CUDA graphs with the same kernels" in done.stderr
     print("PAIR_OK" if ok else "PAIR_FAIL")
     return not ok
 
@@ -151,7 +165,7 @@ def main(out):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", type=Path)
-    ap.add_argument("--step", choices=("graph", "plain"))
+    ap.add_argument("--step", choices=("graph", "plain", "two-graphs"))
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--other-grid-in", default="", help="pass that runs a step of another size: pair has to refuse it")
     a = ap.parse_args()

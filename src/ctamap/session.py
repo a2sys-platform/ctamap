@@ -68,7 +68,8 @@ class Session:
 
     def save_raw(self, path: str, raw: Optional[Sequence[int]] = None, extra: Optional[Mapping] = None) -> None:
         """Raw words + layout as JSON (``ctamap build --raw`` reads it): for building the map elsewhere.
-        Writes nothing in the normal pass of ``ctamap pair``, which has no records."""
+        In the normal pass of ``ctamap pair`` there are no records: only ``extra`` and the layout are written, so that
+        the input can be compared."""
         if self._dropped:
-            return
+            raw = []
         self.layout.save_raw(path, raw if raw is not None else self.raw(), extra)

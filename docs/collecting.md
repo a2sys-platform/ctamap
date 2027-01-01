@@ -96,19 +96,28 @@ compiler:
 from ctamap import passes
 macros = passes.macros(warps=8)            # {} in the normal pass: build without marks, launch without the stamp pointer
 layout = Layout(tuple(map(passes.slot, slots)))
+layout.save_raw(path, [] if passes.current() == "normal" else words, {"meta": {"key": "decode_B8"}})
 ```
 
 The join refuses captures of different steps, names the difference, exits with 1 and leaves no `pair.json`. It compares
 launch count and order, kernel names, grids, block sizes, CUDA graph edges (programmatic or completion), the stamped
-launches, and `meta.key` / `meta.inputs`. It also refuses an incomplete capture, a light capture with phase marks, a
+launches, and `meta.key` / `meta.inputs`, over all captures and rounds. Every `profile.json` must say `complete`. It also refuses an incomplete capture, a light capture with phase marks, a
 normal capture with records, and an ordered one without phases. It warns when
 
 - the light marks alone move a kernel by more than 5 %: take its time from the normal build;
 - a launch without marks moved by more than 5 %: the marked ones around it change it. If all of them moved, the GPU was
   not quiet or the work differed;
 - the ordered marks add more than 50 %: the shares are those of another, slower kernel. Use fewer marks;
-- the raw files do not name their input. CUPTI does not show kernel arguments, so a different input with the same grids
-  goes unnoticed. Put whatever decides the work into `meta.key` or `meta.inputs`.
+- a capture, the normal one included, does not name its input. CUPTI does not show kernel arguments, so a different input with the same grids
+  goes unnoticed. Put whatever decides the work into `meta.key` or `meta.inputs`;
+- nothing shows that the normal build has no marks. A mangled kernel name shows its stamp pointer, and then the join
+  refuses. For an `extern "C"` kernel only a raw file saved in the normal pass (`Session.save_raw` does this) shows that the
+  program followed the pass;
+- a slot fits no kernel name and was placed by its position, or CTAs wrote no record.
+
+The join refuses two CUDA graphs, or two processes, with the same kernels, grids and blocks: it cannot tell which of them
+wrote the records. **Plain launches have no such identity.** If a program without CUDA graphs runs two different steps with
+the same kernels and grids in the window, their times are mixed without a message. Run one of them in the window.
 
 Two limits. The shares come from one step per round, the last one saved. And an overhead of 20 % is not spread evenly, so
 a share can be off by up to about 17 points (all of the added time in one phase); the text gives the number.

@@ -64,7 +64,7 @@ time at 4K / 153.6K:
 | one mark of the loop (five builds: least to most) | 11.3-13.4 / 7.5-9.9 % | 10.9-13.7 / 6.5-11.0 % |
 | no named mark (Level 1) | 6.1 / 3.1 % | 5.1 / 3.7 % |
 
-One mark alone costs about half of all of them, and no such build gets below 5 %. It would also take one capture per
+One mark alone costs 36 to 70 % of what all of them cost, and no such build gets below 5 %. It would also take one capture per
 mark, with the boundaries of a warp coming from different launches. Not added.
 
 ### Marking fewer passes, warps or CTAs
