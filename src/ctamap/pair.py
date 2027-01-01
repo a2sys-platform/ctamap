@@ -507,7 +507,8 @@ def join_device(captures: Sequence[Capture], device: int, devices: int, threshol
         if not k["stamped"] and max(map(abs, moved)) > threshold_pct:
             warnings.append(
                 f"{k['label']}: no marks, and its own time still moved by {moved[0]:+.1f} % (light) "
-                f"and {moved[1]:+.1f} % (ordered): the marked launches around it change it. Take its time from the normal build"
+                f"and {moved[1]:+.1f} % (ordered): the marked launches around it change it. "
+                "Take its time from the normal build"
             )
         if k.get("issue_phases"):
             warnings.append(

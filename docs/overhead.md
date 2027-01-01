@@ -31,6 +31,27 @@ For kernels this short, take times from the unstamped build or a Level 1 CTA-mod
 second capture with all marks ordered. `ctamap pair` does this (docs/collecting.md). CTA mode records warp 0 only. Join the two per kernel, not per CTA: in three of
 the four cases, two launches named the same last CTA at most 19 % of the time, even with the same build.
 
+### What `ctamap pair` reports
+
+H100, 2027-01-02, job `1e235701`, ctamap `4b55a21`, 4 rounds of three captures. Change of the kernel's own time against the
+normal build, median (range over the rounds):
+
+| kernel | normal µs | light marks | ordered marks |
+|---|---|---|---|
+| ratio-2, 4K | 12.35 | +1.3 % (+1.0..+1.6) | +19.7 % (+19.4..+20.0) |
+| ratio-2, 153.6K | 18.16 | -0.3 % (-0.5..-0.2) | +16.8 % (+16.6..+17.1) |
+| block scores, 4K | 13.63 | +3.0 % (+2.6..+3.1) | +19.8 % (+19.2..+20.0) |
+| block scores, 153.6K | 26.80 | +2.2 % (+1.8..+2.3) | +17.6 % (+16.9..+17.7) |
+| GEMM 1 of a 5-kernel CUDA graph, 2 marks outside the K loop | 33.26 | +7.9 % (+7.6..+8.0) | +9.0 % (+8.8..+9.3) |
+| GEMM 2 of that graph, same marks | 15.97 | +4.0 % (+3.6..+4.0) | +4.8 % (+4.7..+5.2) |
+| GEMM 1, three ACC phases in every pass of the K loop | 33.28 | +7.7 % (+7.6..+7.8) | +93.2 % (+92.9..+93.7) |
+| GEMM 2, same marks | 15.97 | +3.9 % (+3.8..+4.2) | +260.0 % (+259.3..+260.9) |
+
+The graph step is a norm, a GEMM, SiLU, a GEMM and a norm with programmatic edges; its output was the same in every
+capture. As a whole it slowed by 1.3 % with light marks, 2.3 % with the two ordered marks and 110 % with ACC in the loop.
+The unmarked norm before GEMM 1 got 2.4 µs shorter (-40 %) in both marked builds, about what GEMM 1 gained: part of
+GEMM 1's +7.9 % is time that moved between the two.
+
 ### One mark per build
 
 Same kernels, 2027-01-02, job `673c772b`, 16 interleaved rounds of 20. The cost comes from the marks being in the loop's
