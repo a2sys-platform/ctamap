@@ -199,6 +199,9 @@ instrument its neighbours only when their waits or handoffs remain ambiguous.
 6. Host: `Slot(name, grid=..., warps=<CTAMAP_WARPS>, phases=(...), roles=(...))` in the same order as the macros;
    launch the stamped build with the slice pointer as the last argument (docs/collecting.md).
 
+7. Numbers: `ctamap pair -o DIR --manual --wait -- <program>` gives kernel times from a light capture, phase shares from
+   the ordered one and the overhead of both (docs/collecting.md). Quote those, not the times of a Level 3 map.
+
 ## Do not
 
 - Do not put a mark inside a lane-divergent branch, or a plain `CTAMAP_PHASE` in a loop.

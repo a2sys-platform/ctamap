@@ -67,6 +67,65 @@ older replay's value; the parser drops what it can detect (phase times outside t
 whose start is far outside the CTA's header window), but not accumulated values. CUPTI records of graph kernels carry the graph node id;
 `cupti.match` matches by kernel name in start order, which works for one stream.
 
+### Times and phase shares of one step: `ctamap pair`
+
+Phase marks slow a short kernel down (up to 21 % on two kernels of 12 to 27 µs, docs/overhead.md), so one capture cannot
+give both its time and its phases. `ctamap pair` runs the same command once per capture and joins the captures per launch:
+
+```
+ctamap pair -o capture --manual --wait -- python step.py
+ctamap pair --join capture          # join again, no GPU
+```
+
+| Capture | Build | Used for |
+|---|---|---|
+| `normal` | no marks | reference for both overheads (`--no-normal` leaves it out; the light overhead is then unknown) |
+| `light` | `CTAMAP_LEVEL=1 CTAMAP_WARPS=1 CTAMAP_GUARD=1` | the kernel times |
+| `ordered` | every mark | phase shares in percent, and its overhead. Its times are not shown |
+
+`--rounds` (default 2) repeats all three in alternating order; the text shows the range of every overhead over the rounds.
+The window options are those of `ctamap profile`. Results: `pair.json` (`ctamap.pair/1`), `pair.txt`, and one
+`<round>-<capture>` folder per run. A Level 3 map of an ordered run is still `ctamap build` on its raw file.
+
+The command sets `CTAMAP_PASS`. A program that uses `nvrtc.Kernel.build(stamped=True)` and `Session` needs no change: the
+build, the slots and the last launch argument follow it. It must save its records with
+`session.save_raw(f"{os.environ['CTAMAP_RUN_DIR']}/step.raw.json", extra={"meta": {"key": "decode_B8"}})`. With your own
+compiler:
+
+```python
+from ctamap import passes
+macros = passes.macros(warps=8)            # {} in the normal pass: build without marks, launch without the stamp pointer
+layout = Layout(tuple(map(passes.slot, slots)))
+layout.save_raw(path, [] if passes.current() == "normal" else words, {"meta": {"key": "decode_B8"}})
+```
+
+The join refuses captures of different steps, names the difference, exits with 1 and leaves no `pair.json`. It compares
+launch count and order, kernel names, grids, block sizes, CUDA graph edges (programmatic or completion), the stamped
+launches, and `meta.key` / `meta.inputs`, over all captures and rounds. Every `profile.json` must say `complete`. It also refuses an incomplete capture, a light capture with phase marks, a
+normal capture with records, and an ordered one without phases. It warns when
+
+- the light marks alone move a kernel by more than 5 %: take its time from the normal build;
+- a launch without marks moved by more than 5 %: the marked ones around it change it. If all of them moved, the GPU was
+  not quiet or the work differed;
+- the ordered marks add more than 50 %: the shares are those of another, slower kernel. Use fewer marks;
+- a capture, the normal one included, does not name its input. CUPTI does not show kernel arguments, so a different input with the same grids
+  goes unnoticed. Put whatever decides the work into `meta.key` or `meta.inputs`;
+- nothing shows that the normal build has no marks. A mangled kernel name shows its stamp pointer, and then the join
+  refuses. For an `extern "C"` kernel only a raw file saved in the normal pass (`Session.save_raw` does this) shows that the
+  program followed the pass;
+- a slot fits no kernel name and was placed by its position, or CTAs wrote no record.
+
+The join refuses two CUDA graphs, or two processes, with the same kernels, grids and blocks: it cannot tell which of them
+wrote the records. **Plain launches have no such identity.** If a program without CUDA graphs runs two different steps with
+the same kernels and grids in the window, their times are mixed without a message. Run one of them in the window.
+
+Two limits. The shares come from one step per round, the last one saved. And an overhead of 20 % is not spread evenly, so
+a share can be off by up to about 17 points (all of the added time in one phase); the text gives the number.
+
+If you build the CUDA graph yourself and type its edges from what a kernel touches before `griddepcontrol.wait`: the stamped
+build reads its stamp buffer before the wait. Declare the buffer as an input that no node writes. Otherwise the edge into
+a stamped kernel becomes a completion edge, the step changes, and `pair` refuses it.
+
 ### Selective stamping
 
 Stamp only the kernels you study: give the others `Slot(stamped=False)` and launch their normal build. Their bars come

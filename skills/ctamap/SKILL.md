@@ -38,7 +38,8 @@ A work segment marked `(opaque, CUPTI only)` is a kernel without stamps: its bar
 included; stamp it before calling it slow code. Its times come from a stamped build: they rank and explain, the unstamped measurement decides (`summary` prints the
 perturbation when it was measured). Warp phases exist only for the CTAs that carry warp records; counters are
 device-wide samples every few µs, so a phase shorter than one sample reads its neighbours. A map is one step on one
-rank; say which step and shapes it was taken at.
+rank; say which step and shapes it was taken at. For the time of a short kernel next to its phase shares, use
+`ctamap pair` (docs/collecting.md): a light capture gives the times, the ordered one only the shares.
 
 What you hand on: the map, the segment and its kind with its µs, what the counters showed over it, the change it calls
 for and the target length (`ctamap propose`); after the change, the diff of the two maps for that segment.

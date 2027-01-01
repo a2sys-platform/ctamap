@@ -28,8 +28,47 @@ kernel runs with less overhead. The capture cannot separate them. So quote share
 from, and never mix the two builds in one comparison.
 
 For kernels this short, take times from the unstamped build or a Level 1 CTA-mode capture, and phase shares from a
-second capture with all marks ordered. CTA mode records warp 0 only. Join the two per kernel, not per CTA: in three of
+second capture with all marks ordered. `ctamap pair` does this (docs/collecting.md). CTA mode records warp 0 only. Join the two per kernel, not per CTA: in three of
 the four cases, two launches named the same last CTA at most 19 % of the time, even with the same build.
+
+### What `ctamap pair` reports
+
+H100, 2027-01-02, job `112a7783`, ctamap `199b75d`, 4 rounds of three captures. Change of the kernel's own time against
+the normal build, median (range over the rounds):
+
+| kernel | normal µs | light marks | ordered marks |
+|---|---|---|---|
+| ratio-2, 4K | 12.38 | +0.9 % (+0.8..+1.0) | +18.4 % (+18.1..+18.4) |
+| ratio-2, 153.6K | 18.11 | -1.0 % (-1.2..-0.7) | +16.3 % (+15.7..+17.0) |
+| block scores, 4K | 13.47 | +3.1 % (+2.8..+3.6) | +21.1 % (+20.9..+21.6) |
+| block scores, 153.6K | 26.78 | +2.1 % (+1.7..+2.5) | +17.7 % (+17.6..+17.8) |
+| GEMM 1 of a 5-kernel CUDA graph, 2 marks outside the K loop | 33.24 | +8.4 % (+8.1..+8.8) | +9.8 % (+9.5..+10.0) |
+| GEMM 2 of that graph, same marks | 16.24 | +2.5 % (+2.2..+3.0) | +2.9 % (+2.6..+3.2) |
+| GEMM 1, three ACC phases in every pass of the K loop | 33.25 | +8.4 % (+8.3..+8.5) | +92.3 % (+92.2..+92.5) |
+| GEMM 2, same marks | 16.26 | +2.3 % (+2.0..+2.4) | +256.0 % (+255.9..+256.4) |
+
+The range covers one job only. An earlier job (`1e235701`, ctamap `4b55a21`) gave values up to 1.9 points away, and 4
+points for the +256 %.
+
+The graph step is a norm, a GEMM, SiLU, a GEMM and a norm with programmatic edges. With ACC in the loop its output was the
+same in all 12 runs; the output of the build with two marks was not compared. As a whole it slowed by 0.9 % with light
+marks, 1.9 % with the two ordered marks and 109 % with ACC in the loop. The unmarked norm before GEMM 1 got 2.6 µs shorter
+(-44 %) with light marks, about what GEMM 1 gained: part of GEMM 1's +8.4 % is time that moved between the two.
+
+### One mark per build
+
+Same kernels, 2027-01-02, job `673c772b`, 16 interleaved rounds of 20. The cost comes from the marks being in the loop's
+code, not from how often they run, so one could build the kernel once per mark and join the boundaries. Added kernel
+time at 4K / 153.6K:
+
+| marks in the build | ratio-2 kernel | block-score kernel |
+|---|---|---|
+| all | 19.1 / 16.7 % | 21.3 / 18.0 % |
+| one mark of the loop (five builds: least to most) | 11.3-13.4 / 7.5-9.9 % | 10.9-13.7 / 6.5-11.0 % |
+| no named mark (Level 1) | 6.1 / 3.1 % | 5.1 / 3.7 % |
+
+One mark alone costs 36 to 70 % of what all of them cost, and no such build gets below 5 %. It would also take one capture per
+mark, with the boundaries of a warp coming from different launches. Not added.
 
 ### Marking fewer passes, warps or CTAs
 

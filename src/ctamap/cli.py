@@ -18,6 +18,7 @@
     ctamap propose  --root R --key K --segment SEG --target US --by WHO [--version V] [--note TEXT]
     ctamap check-kernel SRC... [--build] [--sass] [--warps N] [--block N] [--json]
     ctamap validate MAP
+    ctamap pair     -o DIR [--rounds N] [--no-normal] [profile's window options] -- COMMAND   |  --join DIR [--json]
     ctamap import-legacy MAP [--edges E.json] -o MAP2.json.gz
 """
 from __future__ import annotations
@@ -507,6 +508,22 @@ def main(argv=None) -> int:
     p.add_argument("--edges")
     p.add_argument("-o", "--out", required=True)
     p.set_defaults(fn=cmd_import)
+    p = sub.add_parser("pair", help="run a command once per capture (normal, light, ordered marks) and join them per "
+                                    "kernel: times from the light one, phase shares from the ordered one, the overhead of both")
+    p.add_argument("-o", "--out", help="new directory; one <round>-<pass> folder per run, pair.json and pair.txt")
+    p.add_argument("--join", metavar="DIR", help="only join the captures of an earlier run")
+    p.add_argument("--rounds", type=int, default=2, help="runs of every capture (default 2: shows how much an overhead moves)")
+    p.add_argument("--no-normal", action="store_true", help="two captures per round; the overhead of the light one stays unknown")
+    p.add_argument("--gap-us", type=float, default=20.0, help="idle time that separates steps without a CUDA graph")
+    p.add_argument("--top", type=int, default=30, help="kernels shown in the text")
+    p.add_argument("--json", action="store_true", help="print the JSON document instead of the text")
+    for flag, kw in (("--delay-s", dict(type=float, default=10.0)), ("--window-ms", dict(type=float, default=300.0)),
+                     ("--manual", dict(action="store_true")), ("--wait", dict(action="store_true")),
+                     ("--window-activity", dict(action="store_true")), ("--collect-timeout-s", dict(type=float, default=900.0)),
+                     ("--max-s", dict(type=float, default=0.0)),
+                     ("--collector", dict(choices=("python", "native"), default="native"))):
+        p.add_argument(flag, help="as in ctamap profile, for every run", **kw)
+    p.set_defaults(fn=None)
     p = sub.add_parser("profile", help="run a command with ctamap attached (as nsys profile -- cmd): CUPTI kernel "
                                        "records + CUDA graph edges of every process (Level 0), the program's own "
                                        "stamp records (Levels 1-3), then the maps")
@@ -541,10 +558,22 @@ def main(argv=None) -> int:
     p.set_defaults(fn=None)
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = []
-    if argv[:1] == ["profile"] and "--" in argv:
+    if argv[:1] in (["profile"], ["pair"]) and "--" in argv:
         i = argv.index("--")
         argv, cmd = argv[:i], argv[i + 1:]
     a = ap.parse_args(argv)
+    if a.cmd == "pair":
+        from pathlib import Path
+
+        from .pair import finish, run_pair
+
+        if bool(a.join) == bool(cmd) or bool(a.join) == bool(a.out):
+            ap.error("pair: give either -o DIR -- COMMAND, or --join DIR")
+        if a.join:
+            return finish(Path(a.join), a.gap_us, a.json, a.top)
+        return run_pair(cmd, a.out, a.rounds, not a.no_normal, a.gap_us, a.json, a.top, delay_s=a.delay_s,
+                        window_ms=a.window_ms, manual=a.manual, wait=a.wait, window_activity=a.window_activity,
+                        collect_timeout_s=a.collect_timeout_s, max_s=a.max_s, collector=a.collector)
     if a.cmd == "profile":
         from .profile import run_profile
 
