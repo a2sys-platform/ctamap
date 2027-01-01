@@ -33,24 +33,27 @@ the four cases, two launches named the same last CTA at most 19 % of the time, e
 
 ### What `ctamap pair` reports
 
-H100, 2027-01-02, job `1e235701`, ctamap `4b55a21`, 4 rounds of three captures. Change of the kernel's own time against the
-normal build, median (range over the rounds):
+H100, 2027-01-02, job `112a7783`, ctamap `199b75d`, 4 rounds of three captures. Change of the kernel's own time against
+the normal build, median (range over the rounds):
 
 | kernel | normal µs | light marks | ordered marks |
 |---|---|---|---|
-| ratio-2, 4K | 12.35 | +1.3 % (+1.0..+1.6) | +19.7 % (+19.4..+20.0) |
-| ratio-2, 153.6K | 18.16 | -0.3 % (-0.5..-0.2) | +16.8 % (+16.6..+17.1) |
-| block scores, 4K | 13.63 | +3.0 % (+2.6..+3.1) | +19.8 % (+19.2..+20.0) |
-| block scores, 153.6K | 26.80 | +2.2 % (+1.8..+2.3) | +17.6 % (+16.9..+17.7) |
-| GEMM 1 of a 5-kernel CUDA graph, 2 marks outside the K loop | 33.26 | +7.9 % (+7.6..+8.0) | +9.0 % (+8.8..+9.3) |
-| GEMM 2 of that graph, same marks | 15.97 | +4.0 % (+3.6..+4.0) | +4.8 % (+4.7..+5.2) |
-| GEMM 1, three ACC phases in every pass of the K loop | 33.28 | +7.7 % (+7.6..+7.8) | +93.2 % (+92.9..+93.7) |
-| GEMM 2, same marks | 15.97 | +3.9 % (+3.8..+4.2) | +260.0 % (+259.3..+260.9) |
+| ratio-2, 4K | 12.38 | +0.9 % (+0.8..+1.0) | +18.4 % (+18.1..+18.4) |
+| ratio-2, 153.6K | 18.11 | -1.0 % (-1.2..-0.7) | +16.3 % (+15.7..+17.0) |
+| block scores, 4K | 13.47 | +3.1 % (+2.8..+3.6) | +21.1 % (+20.9..+21.6) |
+| block scores, 153.6K | 26.78 | +2.1 % (+1.7..+2.5) | +17.7 % (+17.6..+17.8) |
+| GEMM 1 of a 5-kernel CUDA graph, 2 marks outside the K loop | 33.24 | +8.4 % (+8.1..+8.8) | +9.8 % (+9.5..+10.0) |
+| GEMM 2 of that graph, same marks | 16.24 | +2.5 % (+2.2..+3.0) | +2.9 % (+2.6..+3.2) |
+| GEMM 1, three ACC phases in every pass of the K loop | 33.25 | +8.4 % (+8.3..+8.5) | +92.3 % (+92.2..+92.5) |
+| GEMM 2, same marks | 16.26 | +2.3 % (+2.0..+2.4) | +256.0 % (+255.9..+256.4) |
 
-The graph step is a norm, a GEMM, SiLU, a GEMM and a norm with programmatic edges; its output was the same in every
-capture. As a whole it slowed by 1.3 % with light marks, 2.3 % with the two ordered marks and 110 % with ACC in the loop.
-The unmarked norm before GEMM 1 got 2.4 µs shorter (-40 %) in both marked builds, about what GEMM 1 gained: part of
-GEMM 1's +7.9 % is time that moved between the two.
+The range covers one job only. An earlier job (`1e235701`, ctamap `4b55a21`) gave values up to 1.9 points away, and 4
+points for the +256 %.
+
+The graph step is a norm, a GEMM, SiLU, a GEMM and a norm with programmatic edges. With ACC in the loop its output was the
+same in all 12 runs; the output of the build with two marks was not compared. As a whole it slowed by 0.9 % with light
+marks, 1.9 % with the two ordered marks and 109 % with ACC in the loop. The unmarked norm before GEMM 1 got 2.6 µs shorter
+(-44 %) with light marks, about what GEMM 1 gained: part of GEMM 1's +8.4 % is time that moved between the two.
 
 ### One mark per build
 

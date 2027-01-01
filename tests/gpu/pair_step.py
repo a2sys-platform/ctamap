@@ -2,9 +2,9 @@
 
     python tests/gpu/pair_step.py OUT_DIR
 
-Checks that the captures join, that the edges stay programmatic in every pass and that the phases are there. A program
-whose grid changes in one pass, or that replays two graphs with the same kernels, has to be refused. Prints RES lines and
-PAIR_OK / PAIR_FAIL. The same file is the program that is captured (``--step``).
+Checks that the captures join, that the edges stay programmatic in every pass and that the phases are there. A
+program whose grid changes in one pass, or that replays two graphs with the same kernels, has to be refused. Prints RES
+lines and PAIR_OK / PAIR_FAIL. The same file is the program that is captured (``--step``).
 """
 
 import argparse
