@@ -38,7 +38,10 @@ All notable changes are listed here. Versions follow semantic versioning; schema
   `0xC7A9`, which older readers skip as missing records. Each ISSUE stamp is marked in the record; maps carry
   `phase_clock: globaltimer_issue` and `issue_phases`, and summary, viewer, diff and `phases` show them.
   `ctamap check-kernel` E012 / W106: an ISSUE mark that runs / can run after a barrier, fence or wait with no ordered
-  mark in between.
+  mark in between. W106 also when new `cp.async` copies were submitted after the barrier (#27).
+- **Fixes to these checks** (#27): a `return` inside a lambda no longer ends the E012 check of the function around it; a
+  loop with a fixed trip count counts as running; the `phases --vs` warning says for each phase how either side stamped
+  it.
 - `ctamap check-kernel` E011: a mark inside a loop that polls memory.
 - Templates `allreduce_oneshot` (CUDA C++, CuTe DSL) use the new marks; GPU check `tests/gpu/comm_check.py` (overhead
   of the marks vs normal and vs per-peer marks; attribution with an injected producer delay), `run_gpu.sh comm`.

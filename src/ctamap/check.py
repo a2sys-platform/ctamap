@@ -25,13 +25,18 @@ Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
   W103  a mark under a lane-divergent condition (marks are warp-collective; it records only if lane L takes it)
   W104  more than 6 named phases used by one kernel (keep 3-5 coarse phases)
   W105  CTAMAP_WAITED() is not the statement right after the wait
-  W106  E012 on some paths only: the barrier or the ordered mark is in a branch, a loop that may not run, or an _IF mark
+  W106  E012 on some paths only (the barrier or the ordered mark is in a branch, a loop that may not run, or an _IF
+        mark), or with a cp.async submission between the barrier and the mark (not measured yet)
 
 CuTe DSL (``.py``): the same rules on ``@cute.kernel`` functions that call a ``ctamap.cute.Stamp``.
 
 Limits (a text-level checker, not a compiler): a ``return`` inside a lambda, a label or a ``case`` right before
 ``CTAMAP_END()`` can be reported as E003; divergence through an alias (``tid = threadIdx.x``) or a ``switch`` on a lane
-expression is not seen. ``--build --sass`` on a real compiler is the backstop for the off-build guarantee.
+expression is not seen. E012 / W106: a ``return`` ends only its lambda for plain lambdas; a capture that holds an
+index (``[v = a[0]]``), a template lambda, ``noexcept(...)``, a macro and a local struct are not recognised, so a
+``return`` there still ends the check. A ``goto`` is not followed.
+
+``--build --sass`` on a real compiler is the backstop for the off-build guarantee.
 
 With ``--sass`` (needs NVRTC from cuda-python; no GPU): the normal build of the source must compile to the same
 machine code as the source with every mark stripped (``codegen.off_identity``). With ``--build`` (NVRTC; a GPU gives
@@ -52,6 +57,9 @@ WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(",
 SYNC_PATTERNS = (*WAIT_PATTERNS, r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*\(", r"\bbar(?:rier)?\.(?:cta\.)?(?:sync|red|arrive\.wait)",
                  r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
                  r"\bcuda::(?:std::)?atomic_thread_fence")
+# asynchronous copies handed to the hardware (not their commit or wait)
+SUBMIT_ASM = re.compile(r"\bcp\.async\.(?:bulk\.(?:cluster\.)?(?:tensor|shared|global)|c[ag])\b")  # inside asm only
+SUBMIT_CALL = re.compile(r"\b(cp_async\d*|cp_async_bulk)\s*(?:<[^<>;]*>)?\s*\(")  # exact names: a header's wrapper
 ISSUE_MARKS = ("CTAMAP_PHASE_ISSUE", "CTAMAP_ITER_ISSUE")
 DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|%\s*32\b|&\s*31\b|"
                        r"\bthread_rank\(\)\s*==")  # threadIdx.x < N is the usual (warp-uniform) warpgroup split
@@ -333,18 +341,24 @@ def _marks(s: str, a: int, b: int) -> list:
 
 
 _FLOW = re.compile(r"\b(if|for|while|do|switch|return|break|continue|case|default)\b")
+_CAPTURE = re.compile(r"(?<![\w\])])\[[^\[\]]*\]\s*(?:__(?:device|host|forceinline)__\s*)*")  # not an index
+_SPECIFIERS = re.compile(r"\s*(?:(?:mutable|constexpr|noexcept|__(?:device|host|forceinline)__)\s*)*"
+                         r"(?:->[\w:<>,*&\s]+)?\{")
 _NO_READ = ("CTAMAP_ROLE", "CTAMAP_LOOP_BEGIN", "CTAMAP_LOOP_END", "CTAMAP_ITERATION")  # LOOP_END reads only on overflow
 _CALLER = "\0"  # state at a helper's entry: whatever its caller had
+_SUBMIT = "\1"  # ends a state: asynchronous copies were submitted after that operation
 
 
 class _SyncFlow:
     """Which barrier / fence / wait can still be without an ordered mark when an ISSUE mark runs. A state is the set of
-    possible last events: "" (an ordered mark, or nothing yet) or the name of an operation; an empty set is unreachable.
+    possible last events: "" (an ordered mark, or nothing yet) or the name of an operation, with _SUBMIT at the end when
+    a copy was submitted after it; an empty set is unreachable.
     Branches join, a loop body runs twice (first pass, later pass), a helper contributes what it leaves behind."""
 
     def __init__(self, s: str, text: str, funcs: list):
         # text keeps string literals: a wait can be inline asm. Preprocessor lines are not control flow (#if), and
         # both sides of an #else are read in turn.
+        source = s
         for m in re.finditer(r"(?m)^[ \t]*#(?:[^\n\\]|\\.|\\\n)*", s):
             gap = re.sub(r"[^\n]", " ", m.group())
             s, text = (x[:m.start()] + gap + x[m.end():] for x in (s, text))
@@ -357,40 +371,94 @@ class _SyncFlow:
         self.call = re.compile(r"\b(" + "|".join(map(re.escape, self.helpers)) + r")\s*\(") if self.helpers else None
         self.left: dict = {}
         self.found: dict = {}  # mark position -> [operation, certain]
+        asm = [(m.end(), _match(s, m.end() - 1, "(", ")"))
+               for m in re.finditer(r"\b(?:__)?asm(?:__)?(?:\s+(?:__)?volatile(?:__)?)?\s*\(", s)]
+        self.submits = [m.start() for m in SUBMIT_ASM.finditer(text) if any(a <= m.start() < b for a, b in asm)]
+        self.submits += [m.start() for m in SUBMIT_CALL.finditer(s) if m.group(1) not in self.helpers]
+        self.constants: dict = {}  # fixed trip counts: name -> (value, from, to), where the name is visible
+        for m in re.finditer(r"\bconstexpr\b[\w\s]*?\b(\w+)\s*=\s*(\d+)[uUlL]*\s*;", s):
+            if not self.declared_again(m.group(1), m.start(1), source):
+                self.constants[m.group(1)] = (int(m.group(2)), m.end(), self.scope_end(m.start()))
 
-    def function(self, a: int, b: int, entry: str = "") -> frozenset:
+    def declared_again(self, name: str, pos: int, source: str) -> bool:
+        """The name may also be a parameter, a variable, a template argument or a macro: a use cannot be told apart
+        without scopes, so it is not taken as a constant. Errs towards True."""
+        s, n = self.s, re.escape(name)
+        if re.search(rf"(?m)^[ \t]*#[ \t]*define[^\n]*\b{n}\b", source):
+            return True
+        for m in re.finditer(rf"\b{n}\b", s):
+            if m.start() == pos:
+                continue
+            before, after = s[max(0, m.start() - 200):m.start()], s[m.end():m.end() + 80]
+            if re.match(r"\s*=(?!=)", after):  # a constexpr is never assigned: another variable or an init capture
+                return True
+            word = re.search(r"(\w+|[>\]])\s*(?:&{1,2}\s*|\s)$", before)
+            if word and word.group(1) not in ("return", "case", "else", "throw", "co_return", "do", "and", "or", "not"):
+                return True  # "int m", "T& m", "template <int m"
+            if re.search(r",\s*&?\s*$", before) and re.match(r"\s*[;,\[{\]]", after):
+                return True  # "int a, m;" and "auto [a, m]"; also a call's middle argument
+            if re.search(r"\bauto\b[\s&]*\[\s*$", before):
+                return True
+        return False
+
+    def scope_end(self, pos: int) -> int:
+        """Where the block around pos ends; the file's end at file and namespace scope."""
+        depth, k = 0, pos
+        while (k := k - 1) >= 0:
+            if self.s[k] == "}":
+                depth += 1
+            elif self.s[k] == "{":
+                depth -= 1
+                if depth < 0:
+                    if not re.search(r"\b(?:namespace\b[\w\s:]*|extern\s*\"[^\"]*\"\s*)$", self.s[max(0, k - 200):k]):
+                        e = _match(self.s, k, "{", "}")
+                        return len(self.s) if e < 0 else e
+                    depth = 0
+        return len(self.s)
+
+    def function(self, a: int, b: int, entry=frozenset({""})) -> frozenset:
         """The state after s[a:b], over the end and every return."""
         outer = getattr(self, "exits", None), getattr(self, "jumps", None)
         self.exits, self.jumps = set(), []
-        out = self.block(a, b, frozenset({entry})) | self.exits
+        out = self.block(a, b, entry) | self.exits
         self.exits, self.jumps = outer
         return frozenset(out)
 
     def helper(self, name: str) -> frozenset:
         if name not in self.left:
             self.left[name] = frozenset({_CALLER})  # recursion: no effect
-            out = frozenset().union(*(self.function(a, b, _CALLER) for a, b in self.helpers[name]))
-            self.left[name] = frozenset(x if x in ("", _CALLER) else name for x in out)
+            out = frozenset().union(*(self.function(a, b, frozenset({_CALLER})) for a, b in self.helpers[name]))
+            self.left[name] = frozenset(
+                x if x.rstrip(_SUBMIT) in ("", _CALLER) else name + _SUBMIT * x.endswith(_SUBMIT) for x in out)
         return self.left[name]
+
+    @staticmethod
+    def submitted(st: frozenset) -> frozenset:
+        return frozenset(x and x.rstrip(_SUBMIT) + _SUBMIT for x in st)
 
     def events(self, a: int, b: int, st: frozenset) -> frozenset:
         """Straight-line code."""
         ev = [(m.start(), "mark", m) for m in _marks(self.s, a, b)]
         ev += [(m.start(), "sync", " ".join(m.group().split()).rstrip("( ")) for m in self.sync.finditer(self.text, a, b)]
+        ev += [(p, "submit", None) for p in self.submits if a <= p < b]
         ev += [(m.start(), "call", m.group(1)) for m in self.call.finditer(self.s, a, b)] if self.call else []
         for pos, kind, x in sorted(ev, key=lambda e: e[0]):
             if not st:
                 break
             if kind == "sync":
                 st = frozenset({x})
+            elif kind == "submit":
+                st = self.submitted(st)
             elif kind == "call":
                 left = self.helper(x)
-                st = (left - {_CALLER}) | (st if _CALLER in left else frozenset())
+                st = (left - {_CALLER, _CALLER + _SUBMIT}) | (st if _CALLER in left else frozenset()) \
+                    | (self.submitted(st) if _CALLER + _SUBMIT in left else frozenset())
             elif x.group(1) in ISSUE_MARKS:
-                ops = sorted(st - {"", _CALLER})
+                ops = sorted(y for y in st if y.rstrip(_SUBMIT) not in ("", _CALLER))
                 if ops:
-                    f = self.found.setdefault(pos, [ops[0], False])
-                    f[1] |= len(ops) == len(st)  # on every path of this visit
+                    f = self.found.setdefault(pos, [ops[0].rstrip(_SUBMIT), False])
+                    # on every path of this visit, and the mark does not follow a submission of its own
+                    f[1] |= len(ops) == len(st) and not any(y.endswith(_SUBMIT) for y in ops)
             elif x.group(1).endswith("_IF") or x.group(1) == "CTAMAP_PHASE_FIRST":  # may not read the timer
                 st |= {""}
             elif x.group(1) not in _NO_READ:
@@ -415,8 +483,44 @@ class _SyncFlow:
             e = self.end(self.paren(m.end(), b)[1] + 1, b)
             n = self.skip(e, b)
             return self.end(n + 4, b) if m.group(1) == "if" and re.match(r"else\b", s[n:n + 5]) else e
-        e = s.find(";", self.end(m.end(), b) if m and m.group(1) == "do" else k)
-        return b if e < 0 or e >= b else e + 1
+        e = self.end(m.end(), b) if m and m.group(1) == "do" else k
+        while e < b and s[e] != ";":  # not the ";" of a lambda's body
+            close = _match(s, e, s[e], ")" if s[e] == "(" else "}") if s[e] in "({" else e
+            e = b if close < 0 else close + 1
+        return min(e + 1, b)
+
+    def runs(self, p: int, q: int, end: int) -> bool:
+        """The loop with this header runs at least once: its first test is on numbers known here, or there is none. Not
+        with a goto in its body, which can leave before the mark: where it goes is not followed."""
+        head = self.s[p + 1:q]
+        if re.search(r"\bgoto\b", self.s[q:end]):
+            return False
+        if head.strip() in ("true", "1") or re.fullmatch(r"[^;]*;\s*;[^;]*", head):
+            return True
+        m = re.match(r"[^;=,]*?(\w+)\s*=\s*(\w+)\s*;\s*(\w+)\s*(<=|>=|<|>|!=)\s*(\w+)\s*;", head)
+        if not m or m.group(1) != m.group(3):
+            return False
+
+        def value(v):
+            if re.fullmatch(r"\d+[uUlL]*", v):
+                return int(v.rstrip("uUlL"))
+            number, lo, hi = self.constants.get(v, (None, 0, 0))
+            return number if lo <= p < hi else None
+
+        x, y = map(value, m.group(2, 5))
+        if x is None or y is None:
+            return False
+        return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "!=": x != y}[m.group(4)]
+
+    def lambda_body(self, k: int, b: int) -> tuple:
+        """(start, end) between the braces of the next lambda in s[k:b], or (b, b)."""
+        for m in _CAPTURE.finditer(self.s, k, b):
+            close = _match(self.s, m.end(), "(", ")") if self.s[m.end():m.end() + 1] == "(" else m.end() - 1
+            body = _SPECIFIERS.match(self.s, close + 1, b) if close >= 0 else None
+            end = _match(self.s, body.end() - 1, "{", "}") if body else -1
+            if 0 <= end < b:
+                return body.end(), end
+        return b, b
 
     def paren(self, k: int, b: int) -> tuple:
         p = self.s.find("(", k)
@@ -439,6 +543,10 @@ class _SyncFlow:
         s, k = self.s, a
         while k < b:
             m = _FLOW.search(s, k, b)
+            p, q = self.lambda_body(k, b)
+            if p < (m.start() if m else b):  # read where it is written; its return ends the lambda only
+                st, k = self.function(p, q, self.events(k, p, st)), q + 1
+                continue
             if not m:
                 return self.events(k, b, st)
             st, word = self.events(k, m.start(), st), m.group(1)
@@ -455,11 +563,11 @@ class _SyncFlow:
             elif word in ("for", "while"):
                 p, q = self.paren(m.end(), b)
                 k = self.end(q + 1, b)
-                st = self.loop(st, (p, q), (min(q + 1, b), k), False)
+                st = self.loop(st, (p, q), (min(q + 1, b), k), self.runs(p, q, k))
             elif word == "do":
                 e = self.end(m.end(), b)
                 p, q = self.paren(e, b)
-                st = self.loop(st, (p, q), (m.end(), e), True)
+                st = self.loop(st, (p, q), (m.end(), e), not re.search(r"\bgoto\b", s[m.end():e]))
                 k = q + 1
             elif word == "switch":
                 p, q = self.paren(m.end(), b)

@@ -1066,8 +1066,10 @@ def render_phases(d: Mapping) -> str:
     if any(r.get("issue") or r.get("prev_issue") for r in d["rows"]):
         L.append("stamps: " + MI.ISSUE_NOTE)
     if vs and vs.get("issue_differences"):
-        names = list(dict.fromkeys(f"{r['group']} {r['phase']}" for r in vs["issue_differences"]))
-        L.append("WARNING: the two maps stamped these phases differently (one at submission, one ordered): "
+        kind = {None: "ordered", "all": "at submission", "some": "some at submission"}
+        names = list(dict.fromkeys(f"{r['group']} {r['phase']} ({kind[r['issue']]}, vs {kind[r['prev_issue']]})"
+                                   for r in vs["issue_differences"]))
+        L.append("WARNING: the two maps stamped these phases differently: "
                  + ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
                  + ". Their deltas (!) and those of the phases after them do not show a change of the kernel")
     previous = (vs or {}).get("counters") or {}

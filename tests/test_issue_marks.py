@@ -180,7 +180,12 @@ def test_phase_tables_label_issue_rows_and_warn_when_the_sides_differ(tmp_path):
     assert rows_of(vs, "issue", "prev_issue")["fetch1"] == ("all", None)
     assert [r["phase"] for r in vs["vs"]["issue_differences"]] == ["fetch0", "fetch1", "fetch2"]
     text = query.render_phases(vs)
-    assert "WARNING: the two maps stamped these phases differently" in text and " fetch0*! " in text
+    assert "WARNING: the two maps stamped these phases differently: " in text and " fetch0*! " in text
+    assert "fetch0 (at submission, vs ordered)" in text
+    for r in ta["rows"]:  # some warps at submission, some ordered: neither side is "ordered"
+        r["issue"] = "some" if r["issue"] is None and r["phase"] == "fetch0" else r["issue"]
+    text = query.render_phases(query.compare_phases(tb, ta))
+    assert "fetch0 (at submission, vs some at submission), " in text and "fetch1 (at submission, vs ordered)" in text
     same = query.compare_phases(tb, tb)
     assert not same["vs"]["issue_differences"] and "WARNING" not in query.render_phases(same)
 
@@ -271,12 +276,71 @@ def test_issue_mark_after_the_previous_pass_barrier():
     ("while (n--) { if (x[0]) { __syncthreads(); break; } CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
     ("switch (n) { case 0: __syncthreads(); break; default: CTAMAP_PHASE_ISSUE(b); }", None),
     ("switch (n) { case 0: __syncthreads(); case 1: CTAMAP_PHASE_ISSUE(b); }", "W106"),
+    # new copies between the barrier and the mark: not measured, so not an error
+    ('__syncthreads(); asm volatile("cp.async.ca.shared.global [%0], [%1], 4;"); CTAMAP_PHASE_ISSUE(b);', "W106"),
+    ("__syncthreads(); ns::cp_async16(x, x + 4); ns::cp_async_commit(); CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); copy(x); CTAMAP_PHASE_ISSUE(b);", "W106"),  # submitted in a helper
+    ("sync_copy(x); CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ('asm volatile("cp.async.commit_group;"); __syncthreads(); CTAMAP_PHASE_ISSUE(b);', "E012"),
+    ('__syncthreads(); asm volatile("cp.async.commit_group;"); CTAMAP_PHASE_ISSUE(b);', "E012"),  # no copy
+    ('copy(x); asm volatile("cp.async.wait_group 0;"); CTAMAP_PHASE_ISSUE(b);', "E012"),  # the wait came last
+    ("__syncthreads(); copy(x); __syncthreads(); CTAMAP_PHASE_ISSUE(b);", "E012"),
+    ("__syncthreads(); CTAMAP_PHASE(a); copy(x); CTAMAP_PHASE_ISSUE(b);", None),
+    ("if (n) { __syncthreads(); copy(x); } else { __syncthreads(); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    # a return in a lambda leaves the lambda, not the kernel
+    ("auto f = [&](int i) { if (i) return 1; return i + 2; };\n__syncthreads(); CTAMAP_PHASE_ISSUE(b);", "E012"),
+    ("auto f = [=] __device__ (int i) mutable -> int { return i; }; __syncthreads(); CTAMAP_PHASE_ISSUE(b);", "E012"),
+    ("auto f = [&] { return 1; }; __syncthreads(); CTAMAP_PHASE(a); CTAMAP_PHASE_ISSUE(b);", None),
+    ("__syncthreads(); if (n) each([&](int i) { x[i] = 0; return; });"
+     " else CTAMAP_PHASE(a); CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); if (x[0]) { CTAMAP_END(); return; } CTAMAP_PHASE_ISSUE(b);", "E012"),  # an index is no lambda
+    # a loop with a fixed trip count runs
+    ("__syncthreads(); for (int i = 0; i < 4; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", None),
+    ("__syncthreads(); for (unsigned i = 4u; i > 0; --i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", None),
+    ("__syncthreads(); for (int i = 0; i < ROWS; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", None),
+    ("__syncthreads(); for (int i = 0; i < 0; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); for (int i = blockIdx.x; i < 4; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); for (int i = 0; i < 4; ++i) { if (x[i]) break; CTAMAP_PHASE_LAST(a); }"
+     " CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("for (int i = 0; i < 4; ++i) { CTAMAP_PHASE_LAST(a); __syncthreads(); } CTAMAP_PHASE_ISSUE(b);", "E012"),
+    # only a name that can be nothing else is a constant, and a goto can leave before the mark
+    ("__syncthreads(); for (int i = 0; i < n; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); for (int i = 0; i < LOCAL; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("constexpr int Q = 3; __syncthreads(); for (int i = 0; i < Q; ++i) { CTAMAP_PHASE_LAST(a); }"
+     " x[3] = i * Q; CTAMAP_PHASE_ISSUE(b);", None),
+    *[(f"constexpr int Q = 3; {{ {other} __syncthreads(); for (int i = 0; i < Q; ++i) {{ CTAMAP_PHASE_LAST(a); }}"
+       " CTAMAP_PHASE_ISSUE(b); }", "W106") for other in (
+        "int Q = n;", "int c = 1, Q = n;", "int c, Q;", "const int& Q = n;", "auto [c, Q] = two(n);",
+        "auto [Q, c] = two(n);",
+        "int Q{n};", "int Q(n);", "unsigned\n Q = n;", "\n#define Q n\n")],
+    ("__syncthreads(); for (int i = 0; i < 4; ++i) { if (x[i]) goto out; CTAMAP_PHASE_LAST(a); } out:"
+     " CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); while (true) { if (x[0]) goto out; CTAMAP_PHASE_LAST(a); } out: CTAMAP_PHASE_ISSUE(b);", "W106"),
+    ("__syncthreads(); do { if (x[0]) goto out; CTAMAP_PHASE_LAST(a); } while (--n); out:"
+     " CTAMAP_PHASE_ISSUE(b);", "W106"),
+    # a name or a string that only looks like a submission leaves the error an error
+    ("__syncthreads(); cp_async_done(x); CTAMAP_PHASE_ISSUE(b);", "E012"),
+    ("__syncthreads(); my_cp_async16(x); CTAMAP_PHASE_ISSUE(b);", "E012"),
+    ('__syncthreads(); printf("cp.async.cg.shared.global"); CTAMAP_PHASE_ISSUE(b);', "E012"),
+    ("__syncthreads(); cp_async4(x); CTAMAP_PHASE_ISSUE(b);", "E012"),  # defined here, and it copies nothing
+    ('__syncthreads(); asm volatile("cp.async.bulk.tensor.2d.shared.global::cluster [%0];");'
+     " CTAMAP_PHASE_ISSUE(b);", "W106"),
+    *[(f'__syncthreads(); asm volatile("{op} [%0];"); CTAMAP_PHASE_ISSUE(b);', code) for op, code in (
+        ("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes", "W106"),
+        ("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes", "W106"),
+        ("cp.async.bulk.prefetch.L2.global", "E012"), ("cp.async.commit_group", "E012"))],
+    ("__syncthreads(); while (true) { CTAMAP_PHASE_LAST(a); if (x[0]) break; } CTAMAP_PHASE_ISSUE(b);", None),
     ("__syncthreads();\n#if defined(X)\nCTAMAP_PHASE(a);\n#endif\nCTAMAP_PHASE_ISSUE(b);", None)])
 def test_issue_mark_follows_branches_and_helpers(body, code):
     src = KERNEL.replace("__global__", """__device__ void h(float* x CTAMAP_FWD_PARAM) { __syncthreads(); CTAMAP_PHASE(a); }
 __device__ void late(float* x CTAMAP_FWD_PARAM) { CTAMAP_PHASE(a); __syncthreads(); }
 __device__ void early(float* x CTAMAP_FWD_PARAM) { __syncthreads(); if (x[0]) return; CTAMAP_PHASE(a); }
 __device__ void plain(float* x) { x[0] = 1; }
+constexpr int ROWS = 8;
+__device__ void consts(float* x) { constexpr int n = 4; constexpr int LOCAL = 4; x[0] = n + LOCAL; }
+__device__ void cp_async4(float* x) { x[0] = 1; }
+__device__ void copy(float* x) { asm volatile("cp.async.cg.shared.global [%%0], [%%1], 16;" :: "r"(x)); }
+__device__ void sync_copy(float* x) { __syncthreads(); copy(x); }
 __global__""") % body
     assert [f.code for f in check_cuda(src).findings if f.code in ("E012", "W106")] == ([code] if code else [])
 
@@ -284,6 +348,8 @@ __global__""") % body
 def test_issue_mark_in_a_device_helper_is_checked():
     src = "CTAMAP_PHASES(a);\n__device__ void h(float* x CTAMAP_FWD_PARAM) { __syncthreads(); CTAMAP_PHASE_ISSUE(a); }"
     assert [f.code for f in check_cuda(src).findings] == ["E012"]
+    lam = src.replace("{ __sync", "{ auto f = [&] { return x[0]; }; __sync")
+    assert lam != src and [f.code for f in check_cuda(lam).findings] == ["E012"]
 
 
 def test_issue_marks_follow_the_loop_and_name_rules():
@@ -295,3 +361,14 @@ def test_issue_marks_follow_the_loop_and_name_rules():
     CTAMAP_LOOP_END(); CTAMAP_END(); }'''
     assert not check_cuda(src).findings
     assert "disagree" in check_cuda(src.replace("CTAMAP_ITER_ISSUE(fetch);", "")).findings[0].msg
+
+
+def test_a_template_argument_is_not_the_constant_of_another_function():
+    src = """CTAMAP_PHASES(a, b);
+__device__ void f(float* x) { constexpr int M = 8; x[M] = 0; }
+template <int M> __global__ void k(float* x CTAMAP_PARAM) { CTAMAP_START(); __syncthreads();
+for (int i = 0; i < M; ++i) { CTAMAP_PHASE_LAST(a); } CTAMAP_PHASE_ISSUE(b); CTAMAP_END(); }"""
+    assert [f.code for f in check_cuda(src).findings] == ["W106"]
+    assert [f.code for f in check_cuda(src.replace("template <int M> ", "")).findings] == ["W106"]  # out of scope
+    shared = src.replace("template <int M> ", "").replace("{ constexpr int M = 8; x[M]", "{ x[M]")
+    assert not check_cuda("namespace n { constexpr int M = 8; }\n" + shared).findings
