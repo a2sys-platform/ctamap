@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from synth import BASE, ctamap1
+from synth import BASE, cta1, ctamap1
 
 from ctamap import pair, passes, profile
 from ctamap.cli import main
@@ -134,7 +134,7 @@ def test_times_come_from_the_light_and_shares_from_the_ordered_capture(tmp_path,
         assert got == {"waited": 0, "load": 25, "mma": 50, "end": 25}
     # the slowed time is in neither output
     assert "12.0" not in text and "12.0" not in (run / "pair.json").read_text()
-    assert "off by up to about 22 points" in text and "WARNING" not in text
+    assert "off by up to about 18 points" in text and "WARNING" not in text
     assert d["step"]["light_us"] == 14.1 and d["step"]["normal_us"] == 14
 
 
@@ -214,6 +214,16 @@ def test_weak_evidence_is_said(tmp_path):
     assert "normal_us" not in doc["devices"][0]["kernels"][0]
 
 
+def test_marks_that_make_another_kernel_are_said(tmp_path):
+    captures(tmp_path, ordered=dict(noise=9_000, prep=5_400), reference=False)
+    doc = pair.join(tmp_path)
+    text = pair.render(doc)
+    assert ": the ordered marks add 1" in text and "a much slower kernel. Use fewer marks" in text
+    assert "prep_kernel: no marks, and its own time still moved by +0.0 % (light) and +8.0 % (ordered)" in text
+    o = doc["devices"][0]["launches"][1]["ordered_overhead_pct"]
+    assert o > 100 and f"off by up to about {100 * o / (100 + o):.0f} points" in text
+
+
 def test_a_light_capture_that_is_not_light_enough_is_said(tmp_path):
     captures(tmp_path, light=dict(noise=900))
     assert any("take its time from the normal build" in w for w in pair.join(tmp_path)["devices"][0]["warnings"])
@@ -235,6 +245,38 @@ def test_steps_without_a_graph_and_a_layout_of_the_stamped_launch_only(tmp_path)
         lay.save_raw(str(tmp_path / f"1-{which}/step.raw.json"), raw(lay, which), {"meta": {"key": "B1"}})
     prep, gemm = pair.join(tmp_path)["devices"][0]["launches"]
     assert gemm["stamped"] and gemm["phases"] and not prep["stamped"]
+
+
+def test_a_triton_kernel_has_times_but_no_phases(tmp_path):
+    tri = Slot("prep", kind="prep_kernel", grid=(4, 1, 1), fmt="cta1")
+    captures(tmp_path)
+    for which in ("light", "ordered"):
+        lay = Layout((tri, layout_for(which).slots[1]))
+        raw = words(lay, which)
+        raw[: lay.offsets[1]] = cta1(lay, {(0, c): (c, 0, 0, 0, 900) for c in range(4)})[: lay.offsets[1]]
+        lay.save_raw(str(tmp_path / f"1-{which}/step.raw.json"), raw, {"meta": {"key": "B1"}})
+    (d,) = pair.join(tmp_path)["devices"]
+    assert [(k["label"] == k["kernel"], k["names"]) for k in d["kernels"]] == [(True, ["prep"]), (True, ["gemm"])]
+    assert d["launches"][0]["stamped"] and not d["launches"][0]["phases"] and d["launches"][1]["phases"]
+    assert not any("not ordered" in w for w in d["warnings"])
+
+
+def test_each_gpu_is_joined_with_its_own_records(tmp_path):
+    captures(tmp_path)
+    for run in tmp_path.iterdir():
+        doc = json.loads((run / "kernels-9.json").read_text())
+        doc["records"] += [[*r[:5], 1, *r[6:]] for r in doc["records"]]
+        (run / "kernels-9.json").write_text(json.dumps(doc))
+    with pytest.raises(pair.Mismatch, match="does not say its GPU"):
+        pair.join(tmp_path)
+    for run in tmp_path.glob("*-[lo]*"):
+        raw = json.loads((run / "step.raw.json").read_text())
+        for gpu in (0, 1):
+            raw["meta"]["device"] = gpu
+            (run / f"{gpu}.raw.json").write_text(json.dumps(raw))
+        (run / "step.raw.json").unlink()
+    devices = pair.join(tmp_path)["devices"]
+    assert [(d["device"], d["launches"][1]["light_us"]) for d in devices] == [(0, 10.1), (1, 10.1)]
 
 
 def test_two_launches_need_two_slots(tmp_path):

@@ -26,6 +26,7 @@ from typing import Mapping, Optional, Sequence
 from .passes import ENV, PASSES
 from .perturb import DEFAULT_THRESHOLD_PCT
 
+OTHER_KERNEL_PCT = 50  # ordered marks that add more than this: the shares are those of another, slower kernel
 MIN_STEPS = 10  # fewer steps per capture: the medians are not worth a percentage
 COMM = ("sent", "wait", "received")  # named marks that stay at Level 1
 
@@ -228,8 +229,10 @@ def check_light(capture: Capture, found: list) -> None:
         for j in at:
             slot = st.layout.slots[j]
             warps = [w for c in st.ctas[j] for w in c.warps]
-            if not warps:
+            if not st.ctas[j]:
                 raise Mismatch(f"{capture}: {slot.name} ({name}) recorded nothing")
+            if slot.fmt == "cta1":  # Triton: Level 1 of the whole CTA in every build
+                continue
             marked = {slot.all_phases[k] for w in warps for k in range(4, len(w.t)) if w.t[k] is not None} - set(COMM)
             marked |= {slot.all_phases[k] for w in warps for k, *_ in w.acc}
             if slot.warps != 1 or marked:
@@ -428,7 +431,7 @@ def join_device(captures: Sequence[Capture], device: int, devices: int, threshol
                 lost = slot.ctas - len(st.ctas[j])
                 if lost:
                     warnings.append(f"{c}: {slot.name}: {lost} of {slot.ctas} CTAs wrote no record")
-                if not st.phase_clocks[j].startswith("globaltimer_"):
+                if slot.fmt != "cta1" and not st.phase_clocks[j].startswith("globaltimer_"):
                     warnings.append(f"{c}: {slot.name}: its marks are not ordered ({st.phase_clocks[j]})")
                 issue[i] |= set(st.issue_phases[j])
                 warps[i] = slot.warps
@@ -471,6 +474,11 @@ def join_device(captures: Sequence[Capture], device: int, devices: int, threshol
     for i, r in enumerate(first):
         groups[(r["name"], tuple(r["grid"]), tuple(r["block"]), i in names, warps.get(i))].append(i)
     kernels = [describe(launches) for launches in groups.values()]
+    for k, launches in zip(kernels, groups.values()):  # a name that tells two rows of one kernel apart
+        k["names"] = list(dict.fromkeys(names[i] for i in launches if i in names))
+        twins = [x for x in kernels if x["kernel"] == k["kernel"]]
+        which = k["names"][0] if len(k["names"]) == 1 else "x".join(map(str, k["grid"]))
+        k["label"] = k["kernel"] if len(twins) == 1 else f"{k['kernel']} [{which}]"
     step = _row([0], spans, {})
     for key in ("phases", "launches", "normal_own_us", "light_own_us"):
         step.pop(key, None)
@@ -487,12 +495,23 @@ def join_device(captures: Sequence[Capture], device: int, devices: int, threshol
     for k in kernels:
         if k["stamped"] and abs(k.get("light_overhead_pct") or 0) > threshold_pct:
             warnings.append(
-                f"{k['kernel']}: the light marks alone move it by {k['light_overhead_pct']:+.1f} %; "
+                f"{k['label']}: the light marks alone move it by {k['light_overhead_pct']:+.1f} %; "
                 "take its time from the normal build"
+            )
+        if k["stamped"] and (k.get("ordered_overhead_pct") or 0) > OTHER_KERNEL_PCT:
+            warnings.append(
+                f"{k['label']}: the ordered marks add {k['ordered_overhead_pct']:.0f} %, so its phase shares are those "
+                "of a much slower kernel. Use fewer marks: none in every pass of a short loop"
+            )
+        moved = [k.get(f"{w}_overhead_pct") or 0 for w in ("light", "ordered")]
+        if not k["stamped"] and max(map(abs, moved)) > threshold_pct:
+            warnings.append(
+                f"{k['label']}: no marks, and its own time still moved by {moved[0]:+.1f} % (light) "
+                f"and {moved[1]:+.1f} % (ordered): the marked launches around it change it. Take its time from the normal build"
             )
         if k.get("issue_phases"):
             warnings.append(
-                f"{k['kernel']}: {', '.join(k['issue_phases'])} ends at submission (ISSUE marks), not at completion"
+                f"{k['label']}: {', '.join(k['issue_phases'])} ends at submission (ISSUE marks), not at completion"
             )
     if noise is not None and noise > threshold_pct:
         warnings.append(
@@ -598,7 +617,7 @@ def render(doc: Mapping, top: int = 30) -> str:
         ]
         kernels = sorted(d["kernels"], key=lambda k: -k["light_own_us"])
         early = any(abs(k["light_us"] - k["light_own_us"]) > 0.02 * k["light_us"] for k in kernels)
-        W = max([6, *(len(k["kernel"]) for k in kernels[:top])])
+        W = max([6, *(len(k["label"]) for k in kernels[:top])])
         L += [
             "",
             "  µs of all launches of a kernel in one step"
@@ -611,10 +630,10 @@ def render(doc: Mapping, top: int = 30) -> str:
         for k in kernels[:top]:
             normal = k.get("normal_own_us" if early else "normal_us")
             L.append(
-                f"  {k['kernel']:<{W}} {k['launches']:>4} {us(k['light_us']):>9}"
+                f"  {k['label']:<{W}} {k['launches']:>4} {us(k['light_us']):>9}"
                 + (f" {us(k['light_own_us']):>9}" if early else "")
                 + (f" {us(normal):>9}" if "normal_us" in s else "")
-                + (f"  {over(k, 'light'):<22} {over(k, 'ordered'):<22}" if k["stamped"] else "  no marks")
+                + f"  {over(k, 'light'):<22} {over(k, 'ordered'):<22}{'' if k['stamped'] else ' no marks'}"
             )
         if len(kernels) > top:
             L.append(f"  {len(kernels) - top} more in the JSON")
@@ -623,12 +642,16 @@ def render(doc: Mapping, top: int = 30) -> str:
                 continue
             L += [
                 "",
-                f"  {k['kernel']}: share of its recorded warps' time ({k['recorded_warps']} of {k['warps_per_cta']} per CTA), "
+                f"  {k['label']}: share of its recorded warps' time "
+                f"({k['recorded_warps']} of {k['warps_per_cta']} per CTA), "
                 "from the ordered capture",
             ]
             o = k.get("ordered_overhead_pct")
             if o is not None and o > doc["threshold_pct"]:
-                L.append(f"    its marks added {o:.1f} %, not evenly: a share can be off by up to about {o:.0f} points")
+                L.append(
+                    f"    its marks added {o:.1f} %, not evenly: a share can be off by up to about "
+                    f"{100 * o / (100 + o):.0f} points"  # all of the added time in one phase
+                )
             for role in dict.fromkeys(p["role"] for p in k["phases"]):
                 cells = []
                 for p in (p for p in k["phases"] if p["role"] == role):

@@ -104,12 +104,14 @@ launches, and `meta.key` / `meta.inputs`. It also refuses an incomplete capture,
 normal capture with records, and an ordered one without phases. It warns when
 
 - the light marks alone move a kernel by more than 5 %: take its time from the normal build;
-- launches without marks moved by more than 5 %: the GPU was not quiet or the work differed;
+- a launch without marks moved by more than 5 %: the marked ones around it change it. If all of them moved, the GPU was
+  not quiet or the work differed;
+- the ordered marks add more than 50 %: the shares are those of another, slower kernel. Use fewer marks;
 - the raw files do not name their input. CUPTI does not show kernel arguments, so a different input with the same grids
   goes unnoticed. Put whatever decides the work into `meta.key` or `meta.inputs`.
 
 Two limits. The shares come from one step per round, the last one saved. And an overhead of 20 % is not spread evenly, so
-a share can be off by up to about 20 points; the text says so.
+a share can be off by up to about 17 points (all of the added time in one phase); the text gives the number.
 
 If you build the CUDA graph yourself and type its edges from what a kernel touches before `griddepcontrol.wait`: the stamped
 build reads its stamp buffer before the wait. Declare the buffer as an input that no node writes. Otherwise the edge into

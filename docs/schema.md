@@ -206,7 +206,7 @@ A list, one per source: `path`, `ok`, `kernels`, `levels` (kernel -> 0..3), `fin
 ## `ctamap.pair/1` - `ctamap pair --json`
 
 `rounds`, `captures` (folder names), `threshold_pct`, `warnings`, and per GPU in `devices`: `steps` (matched steps per
-capture), `step`, `kernels` (launches of one kernel with one grid and block added up), `launches` (one by one, in issue
+capture), `step`, `kernels` (launches of one kernel with one grid and block added up; `label` is unique, `names` are the slots), `launches` (one by one, in issue
 order), `unstamped_change_pct` (median change of launches without marks: the noise), `warnings`.
 
 - Times in µs per step: `time_us` = `light_us` from the light capture, `normal_us` from the normal build; `*_own_us`
