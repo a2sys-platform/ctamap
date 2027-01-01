@@ -15,6 +15,7 @@ input can change puts it into the raw file's ``meta`` (``key``, ``inputs``), whi
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import re
@@ -623,7 +624,7 @@ def render(doc: Mapping, top: int = 30) -> str:
             L += [
                 "",
                 f"  {k['kernel']}: share of its recorded warps' time ({k['recorded_warps']} of {k['warps_per_cta']} per CTA), "
-                f"from the ordered capture",
+                "from the ordered capture",
             ]
             o = k.get("ordered_overhead_pct")
             if o is not None and o > doc["threshold_pct"]:
@@ -691,7 +692,8 @@ def run_pair(
     for r in range(rounds):
         for which in passes if r % 2 == 0 else passes[::-1]:
             folder = run / f"{r + 1}-{which}"
-            code = run_profile(cmd, str(folder), build=False, env={ENV: which}, **profile)
+            with redirect_stdout(sys.stderr):  # stdout is for the joined result
+                code = run_profile(cmd, str(folder), build=False, env={ENV: which}, stdout=sys.stderr, **profile)
             if code:
                 print(f"ctamap pair: the {which} capture of round {r + 1} failed, see {folder}", file=sys.stderr)
                 return code

@@ -28,8 +28,23 @@ kernel runs with less overhead. The capture cannot separate them. So quote share
 from, and never mix the two builds in one comparison.
 
 For kernels this short, take times from the unstamped build or a Level 1 CTA-mode capture, and phase shares from a
-second capture with all marks ordered. CTA mode records warp 0 only. Join the two per kernel, not per CTA: in three of
+second capture with all marks ordered. `ctamap pair` does this (docs/collecting.md). CTA mode records warp 0 only. Join the two per kernel, not per CTA: in three of
 the four cases, two launches named the same last CTA at most 19 % of the time, even with the same build.
+
+### One mark per build
+
+Same kernels, 2027-01-02, job `673c772b`, 16 interleaved rounds of 20. The cost comes from the marks being in the loop's
+code, not from how often they run, so one could build the kernel once per mark and join the boundaries. Added kernel
+time at 4K / 153.6K:
+
+| marks in the build | ratio-2 kernel | block-score kernel |
+|---|---|---|
+| all | 19.1 / 16.7 % | 21.3 / 18.0 % |
+| one mark of the loop (five builds: least to most) | 11.3-13.4 / 7.5-9.9 % | 10.9-13.7 / 6.5-11.0 % |
+| no named mark (Level 1) | 6.1 / 3.1 % | 5.1 / 3.7 % |
+
+One mark alone costs about half of all of them, and no such build gets below 5 %. It would also take one capture per
+mark, with the boundaries of a warp coming from different launches. Not added.
 
 ### Marking fewer passes, warps or CTAs
 

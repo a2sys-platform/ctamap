@@ -2,10 +2,14 @@
 
 All notable changes are listed here. Versions follow semantic versioning; schemas are versioned separately
 (`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
-`ctamap.phases/1`, `ctamap.comm/1`).
+`ctamap.phases/1`, `ctamap.comm/1`, `ctamap.pair/1`).
 
 ## Unreleased (branch comm-handoff)
 
+- **`ctamap pair`** (#31): runs a command once per capture (normal build, light marks, ordered marks) and joins them per
+  launch: times from the light capture, phase shares from the ordered one, measured overhead of both (`ctamap.pair/1`).
+  Captures of different steps are refused. Programs follow `CTAMAP_PASS` through `nvrtc.Kernel`, `Session` or the new
+  `ctamap.passes`. GPU check `tests/gpu/pair_step.py`, `run_gpu.sh pair`.
 - **One CUPTI per process** (#24): the collectors take the CUPTI wheel that PyTorch loads before the CUDA toolkit's copy.
   Two copies made a profiled server fail to start or exit. If a second copy is loaded anyway, the native collector refuses,
   names both libraries, and the profiled program keeps running. `CUPTI_HOME`, when set, is the only place searched, and an

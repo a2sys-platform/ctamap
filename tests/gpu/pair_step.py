@@ -88,21 +88,9 @@ def program(how, steps, ctas):
     until(run / f"done-{os.getpid()}")
 
 
-def pair(out, *args):
-    cmd = [
-        sys.executable,
-        "-m",
-        "ctamap.cli",
-        "pair",
-        "-o",
-        str(out),
-        "--manual",
-        "--wait",
-        "--",
-        sys.executable,
-        __file__,
-        *args,
-    ]
+def pair(out, *args, options=()):
+    cmd = [sys.executable, "-m", "ctamap.cli", "pair", "-o", str(out), "--manual", "--wait", *options]
+    cmd += ["--", sys.executable, __file__, *args]
     done = subprocess.run(cmd, capture_output=True, text=True)
     print(done.stdout[-6000:], done.stderr[-2500:], flush=True)
     return done
@@ -111,11 +99,13 @@ def pair(out, *args):
 def main(out):
     ok = True
     for how in ("graph", "plain"):
-        done = pair(out / how, "--step", how)
+        done = pair(out / how, "--step", how, options=["--json"] if how == "plain" else [])
         ok &= done.returncode == 0
         if done.returncode:
             continue
         (d,) = json.loads((out / how / "pair.json").read_text())["devices"]
+        if how == "plain":
+            ok &= json.loads(done.stdout)["schema"] == "ctamap.pair/1"  # nothing else on stdout
         by = {k["name"]: k for k in d["launches"] if k["name"]}
         print(
             "RES",

@@ -44,6 +44,8 @@ For a slow-starting engine, use `--arm-when <ready-file>` instead of guessing a 
 contains GPU/process/stream lanes and links to step critical-path and CTA/warp details. `profile.json` records
 collector completion and failures; a partial capture is not reported as complete. In-kernel marks use the installed
 header: no profiler source needs to be copied into the engine.
+For kernel times and phase shares of the same step, `ctamap pair -o DIR -- <command>` takes a light and an ordered
+capture, joins them per kernel and states the overhead of both (docs/collecting.md).
 For simultaneous compute/HBM samples, add `--counter-devices 0` (or `0 1 ...`) and use a short
 window, for example `--window-ms 50 --counter-interval-ns 2000`. `--counter-focus tensor` (default)
 prioritizes Tensor activity; `--counter-focus fma` prioritizes full FMA activity. On H100 these two

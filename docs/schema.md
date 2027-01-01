@@ -203,6 +203,19 @@ A list, one per source: `path`, `ok`, `kernels`, `levels` (kernel -> 0..3), `fin
 `message`; `E...` errors, `W...` warnings), `build` (with `--build` / `--sass`: per kernel `regs`, `static_smem`,
 `local_bytes`, `occupancy` as [normal, stamped], `occupancy_changed`, `smem_changed`, `spill_stores`; `off_identity`).
 
+## `ctamap.pair/1` - `ctamap pair --json`
+
+`rounds`, `captures` (folder names), `threshold_pct`, `warnings`, and per GPU in `devices`: `steps` (matched steps per
+capture), `step`, `kernels` (launches of one kernel with one grid and block added up), `launches` (one by one, in issue
+order), `unstamped_change_pct` (median change of launches without marks: the noise), `warnings`.
+
+- Times in µs per step: `time_us` = `light_us` from the light capture, `normal_us` from the normal build; `*_own_us`
+  counts from the end of the launches it waits for. Every value is a median over steps, then over rounds.
+- `light_overhead_pct`, `ordered_overhead_pct`: change of the own time against `overhead_basis`; `*_rounds` per round.
+  The ordered capture's times are not in the document.
+- `phases`: `role`, `phase`, `share_pct` of the time of the recorded `warps` in the ordered capture, `share_pct_rounds`;
+  `accumulated` phases overlap the others. Per role, the others add up to 100. `issue_phases` ended at submission.
+
 ## `ctamap.raw/1` - `Session.save_raw`
 
 `layout` (`slots`: `name`, `kind`, `grid`, `warps`, `phases`, `roles`, `stamped`, `fmt`; `align_words`; optional

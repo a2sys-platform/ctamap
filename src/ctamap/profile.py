@@ -156,7 +156,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 build: bool = True, max_s: float = 0.0, collector: str = "native",
                 counter_devices=(), counter_interval_ns: int = 20000, counter_focus: str = "tensor",
                 window_activity: bool = False, counter_image_samples: int | None = None,
-                counter_windows: int = 1, env=None) -> int:
+                counter_windows: int = 1, env=None, stdout=None) -> int:
     if window_activity and (collector != "native" or not manual):
         print("ctamap profile: --window-activity requires --manual and native collection", file=sys.stderr)
         return 2
@@ -310,7 +310,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                 report["pm_worker_startup_ns"] = setup_ns - spawn_ns
         remaining()
         command_start = time.monotonic()
-        proc = subprocess.Popen(list(cmd), env=child, stdout=None if wait else log,
+        proc = subprocess.Popen(list(cmd), env=child, stdout=stdout if wait else log,
                                 stderr=subprocess.STDOUT if not wait else None, start_new_session=True)
         if not manual:
             while proc.poll() is None:
