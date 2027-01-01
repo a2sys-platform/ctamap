@@ -173,8 +173,11 @@ ordered mark closes the wait for them later. Do not use one
 
 - after `__syncthreads`, a store followed by `__threadfence`, `griddepcontrol.wait` or any other wait, unless an ordered
   mark comes first. The timer does not wait for them and can be read before they release. `ctamap check-kernel` reports
-  this as E012, or as the warning W106 if it depends on a branch, a loop that may not run or an `_IF` mark. It reads
-  the source as text: it does not see a barrier inside an included header, nor that two conditions are related.
+  this as E012, or as the warning W106 if it depends on a branch, a loop that may not run or an `_IF` mark. It is also
+  only W106 when new `cp.async` copies are submitted between the barrier and the mark: no measurement shows yet that
+  this order is wrong. It reads the source as text: it does not see a barrier inside an included header, nor that two
+  conditions are related. It takes a loop as running at least once if its first test is on numbers written in the
+  header or in a `constexpr` of the same file.
 - to end a phase whose duration you will quote, or to compare a phase with a capture that used an ordered mark there.
 
 There is no ISSUE form of `START`, `WAITED`, `MAIN` and `END`, so CTA times, the walked path and Level 1 results do not

@@ -25,7 +25,8 @@ Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
   W103  a mark under a lane-divergent condition (marks are warp-collective; it records only if lane L takes it)
   W104  more than 6 named phases used by one kernel (keep 3-5 coarse phases)
   W105  CTAMAP_WAITED() is not the statement right after the wait
-  W106  E012 on some paths only: the barrier or the ordered mark is in a branch, a loop that may not run, or an _IF mark
+  W106  E012 on some paths only (the barrier or the ordered mark is in a branch, a loop that may not run, or an _IF
+        mark), or with a cp.async submission between the barrier and the mark (not measured yet)
 
 CuTe DSL (``.py``): the same rules on ``@cute.kernel`` functions that call a ``ctamap.cute.Stamp``.
 
@@ -52,6 +53,9 @@ WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(",
 SYNC_PATTERNS = (*WAIT_PATTERNS, r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*\(", r"\bbar(?:rier)?\.(?:cta\.)?(?:sync|red|arrive\.wait)",
                  r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
                  r"\bcuda::(?:std::)?atomic_thread_fence")
+# asynchronous copies handed to the hardware (not their commit or wait)
+SUBMIT_PATTERNS = (r"\bcp\.async\.(?!(?:bulk\.)?(?:commit_group|wait_))",
+                   r"\bcp_async(?!\w*(?:commit|wait))\w*\s*(?:<[^<>;]*>)?\s*\(")
 ISSUE_MARKS = ("CTAMAP_PHASE_ISSUE", "CTAMAP_ITER_ISSUE")
 DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|%\s*32\b|&\s*31\b|"
                        r"\bthread_rank\(\)\s*==")  # threadIdx.x < N is the usual (warp-uniform) warpgroup split
@@ -333,13 +337,18 @@ def _marks(s: str, a: int, b: int) -> list:
 
 
 _FLOW = re.compile(r"\b(if|for|while|do|switch|return|break|continue|case|default)\b")
+_CAPTURE = re.compile(r"(?<![\w\])])\[[^\[\]]*\]\s*(?:__(?:device|host|forceinline)__\s*)*")  # not an index
+_SPECIFIERS = re.compile(r"\s*(?:(?:mutable|constexpr|noexcept|__(?:device|host|forceinline)__)\s*)*"
+                         r"(?:->[\w:<>,*&\s]+)?\{")
 _NO_READ = ("CTAMAP_ROLE", "CTAMAP_LOOP_BEGIN", "CTAMAP_LOOP_END", "CTAMAP_ITERATION")  # LOOP_END reads only on overflow
 _CALLER = "\0"  # state at a helper's entry: whatever its caller had
+_SUBMIT = "\1"  # ends a state: asynchronous copies were submitted after that operation
 
 
 class _SyncFlow:
     """Which barrier / fence / wait can still be without an ordered mark when an ISSUE mark runs. A state is the set of
-    possible last events: "" (an ordered mark, or nothing yet) or the name of an operation; an empty set is unreachable.
+    possible last events: "" (an ordered mark, or nothing yet) or the name of an operation, with _SUBMIT at the end when
+    a copy was submitted after it; an empty set is unreachable.
     Branches join, a loop body runs twice (first pass, later pass), a helper contributes what it leaves behind."""
 
     def __init__(self, s: str, text: str, funcs: list):
@@ -354,43 +363,56 @@ class _SyncFlow:
             if kind == "device":
                 self.helpers.setdefault(name, []).append((a + 1, b))
         self.sync = re.compile("|".join(SYNC_PATTERNS))
+        self.submit = re.compile("|".join(SUBMIT_PATTERNS))
         self.call = re.compile(r"\b(" + "|".join(map(re.escape, self.helpers)) + r")\s*\(") if self.helpers else None
         self.left: dict = {}
         self.found: dict = {}  # mark position -> [operation, certain]
+        values = re.findall(r"\bconstexpr\b[\w\s]*?\b(\w+)\s*=\s*(\d+)[uUlL]*\s*;", s)  # names of fixed trip counts
+        self.constants = {name: int(v) for name, v in values if [n for n, _ in values].count(name) == 1}
 
-    def function(self, a: int, b: int, entry: str = "") -> frozenset:
+    def function(self, a: int, b: int, entry=frozenset({""})) -> frozenset:
         """The state after s[a:b], over the end and every return."""
         outer = getattr(self, "exits", None), getattr(self, "jumps", None)
         self.exits, self.jumps = set(), []
-        out = self.block(a, b, frozenset({entry})) | self.exits
+        out = self.block(a, b, entry) | self.exits
         self.exits, self.jumps = outer
         return frozenset(out)
 
     def helper(self, name: str) -> frozenset:
         if name not in self.left:
             self.left[name] = frozenset({_CALLER})  # recursion: no effect
-            out = frozenset().union(*(self.function(a, b, _CALLER) for a, b in self.helpers[name]))
-            self.left[name] = frozenset(x if x in ("", _CALLER) else name for x in out)
+            out = frozenset().union(*(self.function(a, b, frozenset({_CALLER})) for a, b in self.helpers[name]))
+            self.left[name] = frozenset(
+                x if x.rstrip(_SUBMIT) in ("", _CALLER) else name + _SUBMIT * x.endswith(_SUBMIT) for x in out)
         return self.left[name]
+
+    @staticmethod
+    def submitted(st: frozenset) -> frozenset:
+        return frozenset(x and x.rstrip(_SUBMIT) + _SUBMIT for x in st)
 
     def events(self, a: int, b: int, st: frozenset) -> frozenset:
         """Straight-line code."""
         ev = [(m.start(), "mark", m) for m in _marks(self.s, a, b)]
         ev += [(m.start(), "sync", " ".join(m.group().split()).rstrip("( ")) for m in self.sync.finditer(self.text, a, b)]
+        ev += [(m.start(), "submit", None) for m in self.submit.finditer(self.text, a, b)]
         ev += [(m.start(), "call", m.group(1)) for m in self.call.finditer(self.s, a, b)] if self.call else []
         for pos, kind, x in sorted(ev, key=lambda e: e[0]):
             if not st:
                 break
             if kind == "sync":
                 st = frozenset({x})
+            elif kind == "submit":
+                st = self.submitted(st)
             elif kind == "call":
                 left = self.helper(x)
-                st = (left - {_CALLER}) | (st if _CALLER in left else frozenset())
+                st = (left - {_CALLER, _CALLER + _SUBMIT}) | (st if _CALLER in left else frozenset()) \
+                    | (self.submitted(st) if _CALLER + _SUBMIT in left else frozenset())
             elif x.group(1) in ISSUE_MARKS:
-                ops = sorted(st - {"", _CALLER})
+                ops = sorted(y for y in st if y.rstrip(_SUBMIT) not in ("", _CALLER))
                 if ops:
-                    f = self.found.setdefault(pos, [ops[0], False])
-                    f[1] |= len(ops) == len(st)  # on every path of this visit
+                    f = self.found.setdefault(pos, [ops[0].rstrip(_SUBMIT), False])
+                    # on every path of this visit, and the mark does not follow a submission of its own
+                    f[1] |= len(ops) == len(st) and not any(y.endswith(_SUBMIT) for y in ops)
             elif x.group(1).endswith("_IF") or x.group(1) == "CTAMAP_PHASE_FIRST":  # may not read the timer
                 st |= {""}
             elif x.group(1) not in _NO_READ:
@@ -415,8 +437,35 @@ class _SyncFlow:
             e = self.end(self.paren(m.end(), b)[1] + 1, b)
             n = self.skip(e, b)
             return self.end(n + 4, b) if m.group(1) == "if" and re.match(r"else\b", s[n:n + 5]) else e
-        e = s.find(";", self.end(m.end(), b) if m and m.group(1) == "do" else k)
-        return b if e < 0 or e >= b else e + 1
+        e = self.end(m.end(), b) if m and m.group(1) == "do" else k
+        while e < b and s[e] != ";":  # not the ";" of a lambda's body
+            close = _match(s, e, s[e], ")" if s[e] == "(" else "}") if s[e] in "({" else e
+            e = b if close < 0 else close + 1
+        return min(e + 1, b)
+
+    def runs(self, p: int, q: int) -> bool:
+        """The loop with this header runs at least once: its first test is on numbers known here, or there is none."""
+        head = self.s[p + 1:q]
+        if head.strip() in ("true", "1") or re.fullmatch(r"[^;]*;\s*;[^;]*", head):
+            return True
+        m = re.match(r"[^;=,]*?(\w+)\s*=\s*(\w+)\s*;\s*(\w+)\s*(<=|>=|<|>|!=)\s*(\w+)\s*;", head)
+        if not m or m.group(1) != m.group(3):
+            return False
+        x, y = (int(v.rstrip("uUlL")) if re.fullmatch(r"\d+[uUlL]*", v) else self.constants.get(v)
+                for v in m.group(2, 5))
+        if x is None or y is None:
+            return False
+        return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "!=": x != y}[m.group(4)]
+
+    def lambda_body(self, k: int, b: int) -> tuple:
+        """(start, end) between the braces of the next lambda in s[k:b], or (b, b)."""
+        for m in _CAPTURE.finditer(self.s, k, b):
+            close = _match(self.s, m.end(), "(", ")") if self.s[m.end():m.end() + 1] == "(" else m.end() - 1
+            body = _SPECIFIERS.match(self.s, close + 1, b) if close >= 0 else None
+            end = _match(self.s, body.end() - 1, "{", "}") if body else -1
+            if 0 <= end < b:
+                return body.end(), end
+        return b, b
 
     def paren(self, k: int, b: int) -> tuple:
         p = self.s.find("(", k)
@@ -439,6 +488,10 @@ class _SyncFlow:
         s, k = self.s, a
         while k < b:
             m = _FLOW.search(s, k, b)
+            p, q = self.lambda_body(k, b)
+            if p < (m.start() if m else b):  # read where it is written; its return ends the lambda only
+                st, k = self.function(p, q, self.events(k, p, st)), q + 1
+                continue
             if not m:
                 return self.events(k, b, st)
             st, word = self.events(k, m.start(), st), m.group(1)
@@ -455,7 +508,7 @@ class _SyncFlow:
             elif word in ("for", "while"):
                 p, q = self.paren(m.end(), b)
                 k = self.end(q + 1, b)
-                st = self.loop(st, (p, q), (min(q + 1, b), k), False)
+                st = self.loop(st, (p, q), (min(q + 1, b), k), self.runs(p, q))
             elif word == "do":
                 e = self.end(m.end(), b)
                 p, q = self.paren(e, b)
