@@ -58,7 +58,7 @@ SYNC_PATTERNS = (*WAIT_PATTERNS, r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*
                  r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
                  r"\bcuda::(?:std::)?atomic_thread_fence")
 # asynchronous copies handed to the hardware (not their commit or wait)
-SUBMIT_ASM = re.compile(r"\bcp\.async\.(?:bulk\.(?:cluster\.)?(?:tensor|shared|global)|c[ag])\.")  # inside asm only
+SUBMIT_ASM = re.compile(r"\bcp\.async\.(?:bulk\.(?:cluster\.)?(?:tensor|shared|global)|c[ag])\b")  # inside asm only
 SUBMIT_CALL = re.compile(r"\b(cp_async\d*|cp_async_bulk)\s*(?:<[^<>;]*>)?\s*\(")  # exact names: a header's wrapper
 ISSUE_MARKS = ("CTAMAP_PHASE_ISSUE", "CTAMAP_ITER_ISSUE")
 DIVERGENT = re.compile(r"\blane\w*\b|\blaneid\b|\belect\w*|threadIdx\.x\s*==|%\s*32\b|&\s*31\b|"

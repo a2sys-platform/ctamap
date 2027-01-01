@@ -325,6 +325,10 @@ def test_issue_mark_after_the_previous_pass_barrier():
     ("__syncthreads(); cp_async4(x); CTAMAP_PHASE_ISSUE(b);", "E012"),  # defined here, and it copies nothing
     ('__syncthreads(); asm volatile("cp.async.bulk.tensor.2d.shared.global::cluster [%0];");'
      " CTAMAP_PHASE_ISSUE(b);", "W106"),
+    *[(f'__syncthreads(); asm volatile("{op} [%0];"); CTAMAP_PHASE_ISSUE(b);', code) for op, code in (
+        ("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes", "W106"),
+        ("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes", "W106"),
+        ("cp.async.bulk.prefetch.L2.global", "E012"), ("cp.async.commit_group", "E012"))],
     ("__syncthreads(); while (true) { CTAMAP_PHASE_LAST(a); if (x[0]) break; } CTAMAP_PHASE_ISSUE(b);", None),
     ("__syncthreads();\n#if defined(X)\nCTAMAP_PHASE(a);\n#endif\nCTAMAP_PHASE_ISSUE(b);", None)])
 def test_issue_mark_follows_branches_and_helpers(body, code):
