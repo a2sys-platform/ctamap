@@ -27,7 +27,7 @@ import sys
 from ctamap import mapjson
 from ctamap.build import build_map, strip_private
 from ctamap.cli import build_engine_dump
-from ctamap.graph import Graph, from_cuda_graphs
+from ctamap.graph import Graph, from_cuda_graphs, node_names
 from ctamap.mapjson import build_map as map_document
 from ctamap.record import Layout, Slot, fill_unstamped, parse, rebase
 from ctamap.walk import walk
@@ -184,18 +184,22 @@ def span_ns(rows):
 
 
 def graph_edges(run):
-    """pid -> the CUDA graphs that process instantiated (graphs-<pid>.json from ctamap_hook.py)."""
+    """pid -> the CUDA graphs that process instantiated: graphs-<pid>.json from the hook, and what the engine wrote
+    itself (``"source": "engine"``), which comes first: it knows the edges, the ids and the names."""
     out = {}
     for path in sorted(run.glob("graphs-*.json")):
         doc = json.loads(path.read_text())
-        out[doc["pid"]] = doc.get("graphs", [])
+        at, here = 0 if doc.get("source") == "engine" else None, out.setdefault(doc["pid"], [])
+        at = len(here) if at is None else at
+        here[at:at] = doc.get("graphs", [])
     return out
 
 
 def level0_map(step, key, meta, graphs=()):
     if len({r.get("pid") for r in step}) > 1:
         raise ValueError("a step spans multiple processes without inter-process dependency evidence")
-    names = [f"{i:03d}.{short(r['name'])}" for i, r in enumerate(step)]
+    names = (node_names([r["graph_node"] for r in step], graphs)
+             or [f"{i:03d}.{short(r['name'])}" for i, r in enumerate(step)])
     layout = Layout(tuple(Slot(n, kind=short(r["name"]), grid=tuple(r["grid"]) if any(r["grid"]) else (1, 1, 1),
                                stamped=False) for n, r in zip(names, step)))
     st = parse([], layout)

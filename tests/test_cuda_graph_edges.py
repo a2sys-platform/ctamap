@@ -1,5 +1,8 @@
 """Edges of a CUDA graph replay from GraphEdgeRecorder entries (graph.from_cuda_graphs), and the walk over them."""
-from ctamap.graph import COMPLETION, PROGRAMMATIC, Graph, from_cuda_graphs
+import json
+
+from ctamap.graph import COMPLETION, PROGRAMMATIC, Graph, from_cuda_graphs, node_names
+from ctamap.profile_build import graph_edges, level0_map
 from ctamap.record import Layout, Slot, fill_unstamped, parse, rebase
 from ctamap.walk import walk
 
@@ -30,6 +33,27 @@ def test_ambiguous_or_unknown_gives_none():
     assert from_cuda_graphs(NAMES, [G2 + 0, G2 + 1, G2 + 2], []) is None
     assert from_cuda_graphs(NAMES, [0, 0, 0], [FORK_JOIN]) is None  # not a graph replay
     assert from_cuda_graphs(NAMES[:2], [G2 + 0, G2 + 1], [FORK_JOIN]) is None  # a different node set
+
+
+def test_an_engines_own_graph_settles_what_the_low_bits_cannot(tmp_path):
+    """Two graphs of an engine with as many nodes and other edges: the recorder's entries are ambiguous, the engine's
+    entry with the running graph's ids is not, and its names are in the map."""
+    chain = {"graph": 3, "nodes": [[(3 << 32) + i, 0] for i in range(3)],
+             "edges": [[(3 << 32) + 0, (3 << 32) + 1, COMPLETION], [(3 << 32) + 1, (3 << 32) + 2, COMPLETION]]}
+    own = {"graph": 2, "nodes": [[G2 + i, 0, n] for i, n in enumerate(("qkv.0", "attention.0", "sum.0"))],
+           "edges": [[G2 + 0, G2 + 2, COMPLETION], [G2 + 1, G2 + 2, PROGRAMMATIC]]}
+    for name, doc in (("graphs-9.json", {"graphs": [FORK_JOIN, chain]}), ("graphs-9-engine.json", {"source": "engine", "graphs": [own]})):
+        (tmp_path / name).write_text(json.dumps({"schema": "ctamap.graphs/1", "pid": 9, **doc}))
+    got, ids = graph_edges(tmp_path)[9], [G2 + 0, G2 + 1, G2 + 2]
+    assert got == [own, FORK_JOIN, chain]
+    assert from_cuda_graphs(NAMES, ids, got[1:]) is None and node_names(ids, got[1:]) is None
+    rows = [dict(name=f"gemm{i}", start=1000 * i + 1, end=1000 * i + 900, correlation=1, stream=7 + i % 2, device=0, graph_node=n,
+                 grid=[1, 1, 1], block=[1, 1, 1], pid=9) for i, n in enumerate(ids)]
+    doc = level0_map(rows, "step", {}, graphs=got)
+    assert [n["name"] for n in doc["nodes"]] == ["qkv.0", "attention.0", "sum.0"]
+    assert sorted(map(tuple, doc["edges"])) == [("attention.0", "sum.0", PROGRAMMATIC), ("qkv.0", "sum.0", COMPLETION)]
+    assert node_names([(5 << 32) + i for i in range(3)], got) is None           # another graph with the same low bits
+    assert node_names(ids, [dict(own, nodes=[[n, 0, "same"] for n in ids])]) is None
 
 
 def test_non_kernel_nodes_are_collapsed():

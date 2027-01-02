@@ -137,7 +137,7 @@ def _kernel_edges(graph: Mapping) -> set:
     """Edges between the kernel nodes of one recorded CUDA graph (``cupti.GraphEdgeRecorder`` entry): an edge through
     non-kernel nodes (memcpy, memset, event, empty) joins the kernels on either side; programmatic only if every edge
     on the way is."""
-    kind = {int(n): int(t) for n, t in graph["nodes"]}
+    kind = {int(n[0]): int(n[1]) for n in graph["nodes"]}
     succ: dict = {}
     for e in graph["edges"]:
         succ.setdefault(int(e[0]), []).append((int(e[1]), e[2] if len(e) > 2 else COMPLETION))
@@ -159,6 +159,18 @@ def _kernel_edges(graph: Mapping) -> set:
     return {(a, b, k) for a, b, k in out if k == COMPLETION or (a, b, COMPLETION) not in out}
 
 
+def node_names(node_ids: Sequence[int], graphs: Sequence[Mapping]) -> Optional[list]:
+    """The names an engine gave its graph nodes, in the order of ``node_ids``, or None. An engine that builds its graph
+    itself knows them and writes a third entry per node (docs/collecting.md "An engine that builds its own graphs").
+    Only full ids count: the low 32 bits also fit another graph with as many nodes."""
+    want = {int(n) for n in node_ids}
+    for gr in graphs:
+        named = {int(n[0]): str(n[2]) for n in gr["nodes"] if int(n[1]) == KERNEL_NODE and len(n) > 2 and str(n[2]).strip()}
+        if named.keys() == want and len(want) == len(node_ids) and len(set(named.values())) == len(named):
+            return [named[int(n)] for n in node_ids]
+    return None
+
+
 def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequence[Mapping]) -> Optional[Graph]:
     """The edges of a CUDA graph replay, or None when they cannot be told.
 
@@ -175,7 +187,7 @@ def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequ
             continue
         found = set()
         for gr in graphs:
-            kern = {key(n) for n, t in gr["nodes"] if int(t) == KERNEL_NODE}
+            kern = {key(n[0]) for n in gr["nodes"] if int(n[1]) == KERNEL_NODE}
             if kern == want:
                 found.add(frozenset((key(a), key(b), k) for a, b, k in _kernel_edges(gr)))
         if len(found) == 1:

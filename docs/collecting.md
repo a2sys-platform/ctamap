@@ -240,6 +240,22 @@ does not establish cross-stream dependencies: the builder refuses to invent a se
 critical path. Collect the graph dependencies before using such a trace for critical-path
 analysis. Level-0 node records preserve device, stream and correlation identifiers.
 
+### An engine that builds its own graphs
+
+An engine that adds the nodes itself knows every edge and what each node is for. While `CTAMAP_RUN_DIR` is set it can write
+`graphs-<pid>-<anything>.json` there, in the format of the recorder with `"source": "engine"` and a name per node:
+
+```json
+{"schema": "ctamap.graphs/1", "pid": 811, "source": "engine",
+ "graphs": [{"graph": 7, "nodes": [[30064771072, 0, "qkv.0"], [30064771073, 0, "attention.0"]],
+             "edges": [[30064771072, 30064771073, "completion"]]}]}
+```
+
+The ids have to be those of the **running** graph, which the kernel records carry: `cuptiGetGraphExecId(exec) << 32`
+plus the low 32 bits of `cuptiGetGraphNodeId(node)` of the graph it was made from. Such an entry comes before what the
+hook recorded, and it settles what the low bits alone cannot: an engine with graphs of several sizes can have several with as
+many nodes and different edges. The names appear in the map in place of `012.kernel_name`; a name must be unique in its graph.
+
 ### Capture-wide viewer
 
 `ctamap profile` writes `index.html` alongside its machine-readable records. For an existing capture,
