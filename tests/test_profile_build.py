@@ -1,6 +1,10 @@
 """Level-0 maps must not invent dependencies between independent CUDA streams."""
+import gzip
+import json
+from pathlib import Path
+
 import pytest
-from ctamap.profile_build import level0_map, pick, span_ns
+from ctamap.profile_build import graph_edges, level0_map, main, pick, span_ns
 
 
 def kernel(name, stream, start, end):
@@ -241,3 +245,58 @@ def test_replay_durations_match_full_ids_across_parallel_branches():
             replay_durations([dict(rows[0], **change), *rows[1:]], nodes, 2)
     with pytest.raises(ValueError):
         replay_durations(rows, {a: "same", b: "same"}, 2)
+
+
+def _steps(*names):
+    return [[{"name": n, "start": 1000 * k + 10 * i, "end": 1000 * k + 10 * i + 5} for i, n in enumerate(s)]
+            for k, s in enumerate(names)]
+
+
+@pytest.mark.parametrize("names, want", [
+    (("cde", "abcde"), 5),                       # the head of the window is missing
+    (("abcde", "abc"), 5),
+    (("cde", "abcde", "abc"), 5),                # both ends cut to the same length
+    (("cd", "abcd"), 4),
+    (("ab", "abab"), 4),                         # a graph that repeats itself
+    (("abcde", "xyz", "abcde"), 5),              # a window that fits the steps: the small graph is another one
+    (("abcde", "xyz", "xyz", "abcde"), 5),
+    (("abcde", "x", "abcde", "x", "abcde"), 5),
+    (("abcde", "xyz", "xyz", "xyz"), 3),
+])
+def test_a_replay_cut_by_the_window_is_not_the_step(names, want):
+    got, count, _ = pick(_steps(*names), replay=True)
+    assert len(got) == count == want
+
+
+def test_a_cut_replay_is_known_by_its_nodes_when_branches_changed_order():
+    steps = _steps("ced", "abcde", "acb")
+    for s in steps:
+        for r in s:
+            r["graph_node"] = (7 << 32) + ord(r["name"])
+    assert pick(steps, replay=True)[1] == 5
+
+
+def test_two_steps_without_a_gap_are_not_taken_for_one():
+    assert pick(_steps("abc", "abcabc"))[1] == 3
+
+
+def test_a_broken_graph_file_is_named_and_the_others_are_read(tmp_path):
+    good = {"pid": "9", "source": "engine", "graphs": [{"graph": 1, "nodes": [[1, 0, "a"]], "edges": []}]}
+    (tmp_path / "graphs-9-a.json").write_text(json.dumps(good))
+    (tmp_path / "graphs-9-b.json").write_text('{"pid": 9, "graphs": [{"nodes": [[1, 0]]}]}')
+    (tmp_path / "graphs-9-c.json").write_text('{"pid": 9, "gra')
+    errors = []
+    got = graph_edges(tmp_path, errors)
+    assert [g["source"] for g in got[9]] == ["engine"]
+    assert [e.split()[0] for e in errors] == ["graphs-9-b.json", "graphs-9-c.json"]
+
+
+
+def test_a_real_window_with_a_cut_and_a_whole_step_gives_the_whole_one(tmp_path):
+    """The kernel and graph records of a real capture (names replaced): 118 kernels of a cut step, then a whole one."""
+    d = json.loads(gzip.decompress((Path(__file__).parent / "data/cut_step.json.gz").read_bytes()))
+    for kind, doc in d.items():
+        (tmp_path / f"{kind}-1.json").write_text(json.dumps(doc))
+    assert main(["profile_build", str(tmp_path)]) == 0
+    m = json.loads(gzip.decompress(next(tmp_path.glob("*.json.gz")).read_bytes()))
+    assert len(m["nodes"]) == 265 and m["meta"]["kernels"] == 265

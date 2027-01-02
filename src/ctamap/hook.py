@@ -34,6 +34,13 @@ def _write(name, value):
     os.replace(tmp, path)
 
 
+def _pidns():
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+
+
 def _start():
     from cupti import cupti  # cupti-python (ctamap[gpu-cu12] / [gpu-cu13])
 
@@ -109,7 +116,7 @@ def _start():
     cupti.activity_register_callbacks(requested, completed)
     cupti.activity_enable(cupti.ActivityKind.CONCURRENT_KERNEL)
     cupti.activity_flush_period(_FLUSH_MS)
-    _write(f"seen-{pid}", {"pid": pid, "argv": sys.argv[:4], "ns": time.time_ns()})
+    _write(f"seen-{pid}", {"pid": pid, "argv": sys.argv[:4], "ns": time.time_ns(), "pidns": _pidns()})
 
     def watch():
         arm, disarm = os.path.join(_DIR, "arm"), os.path.join(_DIR, "disarm")

@@ -18,6 +18,7 @@ consumer that waited before the producer finished is charged "producer still wor
 from __future__ import annotations
 
 from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
 from typing import Iterable, Mapping, Optional, Sequence
 
 COMPLETION, PROGRAMMATIC = "completion", "programmatic"
@@ -38,6 +39,7 @@ class Graph:
         self._idx = {n: i for i, n in enumerate(self.names)}
         self._preds: list = [[] for _ in self.names]
         self._edges: dict = {}
+        self.source = ""  # where the edges of a CUDA graph came from, when an engine gave them
 
     @property
     def n(self) -> int:
@@ -137,7 +139,7 @@ def _kernel_edges(graph: Mapping) -> set:
     """Edges between the kernel nodes of one recorded CUDA graph (``cupti.GraphEdgeRecorder`` entry): an edge through
     non-kernel nodes (memcpy, memset, event, empty) joins the kernels on either side; programmatic only if every edge
     on the way is."""
-    kind = {int(n): int(t) for n, t in graph["nodes"]}
+    kind = {int(n[0]): int(n[1]) for n in graph["nodes"]}
     succ: dict = {}
     for e in graph["edges"]:
         succ.setdefault(int(e[0]), []).append((int(e[1]), e[2] if len(e) > 2 else COMPLETION))
@@ -159,6 +161,49 @@ def _kernel_edges(graph: Mapping) -> set:
     return {(a, b, k) for a, b, k in out if k == COMPLETION or (a, b, COMPLETION) not in out}
 
 
+def node_names(node_ids: Sequence[int], graphs: Sequence[Mapping]) -> Optional[list]:
+    """The names an engine gave its graph nodes, in the order of ``node_ids``, or None. An engine that builds its graph
+    itself knows them and writes a third entry per node (docs/collecting.md "An engine that builds its own graphs").
+    Only full ids count: the low 32 bits also fit another graph with as many nodes."""
+    want = {int(n) for n in node_ids}
+    found = []
+    for gr in graphs:
+        named = {int(n[0]): str(n[2]) for n in gr["nodes"]
+                 if int(n[1]) == KERNEL_NODE and len(n) > 2 and str(n[2]).strip()}
+        if named.keys() == want and len(want) == len(node_ids):
+            if len(set(named.values())) != len(named):
+                raise ValueError("the engine gave two nodes of this graph the same name")
+            found.append([named[int(n)] for n in node_ids])
+    if any(x != found[0] for x in found):
+        raise ValueError("the engine gave this graph twice with different names")
+    return found[0] if found else None
+
+
+def _low(n) -> int:
+    return int(n) & _LOCAL
+
+
+def _kernels(graph: Mapping, key) -> set:
+    return {key(n[0]) for n in graph["nodes"] if int(n[1]) == KERNEL_NODE}
+
+
+def _check_edges(graph: Mapping) -> None:
+    """A wrong id in an engine's file would silently drop its edge, and a cycle gives a path that means nothing."""
+    nodes = {int(n[0]) for n in graph["nodes"]}
+    before: dict = {n: set() for n in nodes}
+    for e in graph["edges"]:
+        a, b = int(e[0]), int(e[1])
+        if a not in nodes or b not in nodes:
+            raise ValueError(f"the engine gave an edge {a} -> {b}, but not both are nodes of that graph")
+        if len(e) > 2 and e[2] not in (COMPLETION, PROGRAMMATIC):
+            raise ValueError(f"the engine gave an edge of kind {e[2]!r}")
+        before[b].add(a)
+    try:
+        list(TopologicalSorter(before).static_order())
+    except CycleError:
+        raise ValueError("the engine gave edges that form a cycle") from None
+
+
 def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequence[Mapping]) -> Optional[Graph]:
     """The edges of a CUDA graph replay, or None when they cannot be told.
 
@@ -166,16 +211,46 @@ def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequ
     (``KernelRec.graph_node_id``); ``graphs`` the entries ``cupti.GraphEdgeRecorder`` wrote (node ids and edges of
     every graph the process created or instantiated). A recorded graph matches when its kernel nodes are exactly the
     replay's nodes: by full id first, else by the id's low 32 bits (CUPTI gives the instantiated copy of a graph new
-    ids with the same local part). Several matches with different edges: None (no dependency evidence)."""
+    ids with the same local part). Several matches with different edges: None (no dependency evidence).
+
+    An entry with ``"source": "engine"`` is the engine's own statement about the running graph: it counts by full id only
+    and settles what the low bits leave open. ValueError when its edges cannot be right, or when CUDA's own record of
+    that graph has others."""
     if not node_ids or any(not n for n in node_ids) or len(set(node_ids)) != len(node_ids):
         return None
-    for key in (lambda n: int(n), lambda n: int(n) & _LOCAL):
+    ids = {int(n) for n in node_ids}
+    told = [g for g in graphs if g.get("source") == "engine" and _kernels(g, int) == ids]
+    recorded = [g for g in graphs if g.get("source") != "engine"]
+    if told:
+        for g in told:
+            _check_edges(g)
+        edges = {frozenset(_kernel_edges(g)) for g in told}
+        if len(edges) > 1:
+            raise ValueError("the engine gave this graph twice with different edges")
+        mine = next(iter(edges))
+        checked = "not recorded by CUDA"
+        for key in (int, _low):
+            want = {key(n) for n in ids}
+            seen = [{(key(a), key(b)): k for a, b, k in _kernel_edges(g)} for g in recorded
+                    if len(want) == len(ids) and _kernels(g, key) == want]
+            told_kinds = {(key(a), key(b)): k for a, b, k in mine}
+            # older drivers do not report the kind and give completion for every edge
+            if seen and not any(r == told_kinds or r.keys() == told_kinds.keys() and PROGRAMMATIC not in r.values()
+                                for r in seen):
+                raise ValueError("the edges the engine gave for this graph are not those CUDA recorded")
+            if seen:
+                checked = ("as CUDA recorded them" if len({frozenset(r.items()) for r in seen}) == 1
+                           else "one of several graphs CUDA recorded with these nodes")
+                break
+        recorded = told
+    graphs = recorded
+    for key in (int, _low):
         want = {key(n) for n in node_ids}
         if len(want) != len(node_ids):
             continue
         found = set()
         for gr in graphs:
-            kern = {key(n) for n, t in gr["nodes"] if int(t) == KERNEL_NODE}
+            kern = {key(n[0]) for n in gr["nodes"] if int(n[1]) == KERNEL_NODE}
             if kern == want:
                 found.add(frozenset((key(a), key(b), k) for a, b, k in _kernel_edges(gr)))
         if len(found) == 1:
@@ -183,6 +258,8 @@ def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequ
             g = Graph(names)
             for a, b, k in sorted(next(iter(found)), key=lambda e: (idx[e[1]], idx[e[0]])):
                 g.edge(names[idx[a]], names[idx[b]], k)
+            if told:
+                g.source = f"given by the engine, {checked}"
             return g
         if len(found) > 1:
             return None

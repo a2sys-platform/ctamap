@@ -387,3 +387,76 @@ for i in range(2):
         assert 'map_build' not in stages
         t = counters.load_capture(run/'counters-device-0.json', 0)
         assert t.strips(1000, 6000)['samples'] == [[0, 1, 0], [5, 6, 1]]
+
+
+def _ended_process(run, *marks):
+    """A process that loaded the hook and is gone."""
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    (run / f"seen-{child.pid}").write_text(json.dumps({"pid": child.pid, "pidns": P.pid_namespace()}))
+    for m in marks:
+        (run / f"{m}-{child.pid}").write_text("{}")
+    return str(child.pid)
+
+
+def _finished(run, records=5):
+    (run / "seen-1").write_text("{}")
+    (run / "done-1").write_text(json.dumps({"records": records}))
+
+
+def test_a_helper_that_exited_before_the_window_is_not_waited_for(tmp_path):
+    """An engine may run a short Python process while it starts. It loads the hook and is gone before the window."""
+    pid = _ended_process(tmp_path)
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    (tmp_path / "arm").touch()
+    began = time.monotonic()
+    hook = P.wait_collected(str(tmp_path), 30)
+    assert time.monotonic() - began < 5
+    assert P.collection_errors(str(tmp_path), hook) == []
+    assert hook["gone_before_window"] == [pid]  # said, not hidden
+
+
+@pytest.mark.parametrize("marks", [("armed",), ()])
+def test_a_process_that_ended_after_the_window_opened_is_missed_at_once(tmp_path, marks):
+    """Also one that had not begun to record yet: the hook looks for the window every 10 to 20 ms."""
+    (tmp_path / "arm").touch()
+    pid = _ended_process(tmp_path, *marks)
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    began = time.monotonic()
+    hook = P.wait_collected(str(tmp_path), 30)
+    assert time.monotonic() - began < 5
+    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {pid}"]
+
+
+@pytest.mark.parametrize("launcher", [False, True])
+def test_a_capture_without_any_record_is_not_complete(tmp_path, launcher):
+    """The GPU worker ended early; what is left is a launcher without kernels, or nobody."""
+    pid = _ended_process(tmp_path)
+    P.note_gone(str(tmp_path))
+    if launcher:
+        _finished(tmp_path, records=0)
+    hook = P.wait_collected(str(tmp_path), 5)
+    assert P.collection_errors(str(tmp_path), hook) == [
+        f"no kernel was recorded, and these processes ended before the window opened: {pid}"]
+
+
+def test_a_pid_used_again_or_of_another_namespace_is_not_gone(tmp_path):
+    pid = _ended_process(tmp_path)
+    P.note_gone(str(tmp_path))
+    (tmp_path / f"armed-{pid}").write_text("{}")  # a new process with the number of the helper
+    (tmp_path / "seen-999999").write_text(json.dumps({"pid": 999999, "pidns": "pid:[1]"}))  # lives in a container
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    hook = P.wait_collected(str(tmp_path), 0.5)
+    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {', '.join(sorted([pid, '999999']))}"]
+
+
+@pytest.mark.parametrize("name", ["rank0", "999999"])
+def test_an_engines_own_ids_are_waited_for(tmp_path, name):
+    (tmp_path / f"seen-{name}").write_text("{}")
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    hook = P.wait_collected(str(tmp_path), 0.5)
+    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {name}"]

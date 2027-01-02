@@ -72,6 +72,16 @@ extern "C" __global__ void k(int* x CTAMAP_PARAM) {
     assert codes(check_cuda(nodep)) == ["W102"]
 
 
+def test_a_wait_helper_counts_by_its_name_only_if_its_body_is_elsewhere():
+    kernel = ('extern "C" __global__ void f(int n CTAMAP_PARAM) {\n  CTAMAP_START();\n  pdl_wait();\n'
+              '  CTAMAP_WAITED();\n  CTAMAP_END();\n}\n')
+    assert codes(check_cuda(kernel)) == []
+    wait = '__device__ void pdl_wait() { asm volatile("griddepcontrol.wait;" ::: "memory"); }\n'
+    assert codes(check_cuda(wait + kernel)) == []
+    assert codes(check_cuda("__device__ void pdl_wait() { }\n" + kernel)) == ["W102"]
+    assert codes(check_cuda("#define pdl_wait()\n" + kernel)) == ["W102"]
+
+
 def test_cute_checker():
     good = '''
 cfg = {"warps": 4, "phases": ["loaded"], "roles": ["w"]}

@@ -27,7 +27,7 @@ import sys
 from ctamap import mapjson
 from ctamap.build import build_map, strip_private
 from ctamap.cli import build_engine_dump
-from ctamap.graph import Graph, from_cuda_graphs
+from ctamap.graph import Graph, from_cuda_graphs, node_names
 from ctamap.mapjson import build_map as map_document
 from ctamap.record import Layout, Slot, fill_unstamped, parse, rebase
 from ctamap.walk import walk
@@ -143,12 +143,27 @@ def steps_of(rows, gap_ns):
 
 
 
-def pick(steps, sampled=()):
+def pick(steps, sampled=(), replay=False):
     """Of the steps with the most common kernel count, the one of median length.
 
     With PM ``sampled`` intervals (sorted, disjoint), only the best covered of those steps compete: a step between two
-    PM windows has no samples to draw."""
-    count = collections.Counter(len(s) for s in steps).most_common(1)[0][0]
+    PM windows has no samples to draw. ``replay``: each step is one replay of a CUDA graph, so one that looks cut is."""
+    names = [[r.get("name") for r in s] for s in steps]
+
+    def cut(i):
+        """Only the ends of the window cut a step: the first is then the tail of a whole one, the last the head."""
+        mine, longer = names[i], [n for n in names if len(n) > len(names[i])]
+        ids = [{r.get("graph_node") for r in s} for s in steps]
+        if all(ids[i]):  # the nodes of the graph say it whatever order its branches ran in
+            return i in (0, len(names) - 1) and any(ids[i] < other for other in ids)
+        return (i == 0 and any(n[-len(mine):] == mine for n in longer)
+                or i == len(names) - 1 and any(n[:len(mine)] == mine for n in longer))
+
+    if replay:
+        counts = collections.Counter(len(n) for i, n in enumerate(names) if not cut(i))
+        count = max(counts, key=lambda n: (counts[n], n))
+    else:  # steps split at idle time: a long one may be two without a gap between them
+        count = collections.Counter(map(len, names)).most_common(1)[0][0]
     same = sorted((s for s in steps if len(s) == count), key=span_ns)
     share = [covered(s, sampled) for s in same]
     best = [s for s, c in zip(same, share) if c >= 0.99 * max(share)]
@@ -181,19 +196,32 @@ def span_ns(rows):
     return max(r['end'] for r in rows) - min(r['start'] for r in rows) if rows else 0
 
 
-def graph_edges(run):
-    """pid -> the CUDA graphs that process instantiated (graphs-<pid>.json from ctamap_hook.py)."""
+def graph_edges(run, errors=None):
+    """pid -> the CUDA graphs that process instantiated: graphs-<pid>.json from the hook, and what an engine wrote
+    itself (``"source": "engine"``, kept on each graph). A file that cannot be read is named in ``errors``."""
     out = {}
     for path in sorted(run.glob("graphs-*.json")):
-        doc = json.loads(path.read_text())
-        out[doc["pid"]] = doc.get("graphs", [])
+        try:
+            doc = json.loads(path.read_text())
+            pid, graphs = int(doc["pid"]), doc.get("graphs", [])
+            for g in graphs:
+                if not all(len(n) >= 2 for n in g["nodes"]) or not all(len(e) >= 2 for e in g["edges"]):
+                    raise ValueError("a node needs an id and a type, an edge two ids")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if errors is None:
+                raise
+            errors.append(f"{path.name} not used: {type(exc).__name__}: {exc}")
+            continue
+        engine = doc.get("source") == "engine"
+        out.setdefault(pid, []).extend({**g, "source": "engine"} if engine else g for g in graphs)
     return out
 
 
 def level0_map(step, key, meta, graphs=()):
     if len({r.get("pid") for r in step}) > 1:
         raise ValueError("a step spans multiple processes without inter-process dependency evidence")
-    names = [f"{i:03d}.{short(r['name'])}" for i, r in enumerate(step)]
+    names = (node_names([r["graph_node"] for r in step], graphs)
+             or [f"{i:03d}.{short(r['name'])}" for i, r in enumerate(step)])
     layout = Layout(tuple(Slot(n, kind=short(r["name"]), grid=tuple(r["grid"]) if any(r["grid"]) else (1, 1, 1),
                                stamped=False) for n, r in zip(names, step)))
     st = parse([], layout)
@@ -204,7 +232,8 @@ def level0_map(step, key, meta, graphs=()):
              if graphs else None)
     streams = len({r["stream"] for r in step})
     if graph is not None:
-        meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s))")
+        meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s)"
+                                + (f"; {graph.source})" if graph.source else ")"))
     else:
         if any(r['graph_node'] for r in step):
             raise ValueError("CUDA graph replay has missing or ambiguous graph dependencies; "
@@ -365,7 +394,7 @@ def main(argv, report=None):
             doc.setdefault("meta", {})["pm_warning"] = warning
             errors.append(warning)
 
-    edges_by_pid = graph_edges(run)
+    edges_by_pid = graph_edges(run, errors)
     activity = records(run)
     for dev, raw in sorted(activity.items()):
         # Keep calibration launches for clock matching and the raw timeline only.
@@ -376,14 +405,16 @@ def main(argv, report=None):
         table += window_table(dev, rows, how, steps)
         if not steps:
             continue
-        step, count, same = pick(steps, pm_intervals(run, dev))
+        step, count, same = pick(steps, pm_intervals(run, dev), how == "cuda-graph replay")
         key = f"{a.key}.gpu{dev}"
         names = [row["name"] for row in step]
         matches = sum(len(group) == count and [r["name"] for r in group] == names for group in steps)
         meta = {"level": 0, "device": dev, "split": how,
                 "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
                 "steps_in_window": len(steps), "same_kernel_name_order": matches,
-                "selection": "most frequent kernel count (first in tie), best PM coverage if sampled, upper median span",
+                "selection": ("most frequent kernel count without cut replays (largest in tie), "
+                              if how == "cuda-graph replay" else "most frequent kernel count (first in tie), ")
+                + "best PM coverage if sampled, upper median span",
                 "steps_like_this": same, "steps_like_this_basis": "kernel count only",
                 "kernels": count, "edges": "chain in issue order"}
         try:
