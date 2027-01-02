@@ -126,6 +126,10 @@ def ptxas_info(log: str, kernel: str, *, diagnostics=None) -> dict:
 
     out = {}
     lines = log.splitlines()
+    # the compiler names the function at the end of the message, outside the entry's own block
+    for m in re.finditer(r"wgmma\.mma_async instructions are serialized due to (.+?) in function '?([\w$.]+)", log):
+        if kernel_symbol([m.group(2)], kernel):
+            out["wgmma_serialized"] = m.group(1).strip()
     entry = re.compile(r"""Compiling entry function\s+['"]?([^'"\s]+)""")
     entries = {m.group(1): i for i, ln in enumerate(lines) if (m := entry.search(ln))}
     symbol = kernel_symbol(entries, kernel)
@@ -156,6 +160,8 @@ def ptxas_info(log: str, kernel: str, *, diagnostics=None) -> dict:
 def compare(normal: Mapping, stamped: Mapping, reg_budget: int = 8) -> dict:
     """``normal`` / ``stamped``: ``nvrtc.Kernel.attrs(block_threads)`` of the two builds."""
     out = {k: [normal.get(k), stamped.get(k)] for k in ("regs", "local_bytes", "static_smem", "occupancy")}
+    if normal.get("wgmma_serialized") or stamped.get("wgmma_serialized"):
+        out["wgmma_serialized"] = [normal.get("wgmma_serialized") or "", stamped.get("wgmma_serialized") or ""]
     for key in ("dynamic_smem", *PTXAS_FIELDS):
         if key in normal or key in stamped:
             out[key] = [normal.get(key), stamped.get(key)]
@@ -179,12 +185,12 @@ def resource_line(row):
     labels = {"regs": "regs/thread", "local_bytes": "local B/thread", "static_smem": "static shared B/CTA",
               "dynamic_smem": "dynamic shared B/CTA", "occupancy": "max CTAs/SM",
               "stack_frame": "ptxas stack B", "spill_stores": "ptxas spill stores B",
-              "spill_loads": "ptxas spill loads B"}
+              "spill_loads": "ptxas spill loads B", "wgmma_serialized": "wgmma serialized"}
     parts = []
     for key, label in labels.items():
         values = row.get(key)
         if values:
-            pair = " → ".join("—" if v is None else str(v) for v in values)
+            pair = " → ".join("—" if v is None else "no" if v == "" else str(v) for v in values)
             parts.append(f"{label} {pair}")
     if any(None in row[k] for k in labels if row.get(k)):
         parts.append("— unavailable")

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence
 
 from .info import gpu_identity, gpu_label, issue_text, opaque, render_opaque_text
 
@@ -55,6 +55,20 @@ def segments(m: Mapping) -> dict[str, float]:
             prod = s.get("producer", ["?"])[0]
             add(f"producer-working {prod} -> {node}", s["wait_producer"])
     return out
+
+
+def noise_of(maps: Sequence[Mapping]) -> Optional[dict]:
+    """How much the walked path differs between maps of the same version: {"span", "segments": {name: µs}, "any"}, each the
+    largest difference between two of them. ``any``: for a segment that none of them has. None with fewer than two maps."""
+    if len(maps) < 2:
+        return None
+    per = [segments(x) for x in maps]
+    rows = {}
+    for k in set().union(*per):
+        v = [p.get(k, 0.0) for p in per]
+        rows[k] = round(max(v) - min(v), 3)
+    spans = [float(x.get("span_us") or 0.0) for x in maps]
+    return {"maps": len(maps), "span": round(max(spans) - min(spans), 3), "segments": rows, "any": max(rows.values(), default=0.0)}
 
 
 def segment_value(m: Mapping, segment: str) -> Optional[float]:
@@ -158,7 +172,10 @@ def _changes(prev, cur, kernel, scope):
                    **{k: v for k, v in identity(node, "cur").items() if v is not None}}
 
 
-def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = None) -> dict:
+def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = None,
+            same_prev: Sequence[Mapping] = (), same_cur: Sequence[Mapping] = ()) -> dict:
+    """``same_prev`` / ``same_cur``: more maps of the two versions. They give the noise limit: a segment that moved by less
+    than it differs within one version did not move."""
     scope = dict(prev=_scope(prev), cur=_scope(cur))
     before, after = prev.get("meta") or {}, cur.get("meta") or {}
     conditions = {k: dict(prev=before.get(k), cur=after.get(k))
@@ -176,6 +193,10 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
         pa, pb = a.get(k), b.get(k)
         rows.append({"segment": k, "prev_us": pa, "cur_us": pb, "delta_us": round((pb or 0.0) - (pa or 0.0), 3),
                      "status": "gone" if pb is None else "new" if pa is None else "both"})
+    limits = [x for x in (noise_of([prev, *same_prev]), noise_of([cur, *same_cur])) if x]
+    for r in rows if limits else ():
+        r["noise_us"] = max(x["segments"].get(r["segment"], x["any"]) for x in limits)
+        r["moved"] = abs(r["delta_us"]) > r["noise_us"]
     rows.sort(key=lambda r: -abs(r["delta_us"]))
     tp, tc = prev.get("totals_us", {}), cur.get("totals_us", {})
     kinds = sorted(set(tp) | set(tc))
@@ -190,6 +211,7 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
                     "delta": round((cur.get("span_us") or 0.0) - (prev.get("span_us") or 0.0), 3)},
         "totals_delta_us": {k: round(tc.get(k, 0.0) - tp.get(k, 0.0), 3) for k in kinds},
         "by_kind_delta_us": dict(sorted(bk.items(), key=lambda kv: -sum(abs(v) for v in kv[1].values()))),
+        "noise": {"span_us": max(x["span"] for x in limits), "maps": sum(x["maps"] for x in limits)} if limits else None,
         "segments": rows[:top] if top else rows,
         "n_segments": len(rows),
         "map_identity": scope,
@@ -235,6 +257,9 @@ def render_text(d: Mapping) -> str:
     sp = d["span_us"]
     lines = [f"walked path {sp['prev']} -> {sp['cur']} µs ({sp['delta']:+.2f})",
              "totals: " + ", ".join(f"{k} {v:+.2f}" for k, v in d["totals_delta_us"].items()),
+             (f"noise: two maps of one version differ by up to {d['noise']['span_us']} µs; a segment marked ~ moved by less than "
+              "it does within one version" if d.get("noise") else
+              "noise: not measured. Map one version twice to know which of these differences are real"),
              f"{'segment':<70} {'prev':>9} {'cur':>9} {'delta':>9}"]
     if conditions := d.get("changed_conditions"):
         def value(x):
@@ -247,7 +272,8 @@ def render_text(d: Mapping) -> str:
             lines.insert(0, f"path scope: {labels[0]} → {labels[1]} (segments matched by name)")
     for r in d["segments"]:
         f = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
-        lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}")
+        lines.append(f"{r['segment'][:70]:<70} {f(r['prev_us']):>9} {f(r['cur_us']):>9} {r['delta_us']:>+9.2f}"
+                     + (" ~" if r.get("moved") is False else ""))
     for row in d.get("measurement_changes", []):
         label = gpu_label(row)
         prefix = f"{label} · " if label else ""

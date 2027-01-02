@@ -109,6 +109,12 @@ def _inner(x: CtaStamp, w, slot, waits: dict) -> tuple:
     return out, [(names[k], ns, n, waits[names[k]].get("on")) for k, ns, n in w.acc if names[k] in waits]
 
 
+def marked_wait(x: CtaStamp, slot, waits: dict) -> float:
+    """ns that the warp of ``x`` that ended last spent in marked waits after its release."""
+    plain, summed = _inner(x, _last_warp(x), slot, waits)
+    return sum(max(0.0, b - max(a, x.w)) for a, b, _ in plain) + sum(s[1] for s in summed)
+
+
 def _published(y: CtaStamp, slot, until: Optional[str]) -> tuple:
     """(when the CTA had published, the warp that did it last; None: its last warp)."""
     if until is None:

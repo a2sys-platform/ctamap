@@ -11,7 +11,7 @@ import json
 from statistics import median
 from typing import Mapping, Optional, Sequence
 
-from .walk import Path
+from .walk import Path, marked_wait, waits_of
 
 SCHEMA = "ctamap.map/1"
 COLUMNS = ["cta", "sm", "start", "waited", "main", "end"]
@@ -132,6 +132,9 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
                 nd["issue_phases"] = st.issue_phases[j]
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
+            waits = waits_of(sl)
+            if waits:
+                nd["cta_wait_us"] = {str(x.cta): us for x in cs if (us := _us(marked_wait(x, sl, waits)))}
             nd["writers"] = sorted({w.warp for x in cs for w in x.warps})
             if sl.waits:
                 nd["waits"] = dict(sl.waits)
@@ -163,6 +166,8 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
                                 for k, ns, n in w.acc] for x in sel if any(w.acc for w in x.warps)}
             if acc:
                 nd["acc"] = acc
+        if sl.needs:
+            nd["needs"] = dict(sl.needs)
         nodes.append(nd)
     out = {
         "schema": SCHEMA,
