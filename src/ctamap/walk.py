@@ -195,7 +195,7 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
             segs.append(Segment(HANDOFF, x.node, x.cta, r, t, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
             x, t, warp, did = z, r, None, False
             continue
-        jump = None
+        jump, first = None, len(segs)
         for a, b, phase in reversed(inner):
             a, whole, b = max(a, ws), b <= t, min(b, t)
             if b <= a:
@@ -230,9 +230,10 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
         if jump is None:
             segs.append(Segment(WORK, x.node, x.cta, ws, t,
                                 early=tuple(p.node for p in early if p.node not in named)))
-        if summed and (x.node, x.cta) not in sums:
+        if summed:
             plain = sum(min(b, w.t[3]) - max(a, ws) for a, b, _ in inner if min(b, w.t[3]) > max(a, ws))
-            sums[(x.node, x.cta)] = (summed, w.t[3] - ws - plain)
+            pieces = sums.setdefault((x.node, x.cta, id(w)), (summed, w.t[3] - ws - plain, []))[2]
+            pieces += [i for i in range(first, len(segs)) if segs[i].kind == WORK and segs[i].end > segs[i].start]
         if jump:
             x, t, warp = jump
             did = warp is not None
@@ -273,8 +274,7 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
             break
         segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta)))
         x, t = y, y.e
-    for (node, cta), (summed, work) in sums.items():  # over all visits: a CTA can be on the path twice
-        pieces = [i for i, s in enumerate(segs) if s.kind == WORK and (s.node, s.cta) == (node, cta) and s.end > s.start]
+    for summed, work, pieces in sums.values():  # per warp, over all visits: a CTA can be on the path twice
         _place(segs, pieces, summed, max(0.0, work - sum(segs[i].end - segs[i].start for i in pieces)))
     segs.reverse()
     segs = [s for s in segs if s.end > s.start or s.kind == WORK or s.wait_producer]

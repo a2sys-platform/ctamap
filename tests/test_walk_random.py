@@ -116,6 +116,6 @@ def test_the_walk_finds_the_path_of_random_steps():
         want = total(want)
         if any(abs(want[k] - got[k]) > 20 for k in {*want, *got}):
             wrong.append(seed)
-    # Left: blocks that started after two producers had ended, one of them named by a flag. The stamps do not say which of
-    # the two let them start.
+    # Left: blocks whose flag producer ended before or near their release. What released them was another producer's end or
+    # a free SM slot; the stamps do not say so, and the walk takes the end of the flag producer.
     assert len(wrong) <= .015 * steps, wrong[:10]

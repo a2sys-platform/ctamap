@@ -367,3 +367,14 @@ def test_a_producer_that_published_was_not_held_by_its_own_producer():
              {(0, 0): warp(0, 0, 20000), (1, 0): warp(1000, None, 25000, store=6000),
               (2, 0): warp(0, None, 30000, setup=2000, wait_tile=6500)})
     assert segments(m)["work b"] == 5 and segments(m)["work a"] == 1
+
+
+def test_loop_waits_of_two_warps_of_a_block_that_is_on_the_path_twice():
+    a = Slot("a", grid=(1,), warps=2, phases=("wait_l", "sa", "wait_b", "main"), waits={"wait_b": {"on": "b", "until": "ack"}})
+    b = Slot("b", grid=(1,), phases=("wait_a", "ack"), waits={"wait_a": {"on": "a", "until": "sa"}})
+    m = make([a, b], {(0, 0): {0: {**warp(0, 0, 20000, wait_b=10000, main=20000), "acc": {"wait_l": (1000, 4)}},
+                               1: {**warp(0, 0, 12000, sa=8000), "acc": {"wait_l": (6000, 4)}}},
+                      (1, 0): warp(0, 0, 15000, wait_a=8500, ack=9500)}, Graph(["a", "b"]))
+    # 4 of the 12 us of warp 1 are not on the path, so 4 of its 6 us of waiting may not be either
+    assert sum(i[1] for s in m["path"] for i in s.get("inner", ())) == 1 + 2
+    assert sum(i[1] for s in m["path"] for i in s.get("maybe", ())) == 4
