@@ -6,6 +6,10 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 
 ## Unreleased (branch comm-handoff)
 
+- **Waits inside a kernel** (#35): phases named `wait_*` and `Slot(waits=...)`. Each is charged to the producer launch up to
+  the moment it published the data, or to the handoff after it; else it is a `wait` segment. None counts as work any more,
+  `received` and `arrive<peer>` included. A consumer released before its producer ended is no longer charged with the whole
+  producer (`early_release` in `summary`). `check-kernel` warns about a poll without a wait mark (W107).
 - **An engine can hand over its CUDA graphs** (#34): `graphs-<pid>-*.json` with `"source": "engine"` gives edges, running ids
   and a name per node (docs/collecting.md). A step cut by the window no longer wins a tie, and a helper process that ended
   before the window is not waited for. `check-kernel` takes `pdl_wait()` as the dependency wait.

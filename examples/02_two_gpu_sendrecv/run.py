@@ -27,7 +27,7 @@ from ctamap.session import Session  # noqa: E402
 from ctamap.view import render_html  # noqa: E402
 
 WARPS, WORDS = 4, 32
-PHASES = ("compute", "sent", "arrive0", "arrive1", "combine")
+PHASES = ("wait_start", "compute", "sent", "arrive0", "arrive1", "combine")
 
 
 def main() -> int:

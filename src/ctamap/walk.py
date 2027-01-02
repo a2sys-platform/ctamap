@@ -75,11 +75,12 @@ class Path:
 
 
 def waits_of(slot) -> dict:
-    """Wait phases of a slot -> {"on", "until", "match"}: the declared ones, every ``wait_*`` phase and ``received``."""
+    """Wait phases of a slot -> {"on", "until", "match"}: the declared ones, every ``wait_*`` phase, ``received``, and the
+    older ``arrive<peer>``."""
     out = {}
     for name in slot.phases:
         d = (slot.waits or {}).get(name)
-        if d is None and name == "received":
+        if d is None and (name == "received" or name.startswith("arrive") and name[6:].isdigit()):
             d = {"on": PEERS}
         elif d is None and name.startswith("wait_"):
             d = {"on": None}

@@ -11,7 +11,7 @@ Segment names (all µs):
   known). The part of ``work`` that was such a wait, summed over a loop, is here and not in ``work``;
 - ``slot <node>``, ``launch <node>``: waits for an SM slot / the first launch.
 
-Proposal segments (``segment_value``) also accept ``kind <kind> <work|handoff|slot|launch|wait_producer>`` (the path's
+Proposal segments (``segment_value``) also accept ``kind <kind> <work|handoff|slot|launch|wait|wait_producer>`` (the path's
 total of one kernel kind), ``total <category>`` and ``span``. Nodes are matched by name, so a renamed or fused node
 shows as one segment gone and one new.
 """

@@ -18,7 +18,7 @@ only added within a major version, never renamed or removed. Times are µs unles
 | `nodes` | list | one per launch, issue order (below) |
 | `edges` | list | `[src, dst, "completion" | "programmatic"]` the walk used |
 | `path` | list | the critical path, time order (below) |
-| `totals_us` | object | µs per segment kind on the path: `work`, `handoff`, `slot`, `launch`, `skew` (comm waits for a late GPU); `wait_producer` is overlapped (not part of the span) |
+| `totals_us` | object | µs per segment kind on the path: `work`, `handoff`, `slot`, `launch`, `skew` (comm waits for a late GPU), `wait` (marked waits inside a kernel that no producer launch explains, those summed over a loop included); `wait_producer` is overlapped (not part of the span) |
 | `by_kind_us` | object | kernel kind -> the same split |
 | `note` | str | the perturbation rule |
 | `perturbation` | object | optional, below |
@@ -47,12 +47,16 @@ Node:
 | `acc` | `{cta: [[warp, phase, total_us, count], ...]}`: accumulated phases (loop mode ACC) |
 | `warp_summary` | role -> `warps` and the median µs after the warp's start of each phase (`<phase>.acc_us`, `<phase>.count`) |
 
-Path segment: `kind` (`work`, `handoff`, `slot`, `launch`, `skew`), `node`, `cta`, `start`, `end`, optional `producer`
+Path segment: `kind` (`work`, `handoff`, `slot`, `launch`, `skew`, `wait`), `node`, `cta`, `start`, `end`, optional `producer`
 (a comm launch's `skew` / transit `handoff` also `producer_rank`, the late GPU; the transit handoff `transit: true`; its
 two work parts `part`: `send` / `after_receive`)
 `[node, cta]`, optional `wait_producer` (µs the CTA was resident while its producer still worked). A `work` segment can
 end before it starts when a CTA ended before its binding producer's last CTA (the edge is not a full dependency there);
 `summary` counts them (`inverted_segments`).
+A `wait` segment has `phase` and `on` (`@self:<role>`, `@peers`, a launch, or null: not known), and for `@self` `doing`, the
+phase that role was in for most of it. A `handoff` with `phase` ended a wait inside the consumer. A `work` segment can have
+`inner` (`[[phase, µs, passes, on], ...]`: waits summed over a loop, counted as `wait` in every total) and `early` (producers
+that still worked when the launch was released and that no marked wait names). A node has `waits` as declared on its slot.
 
 Perturbation:
 
@@ -72,7 +76,7 @@ Maps written before the schema field existed (the engine ctamap came from) are r
 ## `ctamap.summary/1` - `ctamap summary --json`
 
 `schema`, `map` (`meta`, `nodes`, `stamped_nodes`, `cupti_nodes`, `unseen_nodes`, `missing_records`,
-`inverted_segments`, `timer_resolution_ns`), `path` (`span_us`, `work_us`, `handoff_us`, `slot_us`, `launch_us`,
+`inverted_segments`, `timer_resolution_ns`), `path` (`span_us`, `work_us`, `wait_us`, `handoff_us`, `slot_us`, `launch_us`,
 `producer_working_us`, `segments`), `top_segments` (`segment`, `kind`, `us`, `pct_of_path`, `fix`, `source`: `stamp` |
 `cupti` (the launch has no stamps: its work bar is the whole kernel interval), `opaque`: true for a work segment the
 map cannot see inside, CUPTI-only or without named phases and listed in `opaque`), `overlapped_waits`,
@@ -123,7 +127,7 @@ with warp records: `cta`, `on_path`, `lane`, `warps`, `roles`, `rows`: `phase`, 
 
 Segment names (`top_segments.segment`, `ctamap diff`, `ctamap propose --segment`): `work <node>`, `handoff <producer> ->
 <node>`, `producer-working <producer> -> <node>`, `slot <node>`, `launch <node>`; proposals also accept
-`kind <kind> <work|handoff|slot|launch|wait_producer>`, `total <category>` and `span`.
+`kind <kind> <work|handoff|slot|launch|wait|wait_producer>`, `total <category>` and `span`.
 
 `summary --kernel RE` keeps only the matching rows in `top_segments`, `overlapped_waits`, `by_kind`, `opaque` and the
 overlay tables, and adds `filter` (`kernel`, `segments`, `kinds`, `work_us`, `on_path_us` of the matching kinds) after

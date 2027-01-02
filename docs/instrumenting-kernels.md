@@ -206,6 +206,49 @@ packed marks); a longer one is refused.
   epilogue, a handshake. Not one per inner-loop iteration; inside a loop state the loop mode (LAST, FIRST, ACC).
 - **Cross-GPU kernels**: the three communication marks below, never a mark inside a spin / poll loop.
 
+## Waits inside a kernel
+
+A kernel can wait after its dependency wait too: for a tile's flag that an earlier kernel sets, for its own loader warp, for
+another GPU. Without a mark the map counts such a wait as the kernel's own work, and the work gets optimised in place of the
+wait. `ctamap check-kernel` warns (W107) about a loop that polls memory without a wait mark behind it.
+
+End the wait with a phase whose name begins with `wait_`, right after the loop, and say on the host what it waits for:
+
+```cpp
+CTAMAP_PHASE(setup);                          // what came before the wait
+while (ld_acquire(&ready[tile]) < epoch) {}   // no mark inside the loop
+CTAMAP_PHASE(wait_tile);                      // the wait
+```
+
+```python
+Slot("down", grid=(132,), phases=("setup", "wait_tile", "mainloop"),
+     waits={"wait_tile": {"on": "up", "until": "store", "match": "same"}})
+```
+
+| `waits` entry | Meaning |
+|---|---|
+| `"up"` or `{"on": "up"}` | waits for the launch `up`. The map takes the last CTA of `up` that ended before the wait did |
+| `"until": "store"` | the data is there at the end of that phase of `up`, not at the end of its CTA |
+| `"match": "same"` | CTA i waits for CTA i of `up` only |
+| `"@self:loader"` | waits for warps of this role in the same CTA. The map says what they did meanwhile |
+| `"@peers"` | waits for other GPUs. `received` and `arrive<peer>` mean this without an entry |
+| no entry | the map prints the wait with its length and `on ?`. It does not guess |
+
+What the walk does with it:
+
+- The producer still worked when the wait began: the path goes on in the producer, at the moment it published the data. The
+  rest of the wait is handoff. What the producer did after that moment is not on the path.
+- The data was there before the wait began: the whole wait is handoff. Making the producer faster gains nothing.
+- No producer launch explains it: a `wait` segment. It is never work.
+
+In a loop use `CTAMAP_ACC_BEGIN(wait_x)` / `CTAMAP_ACC_END(wait_x)`. The map then knows how long the passes waited together,
+not when. That time leaves the work and is listed as wait. With the `_IF` forms it covers the sampled passes only.
+
+With several recorded warps the one that ended last decides. Waits of the others do not hold the CTA back.
+
+A launch whose `waited` mark comes before its producer's end did not wait for all of it. What it did before that end is on
+the path as its work. If no wait phase names that producer, `summary` lists the launch under `early_release`.
+
 ## Communication kernels
 
 A kernel that sends to other GPUs and waits for their data (all-reduce, all-gather, send / receive, a fused kernel

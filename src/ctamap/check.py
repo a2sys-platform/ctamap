@@ -25,6 +25,8 @@ Static checks (no compiler needed), CUDA C++ (``.cu`` / ``.cuh``):
   W103  a mark under a lane-divergent condition (marks are warp-collective; it records only if lane L takes it)
   W104  more than 6 named phases used by one kernel (keep 3-5 coarse phases)
   W105  CTAMAP_WAITED() is not the statement right after the wait
+  W107  a loop that polls memory whose end no wait mark follows: the map counts the poll as the kernel's work. End it with
+        CTAMAP_WAITED, CTAMAP_RECEIVED, or a phase whose name begins with wait_ (docs "Waits inside a kernel")
   W106  E012 on some paths only (the barrier or the ordered mark is in a branch, a loop that may not run, or an _IF
         mark), or with a cp.async submission between the barrier and the mark (not measured yet)
 
@@ -631,6 +633,10 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     pollers = {name for kind, name, _, _, a, b in funcs if kind == "device"
                and any(re.search(p, src[a:b]) for p in POLL_PATTERNS) and not _loop_full_spans(s, a + 1, b)}
     poll_re = re.compile("|".join(list(POLL_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(pollers)]))
+    # device functions that poll until done: the wait ends where the call ends
+    whole = [name for kind, name, _, _, a, b in funcs if kind == "device" and name not in pollers
+             and any(_in_poll_loop(s, src, a + 1, b, x, poll_re) for x, _ in _loop_full_spans(s, a + 1, b))]
+    poll_call = re.compile(r"\b(?:" + "|".join(map(re.escape, whole)) + r")\s*\([^;]*;") if whole else None
     for kind, name, params, ps, a, b in funcs:
         body = s[a + 1:b]
         marks = _marks(s, a, b)
@@ -736,6 +742,15 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
             if m.group(1) not in ("CTAMAP_START", "CTAMAP_END") and _in_poll_loop(s, src, a + 1, b, m.start(), poll_re):
                 F("E011", m.start(), f"{m.group(1)} inside a spin / poll loop: it slows the polling it measures; "
                                      "mark CTAMAP_RECEIVED() after the loop")
+        # waits that would be read as work
+        polls = [y for x, y in _loop_full_spans(s, a + 1, b) if _in_poll_loop(s, src, a + 1, b, x, poll_re)]
+        polls += [m.end() for m in poll_call.finditer(s, a + 1, b)] if poll_call else []
+        for y in sorted(polls) if "CTAMAP_START" in names_used else ():
+            after = next((m for m in marks if m.start() >= y and m.group(1) != "CTAMAP_ROLE"), None)
+            what = after.group(2).split(",")[0].strip() if after else ""
+            if after is None or not (re.match(r"CTAMAP_(WAITED|RECEIVED)", after.group(1)) or re.match(r"wait_|arrive\d", what)):
+                F("W107", y, "no wait mark after this poll: its time is counted as work. End it with a phase named "
+                             "wait_<what> (or CTAMAP_WAITED / CTAMAP_RECEIVED)")
         acc: dict = {}
         for m in marks:
             ev_ = m.group(1).removesuffix("_IF").removesuffix("_FIRST")
