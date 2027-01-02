@@ -48,7 +48,8 @@ source can be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 
 - nvcc splits the value of `-D` at a comma. Write `'-DCTAMAP_WRITERS=0\,8'` there, or `#define CTAMAP_WRITERS 0, 8` before
   the include.
 - The record holds the number of the warp that wrote it. If the slot names another warp, or one that wrote nothing, the map is
-  refused. `summary` prints the
+  refused. **The slot must name as many warps as the build records.** A build that records more than its slot has room for
+  writes behind its slice; the map then shows missing records, or for one block nothing at all. `summary` prints the
   writers of each kernel (`written by`).
 
 ```python
@@ -220,7 +221,8 @@ packed marks); a longer one is refused.
   `griddepcontrol.wait`; for a cross-GPU kernel the spin on the peer's flag (use a named phase per peer instead, see the
   all-reduce template); for a kernel launched normally (no early launch) you may omit it and start is used.
 - **End**: the last statement, and right before every `return`: `{ CTAMAP_END(); return; }`. A warp that leaves
-  without it records nothing (the CTA's end then comes from the other warps). Never inside a lane-divergent branch.
+  without it records nothing (the CTA's end then comes from the other warps; if the slot names that warp as a writer, the
+  map is refused). Never inside a lane-divergent branch.
 - **Marks are warp-collective.** Each lane keeps one word of the warp's record, so a mark must be executed by the whole
   warp: put it outside `if (lane == 0)` / `elect_one` blocks (right before or after them). `CTAMAP_END()` has every
   lane store its own word, so a lane that skips it loses that word (lane 0's word identifies the record).

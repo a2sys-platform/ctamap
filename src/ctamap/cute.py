@@ -46,6 +46,8 @@ class Stamp:
             raise ValueError("give writers or warps, not both")
         self.writers = tuple(range(int(cfg["warps"]))) if "warps" in cfg else tuple(map(int, cfg.get("writers", (0,))))
         self.warps = len(self.writers)
+        if len(set(self.writers)) != self.warps or not all(0 <= w < 32 for w in self.writers):
+            raise ValueError(f"writers are distinct warps of a CTA (0..31), got {self.writers}")
         self.phases = BASE + tuple(cfg.get("phases", ()))
         self.roles = tuple(cfg.get("roles", ()))
         if len(self.phases) > 28:

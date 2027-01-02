@@ -246,7 +246,7 @@ __device__ __forceinline__ unsigned record() {
 #ifdef CTAMAP_WRITERS
   constexpr unsigned writers[] = {CTAMAP_WRITERS};
   constexpr unsigned long long mask = bits(writers);
-  static_assert(mask, "ctamap: CTAMAP_WRITERS lists distinct warps of a CTA, 0..31");
+  static_assert(mask != 0, "ctamap: CTAMAP_WRITERS lists distinct warps of a CTA, 0..31");
   unsigned r = ~0u;
 #pragma unroll
   for (unsigned i = 0; i < sizeof(writers) / sizeof(writers[0]); ++i)
