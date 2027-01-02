@@ -28,11 +28,31 @@ recorded CTA on this GPU. Each job shows a representative CTA; red segments foll
 | 2 | + `CTAMAP_ROLE(name)` per warp | CTAs grouped into jobs (Figure 13 rows), thick compute lane vs thin loader lane | one select per warp |
 | 3 | + 3-5 named coarse phases `CTAMAP_PHASE*`, loop modes | what each warp does inside the kernel (warp lanes), time per phase, summed time + count for phases inside loops | one ordered header-word load + dependent `%globaltimer` read + compare/select per mark |
 
-Start with Level 0 and the captured dependency graph. Add Level 3 only to the kernel under study, and Level 1-2
-to its producer or consumer when a specific wait or warp-role question needs those marks. A whole-step CTA map
-is optional: compare its decision-relevant information and measured overhead against Level 0 plus graph edges
-before enabling it broadly. Level 0 cannot separate a kernel's internal work from its waits. The same source can
-be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
+**The default form** is the one of µSmith's map: one warp of each block writes the global timer at the end of each phase. Two
+marks are added to it: the start and the end of the dependency wait, because without them a wait and work look the same. Put
+it on every kernel that may be on the critical path, with 2 to 5 phases outside the loops, and name every wait inside a kernel
+([Waits inside a kernel](#waits-inside-a-kernel)).
+
+Record several warps, or phases inside loops, or hardware counters, only for the one kernel under study. They cost more and
+change what they measure. A kernel without marks (Level 0) is one bar: the map cannot tell its work from its waits. The same
+source can be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 2-3 marks.
+
+## Who writes
+
+`CTAMAP_WRITERS` lists the warps that record, by default `0`. Every other warp skips every mark.
+
+- The block's start, end of wait and end are those of its writers. **Choose a warp that ends last.** If another warp ends
+  later, the block seems to end early, and so does the path through it.
+- A kernel with different warps (a loader and compute warps) needs one writer of each kind, or the map cannot say who waited
+  for whom: `-DCTAMAP_WRITERS=0,8` and `Slot(..., roles=("compute", "loader"), writers=(0, 8))`.
+- The record holds the number of the warp that wrote it. If the slot names another, the map is refused. `summary` prints the
+  writers of each kernel (`written by`).
+
+```python
+K = Kernel.build(src, "gemm", stamped=True, writers=(0, 8))
+S = Slot("gemm", grid=(132,), phases=("wait_full", "mainloop", "store"), roles=("compute", "loader"), writers=(0, 8),
+         waits={"wait_full": "@self:loader"})
+```
 
 ## Counted loop (CUDA C++, Level 3)
 
@@ -129,8 +149,10 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_END()` | the warp's end; writes the warp's record (every lane its own word, one 256-byte store) |
 | `CTAMAP_SENT()` / `CTAMAP_WAIT()` / `CTAMAP_RECEIVED()` | communication kernels, Level 1: this warp's data is out / it starts polling (optional) / everything it waits for has arrived; phases `sent`, `wait`, `received`; `_IF(cond)` forms; see [Communication kernels](#communication-kernels) |
 
-Build flags of the stamped build: `-DCTAMAP=1 -DCTAMAP_WARPS=<recorded warps per CTA>` (warps beyond it record
-nothing; the host `Slot(warps=...)` must match), optionally:
+Build flags of the stamped build: `-DCTAMAP=1`, optionally:
+
+- `-DCTAMAP_WRITERS=<warp>[,<warp>...]`: the warps that record ([Who writes](#who-writes)). The host slot has the same list.
+- `-DCTAMAP_WARPS=<n>` instead: warps 0 to n-1 record, and the host slot says `warps=n`. For the kernel under study.
 
 - `-DCTAMAP_LEVEL=1|2|3`: compile out the marks above that level.
 - `-DCTAMAP_LOCAL_HEADER=1` (CUDA C++): use a CTA-scoped read of the CTA's reserved global
@@ -140,12 +162,9 @@ nothing; the host `Slot(warps=...)` must match), optionally:
   the warp's end short, which is what counts when the end is on the critical path (PDL consumers, reductions:
   `reduce_kernel` +0.06 µs vs +0.29 µs with 0); 0 starts the kernel's own work sooner and suits short kernels launched
   without PDL (the 1.3 µs element-wise kernel: +0.10 µs vs +0.19 µs).
-- CTA mode, `-DCTAMAP_WARPS=1 -DCTAMAP_GUARD=1`: warp 0 alone records and every other warp skips every mark (one
-  branch per mark). Cheapest on short kernels with many warps (the 1.3 µs kernel: +0.06 µs), but the map has no warp
-  lanes, and the CTA's start / released / end are warp 0's: if another warp of the CTA finishes later, the CTA's end
-  (and the walk through it) is early by that much. Use it at Level 1 on kernels whose warp 0 ends last (it does the
-  final reduction or store) or whose warps end together. `-DCTAMAP_GUARD=1` with more recorded warps skips the marks
-  in the warps beyond `CTAMAP_WARPS`.
+- `-DCTAMAP_GUARD=1` with `CTAMAP_WARPS`: the warps that do not record skip the marks, one branch per mark. With
+  `CTAMAP_WRITERS` it is on. (`CTAMAP_WARPS=1 CTAMAP_GUARD=1`, "CTA mode" in overhead.md, is the same as the default.)
+- `-DCTAMAP_ENDS_ONLY=1` is a measurement knob only: no start and no end-of-wait mark. Its records are not maps.
 - `-DCTAMAP_DIRECT=1` is a measurement knob only (each mark also stored at once, the older design; see overhead.md).
 
 A CTA's `main` is taken from the lowest recorded warp that passed `CTAMAP_MAIN` (v0.1 read it from
