@@ -170,7 +170,9 @@ def copies_of(told, pid, device, devices):
     pairs = [c if isinstance(c, (list, tuple)) else (c, None) for c in noted]
     if len(devices.get(pid, ())) > 1 and any(d is None for _, d in pairs):
         return None
-    return [c for c, d in pairs if d is None or d == device]
+    mine = [c for c, d in pairs if d is None or d == device]
+    # CUPTI might number a GPU differently in a context and in a record: with one GPU there is nothing to tell apart
+    return mine if mine or len(devices.get(pid, ())) > 1 else [c for c, _ in pairs]
 
 
 def between_copies(rows, copies):
@@ -193,6 +195,8 @@ def split_steps(rows, gap_ns, told=None, copies=None, manual=False):
         how, steps = steps_of(rows, gap_ns)
         if how == "cuda-graph replay" and plain_share(rows, steps) > PLAIN_SHARE:
             return "the marked window", [rows], 0, []
+        if how == "cuda-graph replay" and len({frozenset(r["graph_node"] for r in s) for s in steps}) > 1:  # a graph per layer, say
+            return "the marked window", [rows], 0, []
         return how, steps, 0, []
     why = None
     if copies and len({r["pid"] for r in rows}) == 1:
@@ -207,6 +211,9 @@ def split_steps(rows, gap_ns, told=None, copies=None, manual=False):
             return RESULT_COPIES, whole, 2, doubts
         except ValueError as exc:
             why = exc  # the graph or the gaps may still show the steps
+            if any(len({r["correlation"] for r in p if r["graph_node"]}) > 1 and len({r["graph_node"] for r in p if r["graph_node"]})
+                   > max(collections.Counter(r["correlation"] for r in p if r["graph_node"]).values()) for p in pieces):
+                raise  # different graphs between two copies: one of them is no step
     try:
         how, steps = steps_of(rows, gap_ns)
         if how == "cuda-graph replay":
@@ -274,21 +281,24 @@ def alike(pieces):
     return out
 
 
-def turn(kinds):
-    """The number of pieces after which the kinds come again in the same order, when that is no plain repetition: then these pieces
-    together may be one step. 0 when there is none. A few pieces may be out of order."""
+def turn(kinds, longest=LONGEST_TURN):
+    """(pieces after which the kinds come again in the same order, whether that is well shown), when it is no plain repetition: then these
+    pieces together may be one step. (0, False) when there is none. A few pieces may be out of order."""
+    n = len(kinds)
+    if n < 3:
+        return 0, False
     main = collections.Counter(kinds).most_common(1)[0][0]
-    def off(p):  # noqa: E306
-        pairs = list(zip(kinds, kinds[p:]))
-        return sum(a != b for a, b in pairs) / len(pairs), any(a == b != main for a, b in pairs)
-    if len(kinds) < 3:
-        return 0
-    for p in range(2, min(LONGEST_TURN, len(kinds) - 1) + 1):
-        if len(kinds) - p >= p - 1:
-            wrong, others = off(p)
-            if others and wrong <= 0.25 and wrong <= 0.5 * off(1)[0]:
-                return p
-    return 0
+    rare = [i for i, k in enumerate(kinds) if k != main]
+    off = lambda p: sum(a != b for a, b in zip(kinds, kinds[p:])) / (n - p)  # noqa: E731
+    single = off(1)
+    for p in range(2, min(longest, n - 1) + 1):
+        if not rare or n - p < p - 1:
+            break
+        again = [kinds[i] == kinds[i + p] for i in rare if i + p < n]
+        before = [kinds[i] == kinds[i - p] for i in rare if i >= p]
+        if 3 * sum(again + before) >= 2 * len(again + before) > 0 and (wrong := off(p)) <= 0.25 and wrong <= 0.5 * single:
+            return p, sum(again) >= 2 or p <= 4
+    return 0, False
 
 
 def judged(pieces, what, twice=False, graphs=False):
@@ -296,9 +306,13 @@ def judged(pieces, what, twice=False, graphs=False):
     pieces have to be alike. ``graphs``: each piece is a whole graph, which most engines make one step, so less is refused."""
     if not pieces:
         return []
-    kinds = alike(pieces)
-    p = turn(kinds)
-    if p and not graphs:
+    if graphs:  # graphs of equal layers have equal names, but each has nodes of its own
+        kinds = [frozenset(r["graph_node"] for r in s) for s in pieces]
+        p, _ = turn(kinds, longest=256)
+    else:
+        kinds = alike(pieces)
+        p, shown = turn(kinds)
+    if p and not graphs and shown:
         raise ValueError(f"{what} take turns in a fixed order of {p} different or unequal pieces: it is not known whether those {p} together are one step. {ADVICE}")
     main, count = collections.Counter(kinds).most_common(1)[0]
     chosen = [s for s, k in zip(pieces, kinds) if k == main]
@@ -307,7 +321,7 @@ def judged(pieces, what, twice=False, graphs=False):
         raise ValueError(f"{what} are nearly all different: the most frequent piece comes {count} time{'s' * (count != 1)} in {len(kinds)}. {ADVICE}")
     weighted = sorted(len(s) for s in pieces for _ in s)
     usual = weighted[len(weighted) // 2]
-    if 2 * size < usual:
+    if 2 * size < usual and not graphs:
         raise ValueError(f"{what} are no steps: the most frequent piece has {size} kernel{'s' * (size != 1)}, but half of all kernels are in pieces "
                          f"of {usual} or more. {ADVICE}")
     if twice and size == 1 and not chosen[0][0]["graph_node"]:
@@ -316,12 +330,14 @@ def judged(pieces, what, twice=False, graphs=False):
     if not graphs and (k := unit(names)):
         raise ValueError(f"{what} are {len(names) // k} times the same {k}: there may be several steps in one piece. {ADVICE}")
     doubts = []
-    if p := p or turn([tuple(r["name"] for r in s) for s in pieces]):
-        doubts.append(f"{p} pieces that are not quite equal take turns in a fixed order, and may be parts of one step")
+    for look in (lambda s: tuple(r["name"] for r in s), lambda s: (s[0]["name"], s[-1]["name"])):  # noqa: E731
+        p = p or turn([look(s) for s in pieces])[0]
+    if p:
+        doubts.append(f"{p} {'different graphs' if graphs else 'pieces that are not quite equal'} take turns in a fixed order, and may be parts of one step")
     if count == 1:
         doubts.append("no other piece of the window is like this step, so nothing shows that it is whole")
     elif len(set(kinds)) > 1 and max(len(list(g)) for k, g in itertools.groupby(kinds) if k == main) <= 8:
-        doubts.append(f"{len(kinds) - count} of {len(kinds)} pieces run other kernels; should they belong to the same step as this one, then this is a part of it")
+        doubts.append(f"{len(kinds) - count} of {len(kinds)} pieces are {'other graphs' if graphs else 'of other kernels'}; should they belong to the same step as this one, then this is a part of it")
     return doubts
 
 

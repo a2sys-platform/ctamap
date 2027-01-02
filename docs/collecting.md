@@ -156,17 +156,21 @@ error says why:
   than five, do not fit the cut pieces at the window's edges;
 - pieces with less than half the kernels of the pieces that most kernels are in: single kernels between short gaps;
 - a piece that is an exact repetition of a shorter one: more steps than copies, or a rank that runs nothing but equal layers;
-- a graph with plain launches beside it that take 0.5 % or more, when no copies show the whole step.
+- a graph with plain launches beside it that take 0.5 % or more, when no copies show the whole step;
+- different graphs between two copies, when the copies do not show whole steps: one graph is then only a part.
 
-Take a longer window then. A window of `--manual` is not judged: it holds what you put into it, and only graphs and idle gaps split it.
+Take a longer window then. A window of `--manual` is not judged: it holds what you put into it. Replays of one graph and idle gaps
+split it; with several graphs, or launches beside a graph, all of it is one step.
 
 **When the step is in doubt.** There is a map, and `meta.step_in_doubt` (also in `window.txt`) says what is open: no other piece of the
 window is like this one; few like it stand in a row and others run other kernels; nearly equal pieces, or whole graphs of different kinds, take turns in a fixed order; launches outside the graphs were left out.
 
-**What is not seen.** Equal copies at equal places of equal halves of a step, or the same graph replayed twice per step without a copy and
+**What is not seen.** A draft model that runs 12 times or more before its target, each time with a copy, looks like steps of the draft. Equal copies at equal places of equal halves of a step, or the same graph replayed twice per step without a copy and
 without plain launches, look like more and shorter steps. Compare `step_period_us` with the engine's own step time once per setup. Copies
 made with 2D calls or with a direction that CUDA has to find out itself (`cudaMemcpyDefault`, `cuMemcpyAsync`) are not noted by the
-native collector. When several processes use one GPU, copies are not used for it. In files of an older collector without the GPU of a
+native collector. When several processes use one GPU, copies are not used for it. The Python
+collector reads records under the engine's interpreter lock and can stop the engine for most of a second: a window that falls into such a stop
+is nearly empty and refused. Prefer the native collector for a server. In files of an older collector without the GPU of a
 copy, they are not used for a process with several GPUs.
 
 `ctamap profile` retains raw records even when collection or map construction fails. Read `profile.json.status`

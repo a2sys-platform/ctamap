@@ -463,6 +463,11 @@ def test_copies_of_one_gpu_do_not_cut_the_steps_of_another(tmp_path, step):
     assert {d: m["meta"]["kernels"] for d, m in got.items()} == {0: len(step), 1: len(step)}
 
 
+def test_a_gpu_with_another_number_in_its_copies(tmp_path):
+    """One GPU: the number does not matter."""
+    assert _window(tmp_path, [*STEP, (C, 5)] * 6)[0]["meta"]["kernels"] == 9
+
+
 def test_a_graph_twice_in_a_step_with_launches_around(tmp_path):
     m = _window(tmp_path, ["prepare", [1, 2], [1, 2], "sample", C] * 6, graphs=PAIR)[0]
     assert [n["kind"] for n in m["nodes"]] == ["prepare", "g1", "g2", "g1", "g2", "sample"] and "step_in_doubt" not in m["meta"]
@@ -478,6 +483,47 @@ def test_a_graph_twice_in_a_step_with_launches_around(tmp_path):
 def test_a_window_marked_around_one_step_is_that_step(tmp_path, events, edge):
     m = _window(tmp_path, events, manual=True, lead=edge, tail=edge, graphs=PAIR)[0]
     assert m["meta"]["kernels"] == sum(len(e) if isinstance(e, list) else e != C for e in events)
+
+
+def _layers(n, nodes=4):
+    """A graph for the embedding, one for each of n equal layers, one for the head."""
+    graphs = [list(range(1 + nodes * i, 1 + nodes * (i + 1))) for i in range(n)]
+    ends = [[1001], [1002]]
+    return [ends[0], *graphs, ends[1]], [{"nodes": [[x, 0] for x in g], "edges": [[a, b] for a, b in zip(g, g[1:])]} for g in [*graphs, *ends]]
+
+
+def _same_names(tmp_path, monkeypatch):
+    """The kernels of all graphs of layers have the names of one layer."""
+    import ctamap.profile_build as builder
+    read = builder.records
+
+    def records(run):
+        out = read(run)
+        for r in (r for rows in out.values() for r in rows):
+            if 0 < r["graph_node"] < 1000:
+                r["name"] = LAYERS[(r["graph_node"] - 1) % 4]
+        return out
+    monkeypatch.setattr(builder, "records", records)
+
+
+@pytest.mark.parametrize("layers", [4, 32])
+def test_the_graph_of_one_layer_is_not_reported_as_the_step(tmp_path, monkeypatch, layers):
+    _same_names(tmp_path, monkeypatch)
+    step, graphs = _layers(layers)
+    run = lambda name, *a, **k: ((tmp_path / name).mkdir(), _window(tmp_path / name, *a, graphs=graphs, **k))[1]  # noqa: E731
+    assert f"{layers + 2} different graphs take turns" in run("no copies", step * 6, known=False)[0]["meta"]["step_in_doubt"]
+    assert "holds 1 whole step" in run("one whole", [*step[3:], C, *step, C, *step[:3]])
+    assert "times the same 4" in run("only layers", [*step[1:-1], C] * 6)
+    assert run("copies", [*step, C] * 6)[0]["meta"]["kernels"] == 4 * layers + 2
+    assert run("manual", step, manual=True)[0]["meta"]["kernels"] == 4 * layers + 2
+
+
+def test_half_a_step_with_a_varying_other_half_is_in_doubt(tmp_path):
+    import random
+    vary = random.Random(3)
+    events = [e for _ in range(12) for e in ["embed", *LAYERS * 30, C, *LAYERS * 30, *["sample"] * vary.randrange(5), "head", C]]
+    m = _window(tmp_path, events)
+    assert isinstance(m, str) or "take turns" in m[0]["meta"]["step_in_doubt"]
 
 
 def test_good_steps_are_still_found(tmp_path):
@@ -496,6 +542,11 @@ def test_good_steps_are_still_found(tmp_path):
     assert n == 29 and "2 pieces that are not quite equal take turns" in doubt
     draft = {"nodes": [[3, 0]], "edges": []}
     n, doubt = kernels("draft graph", [[3], [3], [3], [1, 2]] * 5, known=False, graphs=[*PAIR, draft])
-    assert "4 pieces that are not quite equal take turns" in doubt
+    assert "4 different graphs take turns" in doubt
+    steady = [*STEP, C]
+    prompt = [*DRAFT, "pad", C]
+    assert kernels("two prompts", [*steady * 40, *prompt, *steady * 7, *prompt, *steady * 50])[0] == 9
+    n, doubt = kernels("two prompts, short", [*steady * 5, *prompt, *steady * 7, *prompt, *steady * 7])
+    assert n == 9 and "8 pieces that are not quite equal take turns" in doubt
     n, doubt = kernels("helpers", [[1, 2], [1, 2], "write", *[[1, 2]] * 300], known=False, graphs=PAIR)
     assert n == 2 and "1 launches of the window are in no graph" in doubt
