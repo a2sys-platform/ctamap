@@ -127,9 +127,10 @@ def ptxas_info(log: str, kernel: str, *, diagnostics=None) -> dict:
     out = {}
     lines = log.splitlines()
     # the compiler names the function at the end of the message, outside the entry's own block
-    for m in re.finditer(r"wgmma\.mma_async instructions are serialized due to (.+?) in function '?([\w$.]+)", log):
-        if kernel_symbol([m.group(2)], kernel):
-            out["wgmma_serialized"] = m.group(1).strip()
+    for ln in lines:
+        if m := re.search(r"wgmma\S* instructions are serialized(?: due to)?\s*(.*?)(?:,? in (?:the )?function:? ['\"]?([\w$.]+).*)?$", ln):
+            if m.group(2) is None or kernel_symbol([m.group(2)], kernel):
+                out["wgmma_serialized"] = m.group(1).strip(" .") or "no reason given"
     entry = re.compile(r"""Compiling entry function\s+['"]?([^'"\s]+)""")
     entries = {m.group(1): i for i, ln in enumerate(lines) if (m := entry.search(ln))}
     symbol = kernel_symbol(entries, kernel)

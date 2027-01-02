@@ -17,17 +17,22 @@ Rules:
 from __future__ import annotations
 
 from statistics import median
+from types import SimpleNamespace
 from typing import Mapping, Optional, Sequence
 
 from . import info
 from .diff import noise_of, segments
 from .query import op_of
+from .walk import waits_of
 
 SCHEMA = "ctamap.diagnose/1"
 AT_FLOOR = 1.15  # up to this much over the floor: at it
 SLOWER = 1.15  # blocks that share an SM against blocks that do not
 UNEVEN = 1.3  # the block on the path against the median block
 ENOUGH = 4  # blocks per group for a comparison
+# of several causes the first one here: what the times of the blocks show comes before what the compiler said about the kernel
+CAUSE_ORDER = ("hardware_limit", "shared_sms", "uneven_blocks", "work_behind_a_wait", "started_late", "wgmma_serialized",
+               "registers_spilled", "slow_producer")
 SELF, PEERS = "@self:", "@peers"
 
 
@@ -38,6 +43,10 @@ def _r(v, n=2):
 def _work_us(node: Mapping, c: Sequence) -> float:
     """Released to end, without the waits that the block's writer marked."""
     return c[5] - (c[3] if c[3] is not None else c[2]) - float((node.get("cta_wait_us") or {}).get(str(c[0]), 0.0))
+
+
+def _wait_names(node: Mapping) -> dict:
+    return waits_of(SimpleNamespace(phases=info.named_phases(node), waits=node.get("waits")))
 
 
 def _phases(node: Mapping, cta: int, spans: Sequence[tuple]) -> dict:
@@ -75,7 +84,8 @@ def _neighbours(m: Mapping, node: Mapping) -> Optional[dict]:
         beside, alone = [], []
         for c in mine:
             a, b = c[3] if c[3] is not None else c[2], c[5]
-            over = sum(max(0.0, min(b, o[5]) - max(a, o[2])) for o in on.get(c[1], []))
+            # only what the other one worked: a block that waits beside it takes nothing from it
+            over = sum(min(max(0.0, min(b, o[5]) - max(a, o[3] if o[3] is not None else o[2])), _work_us(other, o)) for o in on.get(c[1], []))
             (beside if b > a and over >= .5 * (b - a) else alone).append(_work_us(node, c))
         if not beside:
             continue
@@ -128,7 +138,7 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
     phase = max(phases, key=phases.get)
     d = {"where": {"launch": name, "phase": phase, "phases_us": {str(k or "(not marked)"): _r(v) for k, v in sorted(
         phases.items(), key=lambda kv: -kv[1])}}, "us": us, "what": "work", "on_whom": None, "evidence": [], "fits": [],
-         "unknown": [], "cause": None}
+         "unknown": [], "cause": None, "cause_id": None}
     idle = waiting_on.get(name)
     if idle and idle[0] >= .2 * us:
         d["evidence"].append(f"{idle[1]} stood ready and waited for it for {idle[0]:.1f} µs: {idle[1]} is not what is slow")
@@ -136,6 +146,8 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
         d["what"] = "unknown: work or waiting"
         d["unknown"].append("the kernel has no marks: its bar is its whole interval, waits included. Mark it before calling it "
                             "slow code")
+        d["cause_id"] = "cannot_tell"
+        d["fits"].append("none can be named yet: mark this kernel, or profile it on its own, first")
         return d
     early = sorted({p for s in group for p in s.get("early", ())})
     if early:
@@ -144,16 +156,18 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
     may = sum(i[1] for s in group for i in s.get("maybe", ()))
     if may:
         d["unknown"].append(f"up to {may:.1f} µs of this may be marked waits of a loop whose place is not known")
-    # cause
+    found: dict = {}
+    because = found.setdefault
+
     cg = _codegen(m, node, codegen)
     normal = lambda k: (cg.get(k) or [None])[0]  # noqa: E731
     if normal("wgmma_serialized"):
-        d["cause"] = "serialized tensor-core instructions"
+        because("wgmma_serialized", "serialized tensor-core instructions")
         d["evidence"].append(f"compiler: wgmma instructions are serialized ({normal('wgmma_serialized')})")
         d["fits"].append("faster code: let the compiler run the wgmma instructions overlapped")
     spill = max(normal("spill_stores") or 0, normal("spill_loads") or 0)
     if spill:
-        d["cause"] = d["cause"] or "registers in memory"
+        because("registers_spilled", "registers in memory")
         d["evidence"].append(f"compiler: {spill} bytes of registers per thread are kept in memory (spilled)")
         d["fits"].append("faster code: fewer live values per thread, so that nothing is spilled")
     times = {c[0]: _work_us(node, c) for c in node["ctas"]}
@@ -161,7 +175,7 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
     floor = _floor(node, peak, here)
     if len(times) >= ENOUGH and mid > 0 and times.get(cta, 0) >= UNEVEN * mid and times[cta] - mean >= .1 * here:
         slow = sum(1 for v in times.values() if v >= UNEVEN * mid)
-        d["cause"] = d["cause"] or "uneven work between blocks"
+        because("uneven_blocks", "uneven work between blocks")
         d["evidence"].append(f"block {cta} worked {times[cta]:.1f} µs, the median block {mid:.1f} µs; {slow} of {len(times)} blocks "
                              f"are more than {100 * (UNEVEN - 1):.0f} % over the median")
         d["fits"].append("share the work evenly between the blocks")
@@ -170,7 +184,7 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
                      "times_floor": _r(here / mean)}
     near = _neighbours(m, node)
     if near and near.get("slower", 0) >= SLOWER:
-        d["cause"] = d["cause"] or f"blocks of {near['launch']} on the same SMs"
+        because("shared_sms", f"blocks of {near['launch']} on the same SMs")
         d["evidence"].append(f"its blocks take {near['slower']} times as long where a block of {near['launch']} runs on their SM "
                              f"({near['blocks_beside']} beside, {near['blocks_alone']} alone)")
         d["fits"].append(f"start {near['launch']} later, or keep it off these SMs, if nothing on the path needs it yet")
@@ -181,21 +195,44 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
         d["unknown"].append(f"{near['blocks_beside']} of its blocks shared their SM with {near['launch']}, and too few ran alone to "
                             "compare: whether that slows it is not known. Measure it without that launch, or started later")
     if floor and floor.get("limit") in ("memory bandwidth", "arithmetic") and floor["times_floor"] <= AT_FLOOR:
-        d["cause"] = f"{floor['limit']} limit"
+        because("hardware_limit", f"{floor['limit']} limit")
         d["fits"] = [f"nothing to gain from faster code: it runs at the {floor['limit']} limit. Only fewer "
                      f"{'bytes' if floor['limit'] == 'memory bandwidth' else 'operations'} help, or other work beside it"]
-    # the first phase after a wait in which the block stood ready
-    first = next((p for p in info.named_phases(node) if p in phases and not p.startswith("wait_")), None)
-    stood = max((float(s.get("wait_producer") or 0) for s in m["path"] if s["node"] == top and not s.get("phase")), default=0.0)
-    if first and stood > 0 and phases[first] >= .1 * us and len(phases) > 1:
-        d["evidence"].append(f"before its release the block stood idle for {stood:.1f} µs; `{first}` ({phases[first]:.1f} µs) runs right "
-                             "after it")
-        d["fits"].append(f"if `{first}` does not need the producer's data, do it before the wait: up to "
-                         f"{min(stood, phases[first]):.1f} µs less")
+    # work that a wait held back although the block stood ready, and work before the wait of a block that started late
+    for s in m["path"]:
+        if s["node"] != top or s["cta"] != cta or s["kind"] != "handoff" or not s.get("wait_producer"):
+            continue
+        nxt = next(iter(_phases(node, cta, [(s["end"], s["end"] + 1e-3)])), None)
+        if nxt and nxt in phases and phases[nxt] >= .1 * us and nxt not in _wait_names(node):
+            stood = s["wait_producer"]
+            d["evidence"].append(f"the block stood idle for {stood:.1f} µs until {s['producer'][0]} let it go on; `{nxt}` ({phases[nxt]:.1f} µs) "
+                                 "runs right after that")
+            d["fits"].append(f"if `{nxt}` does not need the data of {s['producer'][0]}, do it before the wait: up to "
+                             f"{min(stood, phases[nxt]):.1f} µs less")
+            if phases[nxt] >= .5 * us:
+                because("work_behind_a_wait", f"`{nxt}` runs only after the wait")
+    c = next(c for c in node["ctas"] if c[0] == cta)
+    before = [(a, min(b, c[3])) for a, b in spans if c[3] is not None and a < c[3]]
+    if before:
+        pre = {k: v for k, v in _phases(node, cta, before).items() if k}
+        t = sum(pre.values())
+        prod = next((s["producer"][0] for s in m["path"] if s["node"] == top and s["cta"] == cta and s.get("producer")), None)
+        if t >= .1 * us and prod:
+            names = ", ".join(f"`{k}`" for k in pre)
+            d["evidence"].append(f"{names} ({t:.1f} µs) runs before the wait for {prod}, but this block started only after {prod} had ended")
+            d["fits"].append(f"start {name} while {prod} still works (programmatic dependent launch): {names} is then done by the time {prod} "
+                             f"ends, up to {t:.1f} µs less")
+            if t >= .5 * us:
+                because("started_late", f"{name} started too late: {names} could have run beside {prod}")
     d["floor"] = floor
     if floor is None:
         d["unknown"].append("how short it can get: declare the bytes or operations it cannot avoid, Slot(needs={'bytes': ...})")
-    if d["cause"] is None:
+    if not found and idle and idle[0] >= .5 * us:
+        because("slow_producer", f"its own work: {idle[1]} waits for it")
+    d["cause_id"] = min(found, key=CAUSE_ORDER.index, default=None)
+    d["cause"] = found.get(d["cause_id"])
+    d["also"] = [found[k] for k in sorted(found, key=CAUSE_ORDER.index)[1:]]
+    if d["cause_id"] in (None, "slow_producer"):
         where = f"`{phase}`" if phase else "the kernel"
         d["unknown"].append(f"why {where} takes this long: the map shows where, not why. Read its source"
                             + ("" if cg else ", and run `check-kernel --build` for the compiler's messages"))
@@ -206,11 +243,11 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
 def _wait(m, kind, name, producer, phase, group) -> dict:
     us = sum(s["end"] - s["start"] for s in group) if kind != "loop" else sum(i[1] for s, i in group)
     d = {"where": {"launch": name, "phase": phase}, "us": us, "what": "waiting", "evidence": [], "fits": [], "unknown": [],
-         "cause": None, "floor": None}
+         "cause": None, "cause_id": None, "floor": None}
     segs = group if kind != "loop" else [s for s, _ in group]
     if kind == "handoff":
         d["on_whom"] = f"{producer}, which had already {'published' if phase else 'ended'}"
-        d["cause"] = "slow handoff"
+        d["cause"], d["cause_id"] = "slow handoff", "slow_handoff"
         d["fits"].append(f"another way to tell {name} that {producer} is done; faster code in either kernel does not help")
         others = [s["end"] - s["start"] for s in m["path"] if s["kind"] == "handoff" and not s.get("transit")
                   and bool(s.get("phase")) == bool(phase) and s not in segs and s["end"] > s["start"]]
@@ -224,19 +261,19 @@ def _wait(m, kind, name, producer, phase, group) -> dict:
             d["fits"].append(f"start {name} while {producer} still runs, so that what comes before its wait is done by then")
     elif kind == "transit":
         d["on_whom"] = "the link to the other GPUs: their data was sent and not seen yet"
-        d["cause"] = "transfer between GPUs"
+        d["cause"], d["cause_id"] = "transfer between GPUs", "slow_transfer"
         d["fits"].append("fewer bytes or fewer steps between the GPUs")
         lat = ((m.get("comm") or {}).get("clock") or {}).get("clockfree_min_wait_ns")
         d["floor"] = {"us": _r(lat / 1000 * len(segs)), "why": "the shortest receive of any GPU on its own clock"} if lat else None
     elif kind == "skew":
         ranks = sorted({s.get("producer_rank") for s in segs if s.get("producer_rank") is not None})
         d["on_whom"] = f"GPU {', '.join(map(str, ranks))}, which had not sent yet" if ranks else "another GPU that had not sent yet"
-        d["cause"] = "another GPU is late"
+        d["cause"], d["cause_id"] = "another GPU is late", "slow_peer"
         d["floor"] = {"us": 0.0, "why": "all GPUs send at the same time"}
         d["fits"].append("look at what that GPU did before it sent (its own map). A change in this kernel does not help")
     elif kind == "slot":
         d["on_whom"] = f"an SM: {producer} was on it" if producer else "an SM that was taken"
-        d["cause"] = "more blocks than fit at once"
+        d["cause"], d["cause_id"] = "more blocks than fit at once", "no_free_slot"
         d["fits"].append("fewer or smaller blocks, so that all fit at once")
         d["unknown"].append("how short it can get")
     elif kind == "launch":
@@ -246,13 +283,21 @@ def _wait(m, kind, name, producer, phase, group) -> dict:
         on = segs[0].get("on") if kind == "wait" else group[0][1][3]
         if on == PEERS:
             d["on_whom"] = "another GPU"
-            d["cause"] = "another GPU is late, or the transfer is slow"
+            d["cause"], d["cause_id"] = "another GPU is late, or the transfer is slow", "slow_peer"
             d["fits"].append("look at the other GPU. A change in this kernel does not help")
+            own = [max((r for r in rows if r[5] is not None), key=lambda r: r[5], default=None) for rows in
+                   ((next(n for n in m["nodes"] if n["name"] == segs[0]["node"]).get("warps") or {}).values())]
+            names = next(n for n in m["nodes"] if n["name"] == segs[0]["node"]).get("phases") or []
+            sent = max((r[2 + names.index("sent")] or 0 for r in own if r), default=0) if "sent" in names else 0
+            held = sum(min(s["end"], sent) - s["start"] for s in segs if s["start"] < sent) if kind == "wait" else 0
+            if held > .1 * us:
+                d["unknown"].append(f"{held:.1f} µs of it passed before the last block of this launch seen here had sent its own data: if the other "
+                                    "GPU needs that first, it is this launch that was late")
             d["unknown"].append("whether the other GPU sent late or the data was long on its way: map all GPUs of the step")
         elif on and on.startswith(SELF):
             doing = sorted({s["doing"] for s in segs if s.get("doing")})
             d["on_whom"] = f"the {on[len(SELF):]} warps of its own block" + (f", which were in `{'`, `'.join(doing)}`" if doing else "")
-            d["cause"] = f"the {on[len(SELF):]} warps are slower"
+            d["cause"], d["cause_id"] = f"the {on[len(SELF):]} warps are slower", "slow_role"
             d["fits"].append(f"make the {on[len(SELF):]} warps faster or start them earlier; faster code in the waiting warps does not help")
         elif on:
             d["on_whom"] = on
@@ -300,7 +345,12 @@ def diagnose(m: Mapping, top: int = 5, peak: Optional[Mapping] = None, prev: Opt
     if abs(lost) > .05 + .002 * len(m.get("path", [])):
         out["warning"] = f"{lost:.1f} µs of the step are on no path segment: do not use this map"
     if prev is not None:
-        out["against"] = against(prev, m, same, same_prev)
+        g = out["against"] = against(prev, m, same, same_prev)
+        back = next((r for r in g["moved"] if r["delta_us"] > 0), None) if g.get("verdict") else None
+        for d in items if back else ():
+            if d["what"] == "work" and back["segment"] == f"work {d['where']['launch']}":
+                d["cause_id"] = "exposed_by_the_last_change"
+                d["evidence"].insert(0, f"the last change brought it onto the path: {back['prev_us'] or 0} µs before, {back['cur_us']} µs now")
     return out
 
 
@@ -364,7 +414,7 @@ def render_text(d: Mapping) -> str:
         if len(w.get("phases_us") or {}) > 1:
             L.append("   phases:       " + ", ".join(f"{k} {v}" for k, v in w["phases_us"].items()))
         L.append(f"   work or wait: {x['what']}" + (f", on {x['on_whom']}" if x.get("on_whom") else ""))
-        L.append("   cause:        " + (x["cause"] or "unknown"))
+        L.append("   cause:        " + (x["cause"] or "unknown") + "".join(f"; also: {c}" for c in x.get("also", ())))
         f = x.get("floor")
         L.append("   floor:        " + (f"{f['us']} µs ({f['why']})" if f else "unknown"))
         L.extend("   evidence:     " + e for e in x["evidence"])

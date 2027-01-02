@@ -45,7 +45,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence
 
-from .record import CtaStamp, WarpStamp
+from .record import BASE_PHASES, CtaStamp, WarpStamp
 
 WORK, HANDOFF, SLOT, LAUNCH, WAIT_PRODUCER = "work", "handoff", "slot", "launch", "wait_producer"
 WAIT = "wait"  # inside a kernel, charged to no producer launch (``Segment.on`` says what is known)
@@ -113,6 +113,14 @@ def marked_wait(x: CtaStamp, slot, waits: dict) -> float:
     """ns that the warp of ``x`` that ended last spent in marked waits after its release."""
     plain, summed = _inner(x, _last_warp(x), slot, waits)
     return sum(max(0.0, b - max(a, x.w)) for a, b, _ in plain) + sum(s[1] for s in summed)
+
+
+def _prepared(w, slot, waits: dict, until: float) -> float:
+    """When warp ``w`` had done what it does before its dependency wait: its last named phase mark up to ``until``."""
+    names = slot.all_phases if slot is not None else ()
+    marks = [t for k, t in enumerate(w.t) if k >= len(BASE_PHASES) and t is not None and t <= until
+             and k < len(names) and names[k] not in waits] if w is not None else []
+    return max(marks, default=-float("inf"))
 
 
 def _published(y: CtaStamp, slot, until: Optional[str]) -> tuple:
@@ -257,8 +265,17 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                 segs.append(Segment(HANDOFF, x.node, x.cta, r, ws, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
                 x, t = z, r
                 continue
+        # what x did before its wait is work: it is on the path as far as no producer worked beside it
+        ready = min(_prepared(w, slot, waits, ws), ws)
+        if ready > x.s:
+            lo = max(x.s, R if R is not None else x.s)
+            if ready > lo:
+                if y is not None:
+                    segs.append(Segment(HANDOFF, x.node, x.cta, ready, ws, (y.node, y.cta)))
+                segs.append(Segment(WORK, x.node, x.cta, lo, ready if y is not None else ws))
+                ws = lo
         if R is not None and x.s <= R:  # resident before the producer finished
-            segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta), wait_producer=R - x.s))
+            segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta), wait_producer=max(0.0, R - max(x.s, ready))))
             x, t = y, y.e
             continue
         lo = R if R is not None else -float("inf")
