@@ -400,8 +400,11 @@ int main() {{ static long long buf[256]; threadIdx.x = 4; k(buf); printf("%d", o
 
 @pytest.mark.parametrize("wait, code", [
     ("__syncthreads();", "W108"), ('asm volatile("bar.sync 0;");', "W108"), ("warpgroup_wait<0>();", "W108"),
+    ("bar_sync(1, n);", "W108"), ("outer(1);", "W108"),
     ("while (see(p) < e) {}", None), ("/* before __syncthreads() */ while (see(p) < e) {}", None)])
 def test_a_barrier_in_a_loop_needs_the_ordered_timer(wait, code):
+    helpers = '__device__ void inner(int i) { asm volatile("bar.sync %0;" :: "r"(i)); }\n__device__ void outer(int i) { inner(i); }\n'
+    codes = lambda text, name: [f.code for f in check_cuda(helpers + KERNEL % (name, text, name)).findings]  # noqa: E731
     loop = "for (unsigned i = 0; i < e; ++i) { CTAMAP_ACC_BEGIN%s(wait_tile); " + wait + " CTAMAP_ACC_END%s(wait_tile); }"
     assert ("W108" in codes(loop % ("", ""), "main")) == (code == "W108")
     got = codes(loop % ("_ORDERED", "_ORDERED"), "main")

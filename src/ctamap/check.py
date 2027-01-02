@@ -60,7 +60,7 @@ WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(",
 # operations whose completion only an ordered mark sees
 # barriers that a later timer does not wait for by itself: no value to branch on
 BARRIER_PATTERNS = (*WAIT_PATTERNS, r"\bpdl_wait\s*\(", r"__syncthreads\w*\s*\(", r"\bbar(?:rier)?\.(?:cta\.)?(?:sync|red|arrive\.wait)",
-                    r"\b(?:cp\.async|wgmma)\.wait_group", r"\bwarpgroup_wait\w*\s*(?:<[^<>]*>)?\s*\(")
+                    r"\b(?:cp\.async|wgmma)\.wait_group", r"\bbar_sync\w*\s*\(", r"\bwarpgroup_wait\w*\s*(?:<[^<>]*>)?\s*\(")
 SYNC_PATTERNS = (*WAIT_PATTERNS, r"\bpdl_wait\s*\(", r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*\(", r"\bbar(?:rier)?\.(?:cta\.)?(?:sync|red|arrive\.wait)",
                  r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
                  r"\bcuda::(?:std::)?atomic_thread_fence")
@@ -700,6 +700,14 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
             break
         whole |= more
     poll_call = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(whole))) + r")\s*\([^;]*;") if whole else None
+    # device functions that hold a barrier, directly or through another one
+    barrier = "|".join(BARRIER_PATTERNS)
+    held = {name for kind, name, _, _, a, b in funcs if kind == "device" and re.search(barrier, nocomment[a:b])}
+    while more := {name for kind, name, _, _, a, b in funcs if kind == "device" and held and name not in held
+                   and re.search(r"\b(?:" + "|".join(map(re.escape, held)) + r")\s*(?:<[^<>;]*>)?\s*\(", s[a:b])}:
+        held |= more
+    if held:
+        barrier += r"|\b(?:" + "|".join(map(re.escape, sorted(held))) + r")\s*(?:<[^<>;]*>)?\s*\("
     for kind, name, params, ps, a, b in funcs:
         body = s[a + 1:b]
         marks = _marks(s, a, b)
@@ -828,7 +836,7 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
         plain = [m for m in marks if re.fullmatch(r"CTAMAP_ACC_(BEGIN|END)(_IF)?", m.group(1)) and m.group(2).startswith("wait_")]
         for m, after in zip(plain, plain[1:]):
             if "BEGIN" in m.group(1) and "END" in after.group(1):
-                if sync := re.search("|".join(BARRIER_PATTERNS), nocomment[m.start():after.start()]):
+                if sync := re.search(barrier, nocomment[m.start():after.start()]):
                     F("W108", after.start(), f"{sync.group(0).strip(' (')} is no poll: {after.group(1)}({after.group(2)}) reads the plain timer, "
                                              "which can run before it is done. Use CTAMAP_ACC_BEGIN_ORDERED / CTAMAP_ACC_END_ORDERED")
         for nm, ev in acc.items():

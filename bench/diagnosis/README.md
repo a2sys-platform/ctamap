@@ -57,7 +57,7 @@ alone would see which value is odd.
     what the tool had answered. `stats` is no longer a harmless oddity.
   - The stand-in for the other GPU has a block on every SM. With one block the scheduler put two blocks of `blend` on one SM and left
     another SM out.
-  - `table` follows a chain of loads instead of computing, so that a second block on the SM does not slow it. `blend` sleeps exactly
+  - `table` is one chain of dependent operations instead of parallel ones, so that a second block on the SM does not slow it. `blend` sleeps exactly
     as long as told. A short loop with 320 live values is no longer a harmless oddity: `fetch` then takes 12 to 15 µs instead of 1.2.
   - In c13 the registers in memory do cost that time in `fetch`. The table is still the largest part.
 - A case whose fault did not appear on the GPU (for example, the compiler did not serialize) is repaired and run again, and the
