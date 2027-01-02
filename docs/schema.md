@@ -221,7 +221,7 @@ the other), 1 of 10 (two and two), 1 of 25 (three and three).
 | `us`, `pct`, `launches` | length on the path, share of the step, number of launches |
 | `what` | `work`, `waiting`, or `unknown: work or waiting` (a launch without marks) |
 | `on_whom` | for a wait: the launch, role, GPU or SM it waits for; `unknown` if nothing says it |
-| `cause_id`, `cause`, `also` | the cause by rule, in words, and further ones that were seen. null: unknown. Ids: `hardware_limit`, `shared_sms`, `uneven_blocks`, `work_behind_a_wait`, `started_late`, `wgmma_serialized`, `registers_spilled`, `slow_producer`, `exposed_by_the_last_change`, `slow_handoff`, `slow_transfer`, `slow_peer`, `slow_role`, `no_free_slot`, `cannot_tell` |
+| `cause_id`, `cause`, `also` | the cause by rule, in words, and further ones that were seen. null: unknown. Ids: `hardware_limit`, `stacked_blocks`, `shared_sms`, `uneven_blocks`, `work_behind_a_wait`, `started_late`, `wgmma_serialized`, `registers_spilled`, `slow_producer`, `exposed_by_the_last_change`, `slow_handoff`, `slow_transfer`, `slow_peer`, `slow_role`, `no_free_slot`, `cannot_tell` |
 | `sure` | `shown` (by times in the map), `likely` (seen, its cost not measured), `possible` (the source has to decide); null without a cause |
 | `floor` | `us`, `why`, optional `limit`, `times_floor`; null: unknown |
 | `evidence`, `fits`, `unknown` | sentences: what shows it, which changes fit, what the map cannot tell |

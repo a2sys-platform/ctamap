@@ -21,7 +21,7 @@ NORMAL = dict(
     reply=1.0,
     prep=1.0,
     work=5.0,
-    stats=5.0,
+    stats=1.0,
     update=4.0,
     vendor=2.0,
     project=4.0,
@@ -73,7 +73,7 @@ CASES = {
     "c01": _case(dict(project=30.0, plain=0), "wgmma_serialized", "project", ("products",), ("overlap_wgmma",)),
     "c02": _case(dict(mix=28.0, live=320), "registers_spilled", "blend", ("mix",), ("fewer_live_values",)),
     "c03": _case(dict(embed=18.0, table=26.0), "work_behind_a_wait", "blend", ("table",), ("do_it_before_the_wait",)),
-    "c04": _case(dict(mix=20.0, stats=40.0), "shared_sms", "blend", ("mix",), ("move_the_other_launch",)),
+    "c04": _case(dict(embed=12.0, stats=50.0), "shared_sms", "embed", ("out",), ("move_the_other_launch",)),
     "c05": _case(dict(embed=32.0), "slow_producer", "embed", ("out",), ("faster_producer", "faster_code_here")),
     "c06": _case(dict(embed=8.0, nap_ns=30000), "slow_handoff", "blend", ("wait_ready",), ("faster_signal",)),
     "c07": _case(dict(reply=28.0), "slow_peer", "blend", ("received",), ("look_at_the_other_gpu",)),
@@ -104,13 +104,11 @@ CASES = {
 # What looks like a fault in the source or the launches and costs next to nothing. Without it a reader of the launches alone
 # would see which value is odd. Half of these, drawn anew for every repeat, go into every case where they stay harmless.
 HARMLESS = {
-    "live": 320,
     "plain": 0,
     "nap_ns": 1500,
     "slope": 2.5,
     "table": 2.5,
     "prep": 3.0,
-    "stats": 12.0,
     "reply": 2.5,
 }
 
@@ -119,11 +117,9 @@ def quantities(name, repeat=0):
     """(the step, the step before the last change or None) of a case, with its harmless oddities."""
     c, pick = CASES[name], random.Random(f"{name} {repeat}")
     fault = {k for q in (c["quantities"], c["before"] or NORMAL) for k in q if q[k] != NORMAL[k]}
-    big_mix = fault & {"mix", "slope"}  # spilling, uneven work or a neighbour would then matter
-    free = [k for k in HARMLESS if k not in fault and not (big_mix and k in ("live", "slope", "stats"))]
+    big_mix = fault & {"mix", "slope"}  # uneven work would then matter
+    free = [k for k in HARMLESS if k not in fault and not (big_mix and k == "slope")]
     odd = {k: HARMLESS[k] for k in pick.sample(free, (len(free) + 1) // 2)}
-    if "live" in odd:
-        odd["mix"] = 3.0
     return {**c["quantities"], **odd}, {**c["before"], **odd} if c["before"] else None
 
 
@@ -179,6 +175,11 @@ def graph(q):
     return g
 
 
+ONE_PER_SM = (
+    120 << 10
+)  # bytes of shared memory: two blocks of ``blend`` do not fit on one SM. Without it a few did, and ran slower
+
+
 def launches(q, count):
     """What the host does: (launch, grid, block, stream, started early, {argument: value}). ``count``: quantity -> loop count."""
     rows = [("stats", SM // 2, 256, 2, False, {"rounds": count["stats"]})]
@@ -211,6 +212,7 @@ def launch_text(q, count):
         out.append(
             f"{name}: grid {grid}, block {block}, stream {stream}"
             + (", programmatic dependent launch" if early else "")
+            + (f", {ONE_PER_SM >> 10} KB of shared memory" if name == "blend" else "")
             + "".join(f", {k}={v}" for k, v in args.items())
         )
     return "\n".join(out) + ("\nbuild of blend: -DLIVE=%d; build of project: -DPLAIN=%d" % (q["live"], q["plain"]))

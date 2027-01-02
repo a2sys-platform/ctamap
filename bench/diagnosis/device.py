@@ -103,7 +103,12 @@ class Gpu:
         for name, grid, block, stream, early, values in cases.launches(q, count):
             stamp = [ptr(session.ptr(name))] if marked and name != "vendor" else []
             self.kernel(name, "normal" if name == "vendor" else form, q).launch(
-                (grid,), (block,), self.args(name, values) + stamp, self.streams[stream].cuda_stream, pdl=early
+                (grid,),
+                (block,),
+                self.args(name, values) + stamp,
+                self.streams[stream].cuda_stream,
+                smem=cases.ONE_PER_SM if name == "blend" else 0,
+                pdl=early,
             )
         _ck(
             cu.cuStreamWriteValue32(cu.CUstream(self.starter.cuda_stream), cu.CUdeviceptr(go), self.ran, 0),

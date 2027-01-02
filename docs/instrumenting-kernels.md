@@ -168,6 +168,9 @@ Build flags of the stamped build: `-DCTAMAP=1`, optionally:
   without PDL (the 1.3 µs element-wise kernel: +0.10 µs vs +0.19 µs).
 - `-DCTAMAP_GUARD=1` with `CTAMAP_WARPS`: the warps that do not record skip the marks, one branch per mark. With
   `CTAMAP_WRITERS` it is on. (`CTAMAP_WARPS=1 CTAMAP_GUARD=1`, "CTA mode" in overhead.md, is the same as the default.)
+- `-DCTAMAP_LOOPS=0|1|2`: the `CTAMAP_ACC_*` marks. 2 (default): those of waits (`wait_*`) read the plain timer. A wait ends when a polled
+  value has come, so nothing has to be ordered before it. Others use the ordered timer, which first loads a word from memory. 1: all
+  use the ordered timer. 0: none, for measuring only, because the map then counts such waits as work.
 - `-DCTAMAP_ENDS_ONLY=1` is a measurement knob only: no start and no end-of-wait mark. Its records are not maps.
 - `-DCTAMAP_DIRECT=1` is a measurement knob only (each mark also stored at once, the older design; see overhead.md).
 

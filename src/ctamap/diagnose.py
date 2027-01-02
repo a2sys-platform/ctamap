@@ -37,6 +37,7 @@ NEARLY_ALL = 0.9  # of a kernel's work in one phase: what holds for the kernel h
 # of several causes that are equally well shown the first one here: what the times of the blocks show comes before what the compiler said about the kernel
 CAUSE_ORDER = (
     "hardware_limit",
+    "stacked_blocks",
     "shared_sms",
     "uneven_blocks",
     "work_behind_a_wait",
@@ -117,6 +118,26 @@ def _neighbours(m: Mapping, node: Mapping) -> Optional[dict]:
     return best
 
 
+def _stacked(node: Mapping) -> Optional[dict]:
+    """Do blocks of this launch that share an SM with another block of the same launch take longer than the others?"""
+    by_sm: dict = {}
+    for c in node.get("ctas", []):
+        if c[1] is not None and c[1] >= 0:
+            by_sm.setdefault(c[1], []).append(c)
+    beside, alone = [], []
+    for cs in by_sm.values():
+        for c in cs:
+            a, b = c[3] if c[3] is not None else c[2], c[5]
+            over = sum(max(0.0, min(b, o[5]) - max(a, o[3] if o[3] is not None else o[2])) for o in cs if o is not c)
+            (beside if b > a and over >= 0.5 * (b - a) else alone).append(c)
+    if len(beside) < 2 or len(alone) < ENOUGH:
+        return None
+    slow, fast = (median(_work_us(node, c) for c in cs) for cs in (beside, alone))
+    if fast <= 0 or slow < SLOWER * fast:
+        return None
+    return {"slower": _r(slow / fast), "alone_us": _r(fast), "beside": {c[0] for c in beside}, "alone": len(alone)}
+
+
 def _floor(node: Mapping, peak: Mapping) -> Optional[dict]:
     """The time that the whole launch cannot go below, and how long it took from its first release to its last end."""
     need, rows = node.get("needs") or {}, []
@@ -187,6 +208,23 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
     whole = "cta_wait_us" in node or not _wait_names(node)  # older maps do not say how long the other blocks waited
     times = {c[0]: _work_us(node, c) for c in node["ctas"]} if whole else {}
     near = _neighbours(m, node) if whole else None
+    pile = _stacked(node) if whole else None
+    if pile and cta in pile["beside"]:
+        f.add(
+            "stacked_blocks",
+            "two blocks of this launch on one SM",
+            f"{len(pile['beside'])} of its blocks share an SM with another block of {name} and take {pile['slower']} times as long as the "
+            f"{pile['alone']} others",
+            f"one block of {name} per SM: start it when every SM has room, or make its blocks so large that two do not fit",
+            sure="likely",
+            floor={
+                "us": pile["alone_us"],
+                "why": "its blocks that have an SM without another one",
+                "limit": "one per SM",
+            },
+        )
+    if pile:  # what the sharing explains is not uneven work
+        times = {c: t for c, t in times.items() if (c in pile["beside"]) == (cta in pile["beside"])}
     if near and near.get("slower", 0) >= SLOWER:
         other = near["launch"]
         f.add(
@@ -206,7 +244,8 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
         )
     if "shared_sms" in f.causes:
         # a neighbour explains the difference between the groups: uneven work has to show inside one of them
-        times = {c: t for c, t in times.items() if c in next(g for g in near["groups"] if cta in g)}
+        group = next((g for g in near["groups"] if cta in g), set())
+        times = {c: t for c, t in times.items() if c in group}
     if len(times) >= ENOUGH:
         mean, mid = sum(times.values()) / len(times), median(times.values())
         if mid > 0 and times[cta] >= UNEVEN * mid and times[cta] - mean >= 0.1 * here and mean < here:
@@ -217,12 +256,15 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
                 f"block {cta} worked {times[cta]:.1f} µs, the median block {mid:.1f} µs; {slow} of {len(times)} blocks are more than "
                 f"{100 * (UNEVEN - 1):.0f} % over the median",
                 "share the work evenly between the blocks",
-                sure="likely" if "shared_sms" in f.causes else "shown",
+                sure="likely",
                 floor={
                     "us": mean,
                     "why": "the mean of its blocks: what even shares would take",
                     "limit": "even shares",
                 },
+            )
+            f.unknown.append(
+                "whether the slow blocks have more work or run slower where they are: the times do not say it"
             )
     # work right after a wait in which the block stood ready, if other work follows that may be what needs the data
     order = [k for k in phases if k and k not in _wait_names(node)]

@@ -40,7 +40,7 @@ def lengths(m):
     """Map -> {place: us}: the producer, and the phases of the block that ended last."""
     node = {n["name"]: n for n in m["nodes"]}
     work = node["work"]
-    last = str(max(work["ctas"], key=lambda r: r[5])[0])
+    last = str(max((r for r in work["ctas"] if str(r[0]) in work["warps"]), key=lambda r: r[5])[0])
     row = work["warps"][last][0]
     at = dict(zip(work["phases"], row[2:]))
     found, before = (
