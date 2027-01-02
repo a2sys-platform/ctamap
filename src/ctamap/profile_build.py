@@ -148,9 +148,19 @@ def pick(steps, sampled=()):
 
     With PM ``sampled`` intervals (sorted, disjoint), only the best covered of those steps compete: a step between two
     PM windows has no samples to draw."""
-    counts = collections.Counter(len(s) for s in steps)
-    # The window cuts its first and last step. Among few steps a cut one is as common as a whole one: take the larger.
+    # The window cuts its first and last step, never one between them.
+    whole = steps[1:-1] if len(steps) > 2 else steps
+    counts = collections.Counter(len(s) for s in whole)
+    # Among few steps a cut one is as common as a whole one: take the larger, unless it is the smaller one twice over
+    # (two steps without a gap between them).
     count = max(counts, key=lambda n: (counts[n], n))
+    for n in sorted(counts):
+        if counts[n] == counts[count] and n < count and count % n == 0:
+            few = [[r.get("name") for r in s] for s in whole if len(s) == n]
+            if any([r.get("name") for r in s] == names * (count // n) for s in whole if len(s) == count
+                   for names in few):
+                count = n
+                break
     same = sorted((s for s in steps if len(s) == count), key=span_ns)
     share = [covered(s, sampled) for s in same]
     best = [s for s, c in zip(same, share) if c >= 0.99 * max(share)]
@@ -183,15 +193,24 @@ def span_ns(rows):
     return max(r['end'] for r in rows) - min(r['start'] for r in rows) if rows else 0
 
 
-def graph_edges(run):
-    """pid -> the CUDA graphs that process instantiated: graphs-<pid>.json from the hook, and what the engine wrote
-    itself (``"source": "engine"``), which comes first: it knows the edges, the ids and the names."""
+def graph_edges(run, errors=None):
+    """pid -> the CUDA graphs that process instantiated: graphs-<pid>.json from the hook, and what an engine wrote
+    itself (``"source": "engine"``, kept on each graph). A file that cannot be read is named in ``errors``."""
     out = {}
     for path in sorted(run.glob("graphs-*.json")):
-        doc = json.loads(path.read_text())
-        at, here = 0 if doc.get("source") == "engine" else None, out.setdefault(doc["pid"], [])
-        at = len(here) if at is None else at
-        here[at:at] = doc.get("graphs", [])
+        try:
+            doc = json.loads(path.read_text())
+            pid, graphs = int(doc["pid"]), doc.get("graphs", [])
+            for g in graphs:
+                if not all(len(n) >= 2 for n in g["nodes"]) or not all(len(e) >= 2 for e in g["edges"]):
+                    raise ValueError("a node needs an id and a type, an edge two ids")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if errors is None:
+                raise
+            errors.append(f"{path.name} not used: {type(exc).__name__}: {exc}")
+            continue
+        engine = doc.get("source") == "engine"
+        out.setdefault(pid, []).extend({**g, "source": "engine"} if engine else g for g in graphs)
     return out
 
 
@@ -209,8 +228,11 @@ def level0_map(step, key, meta, graphs=()):
     graph = (from_cuda_graphs(layout.names, [r["graph_node"] for r in step], graphs)
              if graphs else None)
     streams = len({r["stream"] for r in step})
+    engine = any(g.get("source") == "engine" and {int(n[0]) for n in g["nodes"] if int(n[1]) == 0}
+                 == {int(r["graph_node"]) for r in step} for g in graphs)
     if graph is not None:
-        meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s))")
+        meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s)"
+                                + (", given by the engine)" if engine else ")"))
     else:
         if any(r['graph_node'] for r in step):
             raise ValueError("CUDA graph replay has missing or ambiguous graph dependencies; "
@@ -371,7 +393,7 @@ def main(argv, report=None):
             doc.setdefault("meta", {})["pm_warning"] = warning
             errors.append(warning)
 
-    edges_by_pid = graph_edges(run)
+    edges_by_pid = graph_edges(run, errors)
     activity = records(run)
     for dev, raw in sorted(activity.items()):
         # Keep calibration launches for clock matching and the raw timeline only.
@@ -389,7 +411,8 @@ def main(argv, report=None):
         meta = {"level": 0, "device": dev, "split": how,
                 "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
                 "steps_in_window": len(steps), "same_kernel_name_order": matches,
-                "selection": "most frequent kernel count (largest in tie), best PM coverage if sampled, "
+                "selection": "most frequent kernel count between the cut ends (largest in tie), "
+                             "best PM coverage if sampled, "
                              "upper median span",
                 "steps_like_this": same, "steps_like_this_basis": "kernel count only",
                 "kernels": count, "edges": "chain in issue order"}

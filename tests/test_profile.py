@@ -389,24 +389,59 @@ for i in range(2):
         assert t.strips(1000, 6000)['samples'] == [[0, 1, 0], [5, 6, 1]]
 
 
-def test_a_helper_that_exited_before_the_window_is_not_waited_for(tmp_path):
-    """An engine may run a short Python process while it starts. It loads the hook and is gone before the window."""
+def _ended_process(run, *marks):
+    """A process that loaded the hook and is gone."""
     child = subprocess.Popen([sys.executable, "-c", ""])
     child.wait()
-    (tmp_path / f"seen-{child.pid}").write_text("{}")
-    (tmp_path / "seen-1").write_text("{}")
-    (tmp_path / "done-1").write_text("{}")
+    (run / f"seen-{child.pid}").write_text(json.dumps({"pid": child.pid}))
+    for m in marks:
+        (run / f"{m}-{child.pid}").write_text("{}")
+    return str(child.pid)
+
+
+def _finished(run):
+    (run / "seen-1").write_text("{}")
+    (run / "done-1").write_text("{}")
+
+
+def test_a_helper_that_exited_before_the_window_is_not_waited_for(tmp_path):
+    """An engine may run a short Python process while it starts. It loads the hook and is gone before the window."""
+    pid = _ended_process(tmp_path)
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    (tmp_path / "arm").touch()
     began = time.monotonic()
     hook = P.wait_collected(str(tmp_path), 30)
     assert time.monotonic() - began < 5
     assert P.collection_errors(str(tmp_path), hook) == []
+    assert hook["gone_before_window"] == [pid]  # said, not hidden
 
 
-def test_a_process_that_died_inside_the_window_is_still_missed(tmp_path):
-    child = subprocess.Popen([sys.executable, "-c", ""])
-    child.wait()
-    for name in (f"seen-{child.pid}", f"armed-{child.pid}", "seen-1", "done-1"):
-        (tmp_path / name).write_text("{}")
+@pytest.mark.parametrize("marks", [("armed",), ()])
+def test_a_process_that_ended_after_the_window_opened_is_missed_at_once(tmp_path, marks):
+    """Also one that had not begun to record yet: the hook looks for the window every 10 to 20 ms."""
+    (tmp_path / "arm").touch()
+    pid = _ended_process(tmp_path, *marks)
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    began = time.monotonic()
+    hook = P.wait_collected(str(tmp_path), 30)
+    assert time.monotonic() - began < 5
+    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {pid}"]
+
+
+def test_a_capture_without_any_record_is_not_complete(tmp_path):
+    pid = _ended_process(tmp_path)
+    P.note_gone(str(tmp_path))
+    hook = P.wait_collected(str(tmp_path), 5)
+    assert P.collection_errors(str(tmp_path), hook) == [
+        f"every process with a collector ended before the window opened: {pid}"]
+
+
+@pytest.mark.parametrize("name", ["rank0", "999999"])
+def test_an_engines_own_ids_are_waited_for(tmp_path, name):
+    (tmp_path / f"seen-{name}").write_text("{}")
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
     hook = P.wait_collected(str(tmp_path), 0.5)
-    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {child.pid}"]
-
+    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {name}"]

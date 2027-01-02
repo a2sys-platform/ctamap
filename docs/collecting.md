@@ -252,9 +252,11 @@ An engine that adds the nodes itself knows every edge and what each node is for.
 ```
 
 The ids have to be those of the **running** graph, which the kernel records carry: `cuptiGetGraphExecId(exec) << 32`
-plus the low 32 bits of `cuptiGetGraphNodeId(node)` of the graph it was made from. Such an entry comes before what the
-hook recorded, and it settles what the low bits alone cannot: an engine with graphs of several sizes can have several with as
-many nodes and different edges. The names appear in the map in place of `012.kernel_name`; a name must be unique in its graph.
+plus the low 32 bits of `cuptiGetGraphNodeId(node)` of the graph it was made from. Such an entry settles
+what the low bits alone cannot: an engine with graphs of several sizes can have several with as many nodes and different
+edges. It does not overrule CUDA: if the hook recorded that graph with other edges, or an edge names an unknown id or closes
+a cycle, no map is made and the message says why. The names appear in the map in place of `012.kernel_name`; a name must be
+unique in its graph. `meta.edges` says when the edges came from the engine.
 
 ### Capture-wide viewer
 

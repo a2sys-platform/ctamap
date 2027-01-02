@@ -53,44 +53,57 @@ def _pids(run: str, prefix: str) -> set:
     return {n.split("-", 1)[1] for n in os.listdir(run) if n.startswith(prefix + "-")}
 
 
-def _alive(pid: str) -> bool:
+def _ended(run: str, pid: str) -> bool:
+    """The process of seen-<pid> is gone. Only for files a hook wrote: an engine may use the same names with its own id
+    (seen-rank0) for what it still has to deliver, and such an id says nothing about a process."""
     try:
+        with open(os.path.join(run, f"seen-{pid}")) as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict) or not (str(doc.get("pid")) == pid or doc.get("collector") == "native"):
+            return False
         os.kill(int(pid), 0)
-    except (ProcessLookupError, ValueError):
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError, OverflowError):
         return False
-    except PermissionError:
-        pass
     try:                                    # a zombie still has its pid
         with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
     except OSError:
-        return True
+        return False
 
 
-def _note_gone(run: str) -> set:
-    """Mark (gone-<pid>) the processes that loaded the hook and exited before the window began: helpers the command
-    ran while starting. They have no records of the window, and nobody is left to write done-<pid>. One that had begun
-    (armed-<pid>) and died is not among them: its records are lost. Called while the command runs; later all are gone."""
-    for pid in _pids(run, "seen") - _pids(run, "done") - _pids(run, "error") - _pids(run, "armed") - _pids(run, "gone"):
-        if not _alive(pid) and not any(os.path.exists(os.path.join(run, f"{k}-{pid}")) for k in ("armed", "done", "error")):
+def _unfinished(run: str) -> set:
+    return _pids(run, "seen") - _pids(run, "done") - _pids(run, "error")
+
+
+def note_gone(run: str) -> None:
+    """Mark (gone-<pid>) the processes that loaded the hook and ended before the window opened: helpers the command ran
+    while starting. They have no records of the window. ``arm`` is looked at last, so a process is marked only if it was
+    gone before the window; one that ends later is missed, whether it had begun to record or not."""
+    ended = [pid for pid in _unfinished(run) - _pids(run, "armed") - _pids(run, "gone") if _ended(run, pid)]
+    if not os.path.exists(os.path.join(run, "arm")):
+        for pid in ended:
             open(os.path.join(run, f"gone-{pid}"), "w").close()
-    return _pids(run, "gone")
 
 
 def wait_collected(run: str, timeout_s: float, proc=None) -> dict:
-    """Until every process that loaded the hook and lived to see the window wrote done-<pid> (or error-<pid>), the
-    command exited, or timeout."""
+    """Until every process that loaded the hook wrote done-<pid> (or error-<pid>) or ended, the command exited, or
+    timeout. Nobody is left to write for a process that ended; ``collection_errors`` says whether it is missed."""
     end = time.time() + timeout_s
     while time.time() < end:
-        seen = _pids(run, "seen") - _note_gone(run)
-        done = _pids(run, "done") | _pids(run, "error")
-        if seen and seen <= done:
+        if _pids(run, "seen") and all(_ended(run, pid) for pid in _unfinished(run)):
             break
         if proc is not None and proc.poll() is not None:
             break
         time.sleep(0.2)
+    return hook_state(run)
+
+
+def hook_state(run: str) -> dict:
     return {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
-            "errors": sorted(_pids(run, "error"))}
+            "errors": sorted(_pids(run, "error")),
+            "gone_before_window": sorted(_pids(run, "gone") & _unfinished(run))}
 
 
 def collection_errors(run: str, hook: dict) -> list:
@@ -98,7 +111,10 @@ def collection_errors(run: str, hook: dict) -> list:
     errors = []
     if not hook["seen"]:
         errors.append("no collector attached")
-    missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"]) - _pids(run, "gone")
+    gone = set(hook.get("gone_before_window", ()))
+    if gone and not hook["done"] and not hook["errors"]:
+        errors.append("every process with a collector ended before the window opened: " + ", ".join(sorted(gone)))
+    missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"]) - gone
     if missing:
         errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
     for pid in hook["errors"]:
@@ -349,6 +365,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                         break
                     pause(min(delay_left, 0.1))
             if proc.poll() is None:
+                note_gone(run)
                 if pm_proc is not None:
                     open(os.path.join(run, "pm-start"), "w").close()
                     pm_wait("pm-started", 30, windows[0])
@@ -366,6 +383,8 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
                         report["pm_start_to_arm_ns"] = arm_begin - started
         else:
             while proc.poll() is None and not os.path.exists(os.path.join(run, "disarm")):
+                if not os.path.exists(os.path.join(run, "arm")):
+                    note_gone(run)
                 if pm_proc is not None:
                     if any((w / "pm-error").exists() for w in windows) or pm_proc.poll() is not None and (
                             pm_proc.returncode or not (windows[-1] / "pm-done").exists()):
@@ -404,8 +423,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         report["disarm_ns"] = time.time_ns()
         if proc is not None:
             report["exit"] = stop(proc)
-        report["hook"] = {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
-                          "errors": sorted(_pids(run, "error"))}
+        report["hook"] = hook_state(run)
     except KeyboardInterrupt:
         report["cancelled"] = True
         if proc is not None:
@@ -425,8 +443,7 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         log.close()
     # A PM failure may occur before wait_collected; retain the actual collector
     # receipts instead of claiming no collector attached.
-    hook = report["hook"] = {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
-                             "errors": sorted(_pids(run, "error"))}
+    hook = report["hook"] = hook_state(run)
     if counter_devices and "counters" not in report:
         report["counters"] = {"files": sorted(n for n in os.listdir(run)
                                              if n.startswith("counters-device-") and n.endswith(".json")),

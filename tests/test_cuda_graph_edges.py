@@ -1,6 +1,8 @@
 """Edges of a CUDA graph replay from GraphEdgeRecorder entries (graph.from_cuda_graphs), and the walk over them."""
 import json
 
+import pytest
+
 from ctamap.graph import COMPLETION, PROGRAMMATIC, Graph, from_cuda_graphs, node_names
 from ctamap.profile_build import graph_edges, level0_map
 from ctamap.record import Layout, Slot, fill_unstamped, parse, rebase
@@ -45,7 +47,7 @@ def test_an_engines_own_graph_settles_what_the_low_bits_cannot(tmp_path):
     for name, doc in (("graphs-9.json", {"graphs": [FORK_JOIN, chain]}), ("graphs-9-engine.json", {"source": "engine", "graphs": [own]})):
         (tmp_path / name).write_text(json.dumps({"schema": "ctamap.graphs/1", "pid": 9, **doc}))
     got, ids = graph_edges(tmp_path)[9], [G2 + 0, G2 + 1, G2 + 2]
-    assert got == [own, FORK_JOIN, chain]
+    assert [g.get("source") for g in got].count("engine") == 1 and len(got) == 3
     assert from_cuda_graphs(NAMES, ids, got[1:]) is None and node_names(ids, got[1:]) is None
     rows = [dict(name=f"gemm{i}", start=1000 * i + 1, end=1000 * i + 900, correlation=1, stream=7 + i % 2, device=0, graph_node=n,
                  grid=[1, 1, 1], block=[1, 1, 1], pid=9) for i, n in enumerate(ids)]
@@ -53,7 +55,6 @@ def test_an_engines_own_graph_settles_what_the_low_bits_cannot(tmp_path):
     assert [n["name"] for n in doc["nodes"]] == ["qkv.0", "attention.0", "sum.0"]
     assert sorted(map(tuple, doc["edges"])) == [("attention.0", "sum.0", PROGRAMMATIC), ("qkv.0", "sum.0", COMPLETION)]
     assert node_names([(5 << 32) + i for i in range(3)], got) is None           # another graph with the same low bits
-    assert node_names(ids, [dict(own, nodes=[[n, 0, "same"] for n in ids])]) is None
 
 
 def test_non_kernel_nodes_are_collapsed():
@@ -81,3 +82,36 @@ def test_walk_follows_the_branch_that_ended_last():
     assert on == {1, 2}  # gemm1 (the side stream, ended last) and add; gemm0 overlapped, off the path
     c = _walk(Graph.chain(NAMES))  # the chain charges gemm0 as gemm1's producer: a different split
     assert {s.node for s in c.segments if s.kind == "work"} != on
+
+
+def _engine(edges, names=("a", "b", "c"), ids=(G2, G2 + 1, G2 + 2)):
+    return {"graph": 2, "source": "engine", "nodes": [[i, 0, n] for i, n in zip(ids, names)], "edges": edges}
+
+
+@pytest.mark.parametrize("edges, why", [
+    ([[0, 2, "completion"]], "not both are nodes"),  # the ids of the graph it was made from
+    ([[G2, G2 + 1, "completion"], [G2 + 1, G2, "completion"]], "cycle"),
+    ([[G2, G2 + 1, "soft"]], "kind"),
+])
+def test_an_engines_edges_that_cannot_be_right_are_refused(edges, why):
+    with pytest.raises(ValueError, match=why):
+        from_cuda_graphs(NAMES, [G2, G2 + 1, G2 + 2], [_engine(edges)])
+
+
+def test_an_engines_edges_must_be_those_cuda_recorded():
+    """Without this an engine that forgot its edges gets a map without dependencies."""
+    for recorded in (FORK_JOIN, dict(FORK_JOIN, nodes=[[n + G2, t] for n, t in FORK_JOIN["nodes"]],
+                                     edges=[[a + G2, b + G2, k] for a, b, k in FORK_JOIN["edges"]])):
+        with pytest.raises(ValueError, match="not those CUDA recorded"):
+            from_cuda_graphs(NAMES, [G2, G2 + 1, G2 + 2], [recorded, _engine([])])
+
+
+def test_an_engine_that_says_two_things_is_refused():
+    one, two = _engine([]), _engine([[G2, G2 + 1, "completion"]])
+    ids = [G2, G2 + 1, G2 + 2]
+    with pytest.raises(ValueError, match="twice with different edges"):
+        from_cuda_graphs(NAMES, ids, [one, two])
+    with pytest.raises(ValueError, match="same name"):
+        node_names(ids, [_engine([], ("a", "a", "c"))])
+    with pytest.raises(ValueError, match="different names"):
+        node_names(ids, [one, _engine([], ("a", "b", "d"))])

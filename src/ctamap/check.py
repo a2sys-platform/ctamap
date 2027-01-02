@@ -52,7 +52,7 @@ from typing import Optional
 
 POLL_PATTERNS = (r"ld\.volatile", r"ld\.acquire", r"ld\.relaxed", r"\(\s*(?:const\s+)?volatile\s+[\w ]+\*", r"atomic(?:Add|Or|CAS|Max|Min)\w*\s*\(",
                  r"ld_acquire\w*\s*\(", r"\bcuda::atomic", r"mbarrier\.try_wait", r"__nanosleep")
-WAIT_PATTERNS = (r"griddepcontrol\.wait", r"\bpdl_wait\s*\(", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
+WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
 # operations whose completion only an ordered mark sees
 SYNC_PATTERNS = (*WAIT_PATTERNS, r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*\(", r"\bbar(?:rier)?\.(?:cta\.)?(?:sync|red|arrive\.wait)",
                  r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
@@ -621,6 +621,8 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     funcs = _functions(s)
     waiters = {name for kind, name, _, _, a, b in funcs if kind == "device"
                and any(re.search(p, src[a:b]) for p in WAIT_PATTERNS)}
+    if not re.search(r"\bpdl_wait\s*\([^)]*\)\s*\{", nocomment):  # a helper of an included file, known by its name only
+        waiters.add("pdl_wait")
     wait_re = re.compile("|".join(list(WAIT_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(waiters)]))
     flow = _SyncFlow(s, nocomment, funcs)
     # poll primitives: the patterns, and loop-free device functions that use them (a load wrapper); a device function
