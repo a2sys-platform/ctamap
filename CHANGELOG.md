@@ -13,6 +13,8 @@ All notable changes are listed here. Versions follow semantic versioning; schema
   that is an exact repetition (docs/collecting.md lists all). `--manual` windows are not judged. New in `meta`: `step_period_us`,
   `cut_by_window`, `step_in_doubt`; `steps_like_this` counts only steps with the same kernels; in `kernels-<pid>.json`: `copies_to_host`
   ([correlation, device]). A helper process whose collector failed and that ended before the window no longer fails the capture.
+- **First score on kernels that the tool was not fitted to** (#46): `diagnose` named launch, cause and change right in 1 of 51 maps, and was certain and wrong in 8
+  (bench/diagnosis/README.md). Marks on a decode step of gpt-oss-20b: +5.9 % in the default form, +2.0 % at Level 1 (docs/overhead.md).
 - **Waits in loops cost less** (#42): `CTAMAP_ACC_*` of a phase named `wait_*` reads the plain timer. Two pipelined products went from
   +54 and +65 % to +9.5 and +5.5 %, a decode step from +17.5 to +2.1 % (docs/overhead.md). `CTAMAP_LOOPS=1` brings the ordered timer
   back. Sums of the two are not comparable (in the two products the ordered timer showed 1.5 and 4.7 times as much waiting), so the map names the plain ones (`plain_timer_acc`, bit 47 of the record word: an older

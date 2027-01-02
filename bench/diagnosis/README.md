@@ -97,6 +97,36 @@ every run. That is the edge of the rule, so it passes or fails by chance: read i
 checked: without the delay another block is the last one. A wait in a loop was right in 24 of 24 in every run (about 20.2 µs).
 The cost of the marks is in docs/overhead.md.
 
+## On kernels it was not fitted to
+
+The numbers above are fitted. So 17 new faults were planted in steps made of an inference engine's own kernels (products, attention, experts, norms,
+sampling), by someone who had not seen the rules of `diagnose` or the cases above, but knew the names of its causes from docs/schema.md. Three maps per
+fault. Tool (`d672263`), questions, judge and pass mark (80 % right, none wrong and certain) were fixed before the one run. 2027-01-03:
+
+| | Right, of 51 | Launch | Cause | Change | Certain and wrong | Passed |
+|---|---|---|---|---|---|---|
+| `diagnose` alone | **1 (2.0 %)** | 48 | 1 | 2 | 8 | **no** |
+| Haiku with ctamap | 33 (64.7 %) | 48 | 33 | 33 | 0 | **no** |
+| Haiku without | 40 (78.4 %) | 51 | 40 | 40 | 0 | no |
+| Sonnet with ctamap | 48 (94.1 %) | 51 | 50 | 48 | 0 | yes |
+| Sonnet without | 47 (92.2 %) | 50 | 48 | 49 | 0 | yes |
+
+- **The tool finds the place and not the cause.** In 30 of 51 it says that the cause is not known. In 20 of the other 21 it names a wrong or too general one, 8 times with
+  certainty: reads from host memory, a launch that waits for a place on the cores, and partial results written to memory. So do not act on its cause or
+  change alone, not even on a certain one, before the source agrees. #46 has the list.
+- **The map did not help a reader of the source here.** For Sonnet the totals are equal within the error of the judge (+3, +1, -1 and -2 answers in four faults). Haiku did
+  worse with it: 6 of the 7 lost answers are the two faults where a copy beside the step holds the cores. Only the arm without ctamap got
+  the start and end of every launch from CUPTI, and there the copy is seen to cover the gap; in the map read for this, `diagnose` calls it a slow
+  handoff and does not name the copy. So the arms differ in more than the map, and why Haiku lost these was not tested. Both arms got all sources, the
+  launches, the compiler's messages and, in 7 faults, the last change. Most faults can be read from those.
+- The answers were free text, and a model compared them with the key without seeing who wrote them. Borderline answers were not always judged the
+  same: the one right answer of the tool ("uneven work", "share it evenly") was given for all three maps of that fault and accepted once. So 1 of 51 means 0 to 3, and
+  differences of one or two answers mean nothing. A second AI read about 50 verdicts and saw no lean to one arm; no person checked them.
+- Three maps of one fault are not independent: read it as 17 faults. Of the tool only the first item with its first cause and first change was judged.
+  "Certain and wrong" means a wrong launch or change; a wrong cause alone does not count.
+- The maps came from known graphs, so how `ctamap profile` splits a window (#43) plays no part.
+- This set is used up once the tool is changed for it. The next score needs new faults.
+
 ## Run
 
 ```bash

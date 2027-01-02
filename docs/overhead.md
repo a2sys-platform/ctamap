@@ -14,6 +14,20 @@ their loop (`CTAMAP_ACC_*(wait_full)`).
 | matrix product, 2048 rows | 106.4 µs | +1.0 % (0.7 to 1.4) | +5.5 % (4.8 to 6.0) | +65.1 % (63.3 to 66.3) |
 | decode step of a 4B model, 36 layers, 64 rows | 8312 µs | +1.5 % (1.3 to 1.8) | +2.1 % (1.8 to 2.5) | +17.5 % (17.3 to 17.8) |
 
+**Steps of gpt-oss-20b** (job `1ec04fe0`, ctamap `1a9cc28`), 24 layers, experts in MXFP4, random weights, one CUDA graph, same results in every form:
+
+| | normal | `CTAMAP_LEVEL=1` | default | phase ends only | default, ordered timer in loops |
+|---|---|---|---|---|---|
+| decode, 64 rows, 308 launches, 231 marked | 7323 µs | +2.0 % (1.9 to 2.2) | +5.9 % (5.8 to 6.0) | +6.2 % (6.1 to 6.3) | +16.6 % (16.4 to 16.7) |
+| prompts, 2048 tokens, 358 launches, 232 marked | 31861 µs | +0.3 % (-0.3 to 1.2) | +1.7 % (0.1 to 2.9) | +1.2 % (0.2 to 2.8) | +6.0 % (4.9 to 6.4) |
+
+The decode step is over the limit of 5 % with all marks on: it has many short launches. Take its times from Level 1.
+
+**The collector itself**, without any marks: a server of stock vLLM 0.36.0 with and without the native collector attached, decode steps at the same fill of the
+KV cache, by the engine's log (job `57f48d44`, one server each): Qwen3-4B with 64 rows +0.9 %, gpt-oss-20b with 64 rows +1.0 %, gpt-oss-20b with 4 rows +9 % (0.4 ms on a step
+of 4 ms). Two starts of a server were not compared, so the small differences may be chance. Over the fills of the cache
+the three cases go from +0.5 to +1.6 %, from -1.4 to +2.6 % and from +2 to +12 %.
+
 The ordered timer loads a word from memory before it reads the clock. In a loop that runs in step with its loads this stalls every pass.
 A wait needs no such order: it ends when a polled value has come. So marks of waits (`wait_*`) in loops read the plain timer. A delay
 of 20 µs, put into ten waits of a loop, was found as 20.1 to 20.3 µs (24 of 24, `bench/diagnosis/marks.py`).

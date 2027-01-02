@@ -110,6 +110,8 @@ One block per piece of the critical path, the largest first. Take its lines in t
    both maps and `diagnose --root --key` uses them. Map both versions twice: with two maps of one version only, a step that did not
    change looks changed in about 1 of 5 comparisons; with two of each in 1 of 10; with three of each in 1 of 25.
 
+Trust the launch, and check the cause: on 17 faults in kernels that the tool was not fitted to, it named the launch in 48 of 51 maps, the cause in 1, and was
+certain and wrong in 8 (bench/diagnosis/README.md). Read the source, the grid and the launches beside it before you act.
 Call a cause certain only if it has no `likely:` or `possible:`, or after you have settled the open question yourself. The unmarked step time decides whether a change is kept.
 
 ## Reading `summary`
