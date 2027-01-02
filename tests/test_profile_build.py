@@ -1,6 +1,10 @@
 """Level-0 maps must not invent dependencies between independent CUDA streams."""
+import gzip
+import json
+from pathlib import Path
+
 import pytest
-from ctamap.profile_build import level0_map, pick, span_ns
+from ctamap.profile_build import level0_map, main, pick, span_ns
 
 
 def kernel(name, stream, start, end):
@@ -252,3 +256,13 @@ def test_a_step_cut_by_the_window_does_not_win_a_tie():
         assert (len(got), count, same) == (5, 5, 1)
     assert len(pick([step(5, 0), step(3, 1000), step(3, 2000)])[0]) == 3
 
+
+
+def test_a_real_window_with_a_cut_and_a_whole_step_gives_the_whole_one(tmp_path):
+    """The kernel and graph records of a real capture (names replaced): 118 kernels of a cut step, then a whole one."""
+    d = json.loads(gzip.decompress((Path(__file__).parent / "data/cut_step.json.gz").read_bytes()))
+    for kind, doc in d.items():
+        (tmp_path / f"{kind}-1.json").write_text(json.dumps(doc))
+    assert main(["profile_build", str(tmp_path)]) == 0
+    m = json.loads(gzip.decompress(next(tmp_path.glob("*.json.gz")).read_bytes()))
+    assert len(m["nodes"]) == 265 and m["meta"]["kernels"] == 265

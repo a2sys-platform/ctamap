@@ -6,6 +6,9 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 
 ## Unreleased (branch comm-handoff)
 
+- **An engine can hand over its CUDA graphs** (#34): `graphs-<pid>-*.json` with `"source": "engine"` gives edges, running ids
+  and a name per node (docs/collecting.md). A step cut by the window no longer wins a tie, and a helper process that ended
+  before the window is not waited for. `check-kernel` takes `pdl_wait()` as the dependency wait.
 - **`ctamap pair`** (#31): runs a command once per capture (normal build, light marks, ordered marks) and joins them per
   launch: times from the light capture, phase shares from the ordered one, measured overhead of both (`ctamap.pair/1`).
   Captures of different steps are refused. Programs follow `CTAMAP_PASS` through `nvrtc.Kernel`, `Session` or the new
