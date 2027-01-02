@@ -1,6 +1,7 @@
 """The first part: does the first item of ``ctamap diagnose`` name the right place, cause and direction, without a reader?
 
-    python tool.py MATERIAL [OUT.json]"""
+python tool.py MATERIAL [OUT.json]"""
+
 from __future__ import annotations
 
 import json
@@ -20,7 +21,9 @@ def main(root, out=None):
             rows.append({"case": name, "repeat": folder.name, "said": said, **score.score(c, said)})
     for r in rows:
         print(r["case"], r["repeat"], "right" if r["right"] and r["phase"] else "WRONG", json.dumps(r["said"]))
-    print(f"{sum(r['right'] for r in rows)} of {len(rows)} right; {sum(r['certain_and_wrong'] for r in rows)} wrong directions called certain")
+    print(
+        f"{sum(r['right'] for r in rows)} of {len(rows)} right; {sum(r['certain_and_wrong'] for r in rows)} wrong directions called certain"
+    )
     if out:
         Path(out).write_text(json.dumps(rows, indent=1))
 

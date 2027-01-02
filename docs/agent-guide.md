@@ -94,7 +94,7 @@ agents use the text commands above (and their `--json`), not screenshots.
 
 One block per piece of the critical path, the largest first. Take its lines in this order:
 
-1. **work or wait.** Waiting is never cured in the kernel that waits. Go to whom the line names.
+1. **work or wait.** A piece is named after the launch that holds the path: if `b` waits for `a`, the piece is `a`'s. Waiting is never cured in the kernel that waits. Go to whom the line names.
 2. **cause.** It is stated only if a measurement shows it: the times of the blocks, the compiler's messages, or a floor that is
    reached. `unknown` is an answer: the map shows where the time is, and why it takes so long is not in the map. Read the source
    of that phase, or do what `not known` says, before you choose a change. `also:` names causes that are real but not shown to

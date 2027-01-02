@@ -19,6 +19,10 @@ the map is not told what. The cases and their answers are in `cases.py`.
 | c12 | as c05; the wgmma instructions are serialized too, where it does not matter | a faster `embed` |
 | c13 | as c03; registers are in memory too, where it does not matter | the table before the wait |
 
+Every case also has some of eight harmless oddities, drawn anew for each repeat: many live values in a short loop, serialized
+wgmma in a short kernel, a short sleep between two looks, a little uneven work, and so on. Otherwise a reader of the launches
+alone would see which value is odd.
+
 ## Parts
 
 1. **The marks** (`marks.py`, GPU): a known delay goes into the producer, one of three phases or the peer. Does the map show it at
@@ -34,6 +38,10 @@ the map is not told what. The cases and their answers are in `cases.py`.
 - Right answer in parts 2 and 3: launch, cause and direction are all right. The phase is reported beside it.
 - **Passed: at least 80 % right with ctamap, and no wrong direction that was called certain.** Three repeats per case, each with a
   map of its own.
+- Changed after the rehearsal on made-up stamps, before any run on a GPU: c10 takes two causes, because both are true (what the
+  last change did, and what is wrong now); the text of `slow_producer` says that it is about the launch itself; `embed` computes one
+  value instead of four, so that it does not run at the arithmetic limit, where "nothing to gain" would also be right. The
+  harmless oddities were added, because the control found most faults from the one odd value among the launches.
 - A case whose fault did not appear on the GPU (for example, the compiler did not serialize) is repaired and run again, and the
   report says so. It is not dropped.
 

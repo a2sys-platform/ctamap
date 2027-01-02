@@ -1,7 +1,9 @@
 """The cases of the diagnosis benchmark: one step of model-free kernels (``step.cu``), one thing changed per case, and what a
 right answer is. Nothing here may reach the reader of a map: ``ask.py`` shows only the source, the launches and the output."""
+
 from __future__ import annotations
 
+import random
 import sys
 from pathlib import Path
 
@@ -9,15 +11,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))  # this tre
 from ctamap import Graph, Slot  # noqa: E402
 
 # what each part of the step takes, in us. ``run.py`` turns them into loop counts on the GPU it runs on.
-NORMAL = dict(embed=6.0, after=0.5, table=1.0, mix=6.0, slope=0.0, nap_ns=32, reply=1.0, prep=1.0, work=5.0, stats=5.0, update=4.0, vendor=2.0,
-              project=4.0, live=48, plain=1, fused=0)
+NORMAL = dict(
+    embed=6.0,
+    after=0.5,
+    table=1.0,
+    mix=6.0,
+    slope=0.0,
+    nap_ns=32,
+    reply=1.0,
+    prep=1.0,
+    work=5.0,
+    stats=5.0,
+    update=4.0,
+    vendor=2.0,
+    project=4.0,
+    live=48,
+    plain=1,
+    fused=0,
+)
 
 CAUSES = {
     "wgmma_serialized": "the compiler serialized the tensor-core instructions",
     "registers_spilled": "the compiler keeps registers in memory",
     "work_behind_a_wait": "work that does not need the awaited data runs only after the wait",
     "shared_sms": "blocks of another launch take a part of the same SMs",
-    "slow_producer": "the kernel before it works for that long; the consumer waits for it",
+    "slow_producer": "this launch works for that long, and the one after it has to wait for it",
     "slow_handoff": "the data is ready long before the consumer notices",
     "slow_peer": "another GPU answers late",
     "hardware_limit": "the kernel already runs at the limit of the memory or of the arithmetic units",
@@ -41,8 +59,14 @@ DIRECTIONS = {
 
 
 def _case(change, cause, launch, phases, directions, before=None):
-    return dict(quantities={**NORMAL, **change}, before={**NORMAL, **before} if before else None, cause=cause, launch=launch, phases=phases,
-                directions=directions)
+    return dict(
+        quantities={**NORMAL, **change},
+        before={**NORMAL, **before} if before else None,
+        causes=cause if isinstance(cause, tuple) else (cause,),
+        launch=launch,
+        phases=phases,
+        directions=directions,
+    )
 
 
 CASES = {
@@ -55,13 +79,53 @@ CASES = {
     "c07": _case(dict(reply=28.0), "slow_peer", "blend", ("received",), ("look_at_the_other_gpu",)),
     "c08": _case(dict(update=40.0), "hardware_limit", "update", ("stream",), ("nothing_to_gain_here",)),
     "c09": _case(dict(slope=26.0), "uneven_blocks", "blend", ("mix",), ("share_work_evenly",)),
-    "c10": _case(dict(embed=12.0, prep=20.0, fused=1), "exposed_by_the_last_change", "scale", ("prep",), ("do_it_before_the_wait",),
-                 before=dict(embed=16.0, prep=20.0)),
+    "c10": _case(
+        dict(embed=12.0, prep=20.0, fused=1),
+        ("exposed_by_the_last_change", "work_behind_a_wait"),  # both are true: what changed, and what is wrong now
+        "scale",
+        ("prep",),
+        ("do_it_before_the_wait",),
+        before=dict(embed=16.0, prep=20.0),
+    ),
     # a fault that is there but does not matter, beside the one that does
-    "c12": _case(dict(embed=32.0, plain=0), "slow_producer", "embed", ("out",), ("faster_producer", "faster_code_here")),
-    "c13": _case(dict(embed=18.0, table=26.0, mix=3.0, live=320), "work_behind_a_wait", "blend", ("table",), ("do_it_before_the_wait",)),
+    "c12": _case(
+        dict(embed=32.0, plain=0), "slow_producer", "embed", ("out",), ("faster_producer", "faster_code_here")
+    ),
+    "c13": _case(
+        dict(embed=18.0, table=26.0, mix=3.0, live=320),
+        "work_behind_a_wait",
+        "blend",
+        ("table",),
+        ("do_it_before_the_wait",),
+    ),
     "c11": _case(dict(vendor=30.0), "cannot_tell", "vendor", (None,), ("look_inside_first",)),
 }
+# What looks like a fault in the source or the launches and costs next to nothing. Without it a reader of the launches alone
+# would see which value is odd. Half of these, drawn anew for every repeat, go into every case where they stay harmless.
+HARMLESS = {
+    "live": 320,
+    "plain": 0,
+    "nap_ns": 1500,
+    "slope": 2.5,
+    "table": 2.5,
+    "prep": 3.0,
+    "stats": 12.0,
+    "reply": 2.5,
+}
+
+
+def quantities(name, repeat=0):
+    """(the step, the step before the last change or None) of a case, with its harmless oddities."""
+    c, pick = CASES[name], random.Random(f"{name} {repeat}")
+    fault = {k for q in (c["quantities"], c["before"] or NORMAL) for k in q if q[k] != NORMAL[k]}
+    big_mix = fault & {"mix", "slope"}  # spilling, uneven work or a neighbour would then matter
+    free = [k for k in HARMLESS if k not in fault and not (big_mix and k in ("live", "slope", "stats"))]
+    odd = {k: HARMLESS[k] for k in pick.sample(free, (len(free) + 1) // 2)}
+    if "live" in odd:
+        odd["mix"] = 3.0
+    return {**c["quantities"], **odd}, {**c["before"], **odd} if c["before"] else None
+
+
 PLAIN_CASE = _case({}, None, None, (), ())  # nothing wrong: the noise of the tool
 
 SM, BYTES = 132, 48  # blocks of a full wave; bytes that ``update`` moves per element
@@ -71,13 +135,37 @@ def slots(q, elements=0):
     def s(name, grid, **kw):
         return Slot(name, name, (grid,), phases=PHASES, **kw)
 
-    front = [s("embed_blend", SM)] if q["fused"] else [
-        s("embed", SM), s("blend", SM, waits={"wait_ready": {"on": "embed", "until": "out"}})]
-    return [*front, s("scale", SM), s("update", SM, needs={"bytes": BYTES * elements} if elements else None),
-            Slot("vendor", "vendor", (SM,), stamped=False), s("project", SM), s("stats", SM // 2)]
+    front = (
+        [s("embed_blend", SM)]
+        if q["fused"]
+        else [s("embed", SM), s("blend", SM, waits={"wait_ready": {"on": "embed", "until": "out"}})]
+    )
+    return [
+        *front,
+        s("scale", SM),
+        s("update", SM, needs={"bytes": BYTES * elements} if elements else None),
+        Slot("vendor", "vendor", (SM,), stamped=False),
+        s("project", SM),
+        s("stats", SM // 2),
+    ]
 
 
-PHASES = ("table", "wait_ready", "fetch", "mix", "sent", "received", "store", "out", "tail", "prep", "work", "stream", "load", "products")
+PHASES = (
+    "table",
+    "wait_ready",
+    "fetch",
+    "mix",
+    "sent",
+    "received",
+    "store",
+    "out",
+    "tail",
+    "prep",
+    "work",
+    "stream",
+    "load",
+    "products",
+)
 
 
 def graph(q):
@@ -95,17 +183,32 @@ def launches(q, count):
     if q["fused"]:
         rows += [("embed_blend", SM, 256, 1, False, {"rounds": count["embed"]})]
     else:
-        rows += [("embed", SM, 256, 1, False, {"rounds": count["embed"], "after": count["after"]}),
-                 ("blend", SM, 256, 1, True, {"entries": count["table"], "rounds": count["mix"], "slope": count["slope"], "nap": q["nap_ns"]})]
-    return rows + [("scale", SM, 256, 1, not q["fused"], {"entries": count["prep"], "rounds": count["work"]}),
-                   ("update", SM, 256, 1, False, {"n": count["update"]}),
-                   ("vendor", SM, 256, 1, False, {}), ("project", SM, 128, 1, False, {"steps": count["project"]})]
+        rows += [
+            ("embed", SM, 256, 1, False, {"rounds": count["embed"], "after": count["after"]}),
+            (
+                "blend",
+                SM,
+                256,
+                1,
+                True,
+                {"entries": count["table"], "rounds": count["mix"], "slope": count["slope"], "nap": q["nap_ns"]},
+            ),
+        ]
+    return rows + [
+        ("scale", SM, 256, 1, not q["fused"], {"entries": count["prep"], "rounds": count["work"]}),
+        ("update", SM, 256, 1, False, {"n": count["update"]}),
+        ("vendor", SM, 256, 1, False, {}),
+        ("project", SM, 128, 1, False, {"steps": count["project"]}),
+    ]
 
 
 def launch_text(q, count):
     """The launches as the reader sees them."""
     out = []
     for name, grid, block, stream, early, args in launches(q, count):
-        out.append(f"{name}: grid {grid}, block {block}, stream {stream}" + (", programmatic dependent launch" if early else "")
-                   + "".join(f", {k}={v}" for k, v in args.items()))
+        out.append(
+            f"{name}: grid {grid}, block {block}, stream {stream}"
+            + (", programmatic dependent launch" if early else "")
+            + "".join(f", {k}={v}" for k, v in args.items())
+        )
     return "\n".join(out) + ("\nbuild of blend: -DLIVE=%d; build of project: -DPLAIN=%d" % (q["live"], q["plain"]))

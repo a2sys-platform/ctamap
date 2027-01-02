@@ -26,6 +26,11 @@ __device__ __forceinline__ float turn(float v, int n) {
   }
   return a + b + c + d;
 }
+// one value, n rounds
+__device__ __forceinline__ float chain(float v, int n) {
+  for (int i = 0; i < n; ++i) v = fmaf(v, .999f, .001f);
+  return v;
+}
 
 // Writes x. Every block adds one to *ready when its part is there.
 extern "C" __global__ void __launch_bounds__(256) embed(float* x, int n, int rounds, int after, int* ready CTAMAP_PARAM) {
@@ -33,12 +38,12 @@ extern "C" __global__ void __launch_bounds__(256) embed(float* x, int n, int rou
   let_next_start();
   CTAMAP_WAITED();
   const int base = blockIdx.x * blockDim.x;
-  x[(base + threadIdx.x) % n] = turn(threadIdx.x * .01f, rounds);
+  x[(base + threadIdx.x) % n] = chain(threadIdx.x * .01f, rounds);
   __syncthreads();
   if (threadIdx.x == 0) { __threadfence(); atomicAdd(ready, 1); }
   __syncthreads();
   CTAMAP_PHASE(out);
-  x[(base + threadIdx.x) % n + n] = turn(threadIdx.x * .02f, after);
+  x[(base + threadIdx.x) % n + n] = chain(threadIdx.x * .02f, after);
   __syncthreads();
   CTAMAP_PHASE(tail);
   CTAMAP_END();
@@ -91,7 +96,7 @@ extern "C" __global__ void __launch_bounds__(256) embed_blend(float* x, float* y
   let_next_start();
   CTAMAP_WAITED();
   const int base = (blockIdx.x * blockDim.x + threadIdx.x) % n;
-  const float v = turn(threadIdx.x * .01f, rounds);
+  const float v = chain(threadIdx.x * .01f, rounds);
   __syncthreads();
   CTAMAP_PHASE(mix);
   x[base] = v;

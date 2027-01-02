@@ -4,6 +4,7 @@
 
 Arm ``map``: the source with marks and the output of ctamap. Arm ``times`` (the control): the same source without marks and the
 kernel times of CUPTI. Every question goes to a new process in an empty folder, without tools, settings or memory."""
+
 from __future__ import annotations
 
 import argparse
@@ -22,18 +23,46 @@ SYSTEM = "You analyse the performance of GPU kernels. Answer only from the mater
 
 
 def question(shown: str, phases) -> str:
-    lists = [f"{title}:\n" + "\n".join(f"- {k}: {v}" for k, v in d.items()) for title, d in (("Causes", cases.CAUSES), ("Directions", cases.DIRECTIONS))]
-    return (f"{shown}\n\n# Question\nThe step must get shorter. Take the largest single piece of time on its critical path. Say in which launch it is"
-            f"{' and in which phase (the name of the phase, or null)' if phases else ''}, why it takes that long, and which kind of change fits. "
-            "Say how sure you are: certain, likely or guess.\n\n" + "\n\n".join(lists)
-            + '\n\nThink first, then end with one line of JSON: {"launch": "...", "phase": ' + ('"..." or null' if phases else "null")
-            + ', "cause": "...", "direction": "...", "certainty": "certain" | "likely" | "guess"}')
+    lists = [
+        f"{title}:\n" + "\n".join(f"- {k}: {v}" for k, v in d.items())
+        for title, d in (("Causes", cases.CAUSES), ("Directions", cases.DIRECTIONS))
+    ]
+    return (
+        f"{shown}\n\n# Question\nThe step must get shorter. Take the largest single piece of time on its critical path. Say in which launch it is"
+        f"{' and in which phase (the name of the phase, or null)' if phases else ''}, why it takes that long, and which kind of change fits. "
+        "Say how sure you are: certain, likely or guess.\n\n"
+        + "\n\n".join(lists)
+        + '\n\nThink first, then end with one line of JSON: {"launch": "...", "phase": '
+        + ('"..." or null' if phases else "null")
+        + ', "cause": "...", "direction": "...", "certainty": "certain" | "likely" | "guess"}'
+    )
 
 
 def ask(text: str, model: str) -> dict:
     with tempfile.TemporaryDirectory() as empty:
-        p = subprocess.run(["claude", "-p", "--model", model, "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--system-prompt", SYSTEM,
-                            "--no-session-persistence", "--output-format", "json"], input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+        p = subprocess.run(
+            [
+                "claude",
+                "-p",
+                "--model",
+                model,
+                "--tools",
+                "",
+                "--setting-sources",
+                "",
+                "--strict-mcp-config",
+                "--system-prompt",
+                SYSTEM,
+                "--no-session-persistence",
+                "--output-format",
+                "json",
+            ],
+            input=text,
+            capture_output=True,
+            text=True,
+            cwd=empty,
+            timeout=900,
+        )
     try:
         d = json.loads(p.stdout)
         said = d["result"]
@@ -48,11 +77,27 @@ def table(rows) -> dict:
     for arm in sorted({r["arm"] for r in rows}):
         mine = [r for r in rows if r["arm"] == arm and r.get("said")]
         n = len(mine)
-        per = {c: f"{sum(r['score']['right'] for r in mine if r['case'] == c)}/{sum(r['case'] == c for r in mine)}" for c in sorted({r["case"] for r in mine})}
-        share = {k: round(sum(r["score"][k] for r in mine) / n, 3) for k in ("right", "launch", "phase", "cause", "direction")} if n else {}
+        per = {
+            c: f"{sum(r['score']['right'] for r in mine if r['case'] == c)}/{sum(r['case'] == c for r in mine)}"
+            for c in sorted({r["case"] for r in mine})
+        }
+        share = (
+            {
+                k: round(sum(r["score"][k] for r in mine) / n, 3)
+                for k in ("right", "launch", "phase", "cause", "direction")
+            }
+            if n
+            else {}
+        )
         bad = sum(r["score"]["certain_and_wrong"] for r in mine)
-        out[arm] = {"answers": n, "no_answer": sum(r["arm"] == arm for r in rows) - n, **share, "certain_and_wrong": bad, "per_case": per,
-                    "passed": bool(n) and share["right"] >= score.PASS and bad == 0}
+        out[arm] = {
+            "answers": n,
+            "no_answer": sum(r["arm"] == arm for r in rows) - n,
+            **share,
+            "certain_and_wrong": bad,
+            "per_case": per,
+            "passed": bool(n) and share["right"] >= score.PASS and bad == 0,
+        }
     return out
 
 
@@ -66,11 +111,22 @@ def main():
     p.add_argument("--arms", default="map,times")
     p.add_argument("--jobs", type=int, default=6)
     a = p.parse_args()
-    todo = [(c, r, arm) for c in cases.CASES if not a.only or c in a.only.split(",") for r in range(a.repeats) for arm in a.arms.split(",")]
+    todo = [
+        (c, r, arm)
+        for c in cases.CASES
+        if not a.only or c in a.only.split(",")
+        for r in range(a.repeats)
+        for arm in a.arms.split(",")
+    ]
 
     def one(x):
         c, r, arm = x
-        row = {"case": c, "repeat": r, "arm": arm, **ask(question(material.shown(Path(a.material) / c / str(r), arm == "map"), arm == "map"), a.model)}
+        row = {
+            "case": c,
+            "repeat": r,
+            "arm": arm,
+            **ask(question(material.shown(Path(a.material) / c / str(r), arm == "map"), arm == "map"), a.model),
+        }
         if row.get("said"):
             row["score"] = score.score(cases.CASES[c], row["said"])
         return row
