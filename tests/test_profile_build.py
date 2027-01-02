@@ -300,3 +300,88 @@ def test_a_real_window_with_a_cut_and_a_whole_step_gives_the_whole_one(tmp_path)
     assert main(["profile_build", str(tmp_path)]) == 0
     m = json.loads(gzip.decompress(next(tmp_path.glob("*.json.gz")).read_bytes()))
     assert len(m["nodes"]) == 265 and m["meta"]["kernels"] == 265
+
+
+# ---- steps of an engine whose launches are not one CUDA graph
+
+
+def _served(tmp_path, steps, copies=True, window=None, gap=1000, stream=13, graphs=(), **more):
+    """``steps``: kernel names per step, with a copy to the host after each. A name "g3" is node 3 of a CUDA graph. The launches run
+    back to back. Returns what main() did: the map, or the refusal."""
+    rows, call, t, told = [], 100, 10_000_000, []
+    for s in steps:
+        replay = None
+        for name in s:
+            node = int(name[1:]) if name[0] == "g" and name[1:].isdigit() else 0
+            replay = (replay or call) if node else None
+            call += 1
+            rows.append([name, t, t + 5000, replay or call, stream, 0, node, [1, 1, 1], [32, 1, 1]])
+            t += 5000 + gap
+        call += 1
+        told.append(call)
+    doc = {"pid": 7, "records": rows, "copies_to_host": told[:-1] if copies else None, "window_cupti_ns": window or [10_000_000 - 5, t - gap], **more}
+    (tmp_path / "kernels-7.json").write_text(json.dumps(doc))
+    (tmp_path / "graphs-7.json").write_text(json.dumps({"pid": 7, "graphs": list(graphs)}))
+    try:
+        assert main(["profile_build", str(tmp_path)]) == 0
+    except ValueError as e:
+        assert not list(tmp_path.glob("*.map.json.gz"))
+        return str(e)
+    return json.loads(gzip.decompress(next(tmp_path.glob("*.map.json.gz")).read_bytes()))
+
+
+STEP = ["embed", *["attention", "mlp"] * 3, "head", "sample"]
+
+
+def test_steps_without_gaps_are_split_where_results_go_to_the_host(tmp_path):
+    """Stock vLLM with async scheduling: the next step is queued before the last one ends, and kernels never pause."""
+    m = _served(tmp_path, [STEP[4:], STEP, STEP, [*STEP, "admit"], STEP, STEP[:3]])
+    assert [n["kind"] for n in m["nodes"]] == STEP
+    assert m["meta"]["steps_in_window"] == 4 and m["meta"]["steps_like_this"] == 3 and m["meta"]["cut_by_window"] == 2
+    assert m["meta"]["step_period_us"] == pytest.approx(54) and "copies" in m["meta"]["split"]
+
+
+def test_a_graph_that_is_only_a_part_of_the_step_is_not_the_step(tmp_path):
+    step = ["prepare", "g1", "g2", "g3", "head", "g4", "sample"]
+    graphs = [{"nodes": [[1, 0], [2, 0], [3, 0]], "edges": [[1, 2], [1, 3]]}, {"nodes": [[4, 0]], "edges": []}]
+    m = _served(tmp_path, [step] * 5, graphs=graphs)
+    assert len(m["nodes"]) == 7
+    got = {(a[4:], b[4:]) for a, b, _ in m["edges"]}
+    assert got == {("prepare", "g1"), ("g1", "g2"), ("g1", "g3"), ("g2", "head"), ("g3", "head"), ("head", "g4"), ("g4", "sample")}
+    (tmp_path / "b").mkdir()
+    assert "ambiguous graph dependencies" in _served(tmp_path / "b", [step] * 5, graphs=graphs[1:])
+
+
+@pytest.mark.parametrize("steps, more, why", [
+    ([STEP, STEP, STEP], {}, "holds 1 whole step "),
+    ([STEP, STEP], {}, "holds 0 whole steps"),
+    ([STEP] * 5, {"copies": False}, "no whole step is known"),  # the whole window as one step
+    ([STEP * 3] * 5, {}, "3 times the same 9"),
+    ([STEP, ["a", "b", "c"]] * 4, {}, "two kinds of work"),
+])
+def test_a_window_that_cannot_be_split_says_so(tmp_path, steps, more, why):
+    assert why in _served(tmp_path, steps, **more)
+
+
+def test_small_gaps_inside_steps_are_not_steps(tmp_path):
+    """One kernel between two gaps is the most frequent piece, and no step."""
+    from ctamap.profile_build import split_steps
+    rows, t = [], 0
+    for step in range(6):
+        for n in (1, 1, 40, 1):
+            for _ in range(n):
+                rows.append(dict(kernel("k", 1, t, t + 1000), pid=1))
+                t += 1100
+            t += 50_000
+    with pytest.raises(ValueError, match="most frequent piece has 1 kernel and such pieces hold 7 %"):
+        split_steps(rows, 20_000)
+
+
+def test_replays_stay_the_steps_of_an_engine_that_copies_less_often(tmp_path):
+    graphs = [{"nodes": [[1, 0], [2, 0]], "edges": [[1, 2]]}]
+    rows = [[f"g{n}", t := 1000 * (10 * r + n), t + 500, r + 1, 1, 0, n, [1, 1, 1], [32, 1, 1]] for r in range(9) for n in (1, 2)]
+    (tmp_path / "kernels-7.json").write_text(json.dumps({"pid": 7, "records": rows, "copies_to_host": [4, 7], "window_cupti_ns": [1, 200_000]}))
+    (tmp_path / "graphs-7.json").write_text(json.dumps({"pid": 7, "graphs": graphs}))
+    assert main(["profile_build", str(tmp_path)]) == 0
+    m = json.loads(gzip.decompress(next(tmp_path.glob("*.map.json.gz")).read_bytes()))
+    assert len(m["nodes"]) == 2 and m["meta"]["split"] == "cuda-graph replay" and m["meta"]["steps_in_window"] == 9

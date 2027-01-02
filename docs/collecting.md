@@ -131,6 +131,24 @@ a stamped kernel becomes a completion edge, the step changes, and `pair` refuses
 Stamp only the kernels you study: give the others `Slot(stamped=False)` and launch their normal build. Their bars come
 from CUPTI (Level 0), so the walk still crosses them, and the rest of the step is not perturbed.
 
+### How a window is split into steps
+
+Without marks the map shows one step of the window. `ctamap profile` finds the steps in this order:
+
+1. **Copies of a result to the host.** A server hands the tokens of each step to the host, so the kernels between two such copies are one
+   step. Both collectors note these copies. This also works when kernels never pause, as in vLLM with async scheduling, and when a step
+   is a CUDA graph with plain launches around it, or many small graphs. All of them have to run on one stream; else the edges between the parts are not known and there is no map.
+2. **Replays of a CUDA graph**, when the whole step is one graph.
+3. **Idle gaps** of `--gap-us`, only when the window holds no copy to the host.
+
+`meta` says which one it was (`split`), how many whole steps the window had, how many pieces it cut, and `step_period_us`, the time
+from the start of a step to the start of the next. That is the step time the engine sees; the span of one step leaves out the gap behind it.
+
+If none of them gives whole steps safely, there is no map, the status is `failed`, and the error says why: fewer than two whole steps in
+the window (take a longer one), kernels up to the edge of the window without any copy or gap, pieces that are mostly single kernels, or
+pieces that take turns between two kinds of work. A step of an engine that copies results less often than once per step is not
+recognised if its launches are not CUDA graphs: such a piece is refused only when it is an exact repetition.
+
 `ctamap profile` retains raw records even when collection or map construction fails. Read `profile.json.status`
 before interpreting maps: a missing collector, unfinished collector, collector error, dropped activity records,
 failed command in `--wait` mode, or failed build makes the run fail. A cancelled run exits 130. Partial maps remain
