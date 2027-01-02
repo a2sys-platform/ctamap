@@ -1,4 +1,4 @@
-"""One folder per case and repeat: the map, the step before (c10), the same step mapped again, and the plain build's kernel times."""
+"""One folder per case and repeat: the map, the step before (c10), both mapped again for the noise, and the plain build's kernel times."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def save(folder, maps, times, text):
-    """``maps``: {"map", "same", "prev"?}; ``times`` and ``text``: {"map", "prev"?}."""
+    """``maps``: {"map", "same", "prev"?, "same_prev"?}; ``times`` and ``text``: {"map", "prev"?}."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     for k, m in maps.items():
@@ -27,12 +27,19 @@ def save(folder, maps, times, text):
 
 def load(folder):
     folder = Path(folder)
-    maps = {k: mapjson.load(str(p)) for k in ("map", "same", "prev") if (p := folder / f"{k}.json.gz").exists()}
+    maps = {
+        k: mapjson.load(str(p)) for k in ("map", "same", "prev", "same_prev") if (p := folder / f"{k}.json.gz").exists()
+    }
     return maps, json.loads((folder / "times.json").read_text()), json.loads((folder / "launches.json").read_text())
 
 
 def diagnosis(maps) -> dict:
-    return diagnose.diagnose(maps["map"], prev=maps.get("prev"), same=[maps["same"]])
+    return diagnose.diagnose(
+        maps["map"],
+        prev=maps.get("prev"),
+        same=[maps["same"]],
+        same_prev=[maps["same_prev"]] if "same_prev" in maps else [],
+    )
 
 
 def compiler(m) -> str:

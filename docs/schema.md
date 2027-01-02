@@ -207,6 +207,8 @@ scope, execution pass, interval and clock alignment fields as `current` / `previ
 only the segments and `by_kind_delta_us` entries whose node name or kind matches. With more maps of one version (`--same`,
 `--same-prev`, or repeats in the store) `noise` (`span_us`, `maps`) is set, and each segment has `noise_us` and `moved`. The noise is
 2.8 standard deviations over the maps of one version: with nothing changed, about 1 of 20 segments moves by more.
+The deviation itself is badly known from two maps: the span then moves by more in about 1 of 5 comparisons (two maps of one version, one of
+the other), 1 of 10 (two and two), 1 of 25 (three and three).
 
 ## `ctamap.diagnose/1` - `ctamap diagnose --json`
 

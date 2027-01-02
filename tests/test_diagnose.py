@@ -209,3 +209,54 @@ def test_replace_drops_the_repeats(tmp_path):
     for replace in (False, False, True):
         store.store(str(tmp_path), "v", "s", make([k], {(0, 0): warp(0, 0, 20000)}), replace=replace)
     assert [e["map"] for e in store.index(str(tmp_path))] == ["v/s.json.gz"]
+
+
+def test_a_marked_wait_before_the_release_is_a_wait():
+    c = one("c", "wait_p", "prep", "mix", waits={"wait_p": "@peers"})
+    m = make([one("a", "x"), c], {(0, 0): warp(0, 0, 5000, x=4900), (1, 0): warp(6000, 21200, 30000, wait_p=20000, prep=21000, mix=29900)})
+    got = segments(m)
+    assert got["wait c (wait_p on @peers)"] == 14 and got["work c"] == pytest.approx(9.8) and first(m)["cause_id"] == "slow_peer"
+    m = make([one("a", "x"), c], {(0, 0): warp(0, 0, 5000, x=4900), (1, 0): warp(6000, 21200, 30000, wait_p=21000, mix=29900)})
+    assert segments(m)["wait c (wait_p on @peers)"] == 15
+
+
+def test_a_flag_wait_of_a_publisher_is_charged_to_whom_it_names():
+    up = one("up", "wait_t", "prep", "mix", waits={"wait_t": {"on": "q", "until": "x"}})
+    c = one("c", "wait_t", "mix", waits={"wait_t": {"on": "up", "until": "prep"}})
+    m = make([one("q", "x"), up, c], {(0, 0): warp(0, 0, 9000, x=8000), (1, 0): warp(500, 12000, 13000, wait_t=8200, prep=10000, mix=12900),
+                                      (2, 0): warp(600, 700, 40000, wait_t=10200, mix=39900)}, Graph.chain(["q", "up", "c"]))
+    assert segments(m)["work q"] == 8 and segments(m)["work up"] == pytest.approx(1.8)
+
+
+def test_a_publisher_that_started_beside_its_producer_leads_to_it():
+    c = one("c", "wait_t", "mix", waits={"wait_t": {"on": "up", "until": "prep"}})
+    m = make([one("p", "x"), one("up", "prep", "mix"), c], {(0, 0): warp(0, 0, 50000, x=49900), (1, 0): warp(45000, 51000, 52000, prep=49000, mix=51900),
+                                                          (2, 0): warp(46000, 46100, 90000, wait_t=49200, mix=89900)}, Graph.chain(["p", "up", "c"]))
+    assert segments(m)["work p"] == 45 and segments(m)["work up"] == 4
+
+
+@pytest.mark.parametrize("store, cause", [(1500, "registers_spilled"), (8000, "work_behind_a_wait")])
+def test_a_better_shown_cause_comes_first(store, cause):
+    """Registers in memory: likely if one phase is nearly the whole kernel, else the message does not say where."""
+    m = make([one("a", "x"), one("b", "mix", "store")], {(0, 0): warp(0, 0, 10000, x=9900), (1, 0): warp(1000, 10500, 30600 + store, mix=30500, store=30500 + store)})
+    x = first(m, codegen={"b": {"spill_stores": [4000, 4000]}})
+    assert x["cause_id"] == cause and len(x["also"]) == 1 and any("which of these 2" in u for u in x["unknown"])
+
+
+def test_nothing_to_gain_needs_every_layer_at_its_limit():
+    slots = [one(f"l{i}.k", "x", needs={"bytes": 80_000_000 if i < 3 else 8_000_000}) for i in range(5)]
+    m = make(slots, {(i, 0): warp(i * 20000, i * 20000, (i + 1) * 20000, x=(i + 1) * 20000 - 50) for i in range(5)})
+    x = first(m, peak={"bytes_per_s": 4e12})
+    assert x["cause_id"] is None and x["floor"]["us"] == 64 and not any("nothing to gain" in t for t in x["fits"])
+    assert any("only in 3 of 5 launches" in u for u in x["unknown"])
+
+
+def test_a_launch_faster_than_its_floor_has_a_wrong_floor():
+    m = make([one("a", "x", needs={"bytes": 400_000_000})], {(0, 0): warp(0, 0, 10000, x=9950)})
+    x = first(m, peak={"bytes_per_s": 4e12})
+    assert x["cause_id"] is None and x["floor"] is None and any("less than its floor" in u for u in x["unknown"])
+
+
+def test_a_wait_without_an_edge_asks_for_the_edge():
+    m = make([one("a", "prep", "mix")], {(0, 0): warp(0, 20000, 30000, prep=1000, mix=29900)}, Graph(["a"]))
+    assert "missing edge" in first(m)["unknown"][0] and "Slot(waits" not in first(m)["unknown"][0]

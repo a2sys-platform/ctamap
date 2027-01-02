@@ -180,47 +180,12 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
     segs: list = []
     seen, been, sums = set(), set(), {}
     did = False  # the walk came into x at a phase mark: x was working then, not waiting
-    while True:
-        if (x.node, x.cta, t) in been:  # stamps of one timer step point at each other: the order is lost
-            segs.append(Segment(WAIT, x.node, x.cta, step_start, t))
-            break
-        been.add((x.node, x.cta, t))
-        seen.add((x.node, x.cta))
-        slot = slots[x.node] if slots else None
-        waits = declared[x.node]
-        if comm and x.cta in comm.get(x.node, ()):
-            waits = {k: v for k, v in waits.items() if k != "received"}
-        w = warp or _last_warp(x)
-        inner, summed = _inner(x, w, slot, waits)
-        # what released x: producers that had ended; one that still worked at the release did not hold it back
-        named = {index.get(d.get("on")) for d in waits.values()}
-        preds = [last[e.src] for e in graph.preds(x.node) if last[e.src] is not None]
-        early = [p for p in preds if p.e - x.w > TICK_NS and (x.w > x.s or p.node in named or did and p.e > t)]
-        ended = [p for p in preds if p not in early]
-        y = max(ended, key=lambda p: (p.e, p.node)) if ended else None
-        R = y.e if y is not None else None
-        ws = max(x.w, R) if R is not None else x.w
-        made = _prepared(w, slot, waits, t) if did and t < ws else None
-        if made is not None and made > x.s and t - made <= SEEN_NS:  # x published before its own dependency wait: it was working
-            segs.append(Segment(WORK, x.node, x.cta, x.s, t,
-                                warp=w.warp if w is not _last_warp(x) else None))
-            ended = [p for p in ended if p.e <= x.s]  # what came later did not hold that work back
-            y = max(ended, key=lambda p: (p.e, p.node)) if ended else None
-            R, ws, t, inner, summed, early = y.e if y is not None else None, x.s, x.s, [], [], []
-        elif t < ws and t < x.e:  # the path came into x while x itself still waited: go on with what it waited for
-            held = [p for p in preds if p.e > t]
-            z = _running([c for p in held for c in ctas[p.node]], t) if held else y
-            if z is None:
-                segs.append(Segment(LAUNCH, x.node, x.cta, step_start, t))
-                break
-            r = min(z.e, t)
-            segs.append(Segment(HANDOFF, x.node, x.cta, r, t, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
-            x, t, warp, did = z, r, None, False
-            continue
-        jump, first = None, len(segs)
-        by_warp = w.warp if warp is not None and w is not _last_warp(x) else None
+
+    def cut(lo: float, t: float) -> tuple:
+        """Charge the marked waits of x in [lo, t], from the end backward; work lies between them. (time reached, None), or the
+        place where the walk goes on in another launch: (time, (CTA, time, warp))."""
         for a, b, phase in reversed(inner):
-            a, whole, b = max(a, ws), b <= t, min(b, t)
+            a, whole, b = max(a, lo), b <= t, min(b, t)
             if b <= a:
                 continue
             segs.append(Segment(WORK, x.node, x.cta, b, t, warp=by_warp))
@@ -248,8 +213,61 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                 when = min(when, b)
                 segs.append(Segment(HANDOFF, x.node, x.cta, when, b, (z.node, z.cta), wait_producer=when - a,
                                     phase=phase))
-                jump = (z, when, by)
+                return when, (z, when, by)
+        return t, None
+
+    while True:
+        if (x.node, x.cta, t) in been:  # stamps of one timer step point at each other: the order is lost
+            segs.append(Segment(WAIT, x.node, x.cta, step_start, t))
+            break
+        been.add((x.node, x.cta, t))
+        seen.add((x.node, x.cta))
+        slot = slots[x.node] if slots else None
+        waits = declared[x.node]
+        if comm and x.cta in comm.get(x.node, ()):
+            waits = {k: v for k, v in waits.items() if k != "received"}
+        w = warp or _last_warp(x)
+        inner, summed = _inner(x, w, slot, waits)
+        # what released x: producers that had ended; one that still worked at the release did not hold it back
+        named = {index.get(d.get("on")) for d in waits.values()}
+        preds = [last[e.src] for e in graph.preds(x.node) if last[e.src] is not None]
+        early = [p for p in preds if p.e - x.w > TICK_NS and (x.w > x.s or p.node in named or did and p.e > t)]
+        ended = [p for p in preds if p not in early]
+        y = max(ended, key=lambda p: (p.e, p.node)) if ended else None
+        R = y.e if y is not None else None
+        ws = max(x.w, R) if R is not None else x.w
+        made = _prepared(w, slot, waits, t) if did and t < ws else None
+        if made is not None and made > x.s and t - made <= SEEN_NS:  # x published before its own dependency wait: it was working
+            first, by_warp = len(segs), w.warp if w is not _last_warp(x) else None
+            t, jump = cut(x.s, t)
+            if jump is None:
+                segs.append(Segment(WORK, x.node, x.cta, x.s, t, warp=by_warp))
+            if summed:  # before or after this point: not known
+                sums[x.node, x.cta, id(w), t] = (summed, float("inf"), [k for k in range(first, len(segs)) if segs[k].kind == WORK])
+            if jump:
+                x, t, warp = jump
+                did = warp is not None
+                continue
+            beside = _running([c for p in preds if p.e > x.s for c in ctas[p.node] if c.s < x.s <= c.e], x.s)
+            if beside is not None:  # it was started while its producer worked: that one leads here
+                x, t, warp, did = beside, x.s, None, False
+                continue
+            ended = [p for p in ended if p.e <= x.s]  # what came later did not hold that work back
+            y = max(ended, key=lambda p: (p.e, p.node)) if ended else None
+            R, ws, t, inner, summed, early = y.e if y is not None else None, x.s, x.s, [], [], []
+        elif t < ws and t < x.e:  # the path came into x while x itself still waited: go on with what it waited for
+            held = [p for p in preds if p.e > t]
+            z = _running([c for p in held for c in ctas[p.node]], t) if held else y
+            if z is None:
+                segs.append(Segment(LAUNCH, x.node, x.cta, step_start, t))
                 break
+            r = min(z.e, t)
+            segs.append(Segment(HANDOFF, x.node, x.cta, r, t, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
+            x, t, warp, did = z, r, None, False
+            continue
+        first = len(segs)
+        by_warp = w.warp if warp is not None and w is not _last_warp(x) else None
+        t, jump = cut(ws, t)
         if jump is None and (t > ws or made is None):
             segs.append(Segment(WORK, x.node, x.cta, ws, t, warp=by_warp,
                                 early=tuple(p.node for p in early if p.node not in named)))
@@ -275,7 +293,8 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                 x, t = z, r
                 continue
         # what x did before its wait is work: it is on the path as far as no producer worked beside it
-        ready = min(_prepared(w, slot, waits, ws), ws)
+        done = _prepared(w, slot, waits, ws)
+        ready = max([done, *(b for _, b, _ in inner if b <= ws)])
         if ready > x.s:
             lo = max(x.s, R if R is not None else x.s)
             if ready > lo:
@@ -285,10 +304,15 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                     segs.append(Segment(WAIT, x.node, x.cta, ready, ws, phase="waited"))
                 else:
                     ready = ws
-                segs.append(Segment(WORK, x.node, x.cta, lo, ready, warp=by_warp))
+                t, jump = cut(lo, ready)
+                if jump:
+                    x, t, warp = jump
+                    did = warp is not None
+                    continue
+                segs.append(Segment(WORK, x.node, x.cta, lo, t, warp=by_warp))
                 ws = lo
         if R is not None and x.s <= R:  # resident before the producer finished
-            segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta), wait_producer=max(0.0, R - max(x.s, ready))))
+            segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta), wait_producer=max(0.0, R - max(x.s, done))))
             x, t = y, y.e
             continue
         lo = R if R is not None else -float("inf")

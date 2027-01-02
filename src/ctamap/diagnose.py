@@ -32,7 +32,9 @@ SLOWER = 1.15  # blocks that share an SM against blocks that do not
 UNEVEN = 1.3  # the block on the path against the median block
 ENOUGH = 4  # blocks per group for a comparison
 SPILLED = 64  # bytes per thread
-# of several causes the first one here: what the times of the blocks show comes before what the compiler said about the kernel
+UNDER_FLOOR = 0.9  # a launch that took less than this much of its floor: the floor is wrong
+NEARLY_ALL = 0.9  # of a kernel's work in one phase: what holds for the kernel holds for that phase
+# of several causes that are equally well shown the first one here: what the times of the blocks show comes before what the compiler said about the kernel
 CAUSE_ORDER = (
     "hardware_limit",
     "shared_sms",
@@ -43,6 +45,7 @@ CAUSE_ORDER = (
     "registers_spilled",
     "slow_producer",
 )
+SURE_ORDER = ("shown", "likely", "possible")  # a better shown cause comes first
 SELF, PEERS = "@self:", "@peers"
 
 
@@ -157,7 +160,12 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
     normal = lambda k: (cg.get(k) or [None])[0]  # noqa: E731
     # the limit of the hardware, for the launch as a whole: its path piece can be a part of it
     floor = _floor(node, peak)
-    if floor:
+    if floor and floor["took"] < UNDER_FLOOR * floor["us"]:
+        f.unknown.append(
+            f"the floor of this piece: the launch took {floor['took']:.1f} µs, less than its floor of {floor['us']:.1f} µs ({floor['why']}). "
+            "Slot(needs=...) or the peak is wrong, or a part of the bytes came from the cache"
+        )
+    elif floor:
         if us >= 0.8 * floor["took"]:
             f.floor = {k: floor[k] for k in ("us", "why", "limit")}
         else:
@@ -260,13 +268,15 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
             sure="likely",
         )
     spill = max(normal("spill_stores") or 0, normal("spill_loads") or 0)
+    whole_kernel = max(phases.values()) >= NEARLY_ALL * sum(phases.values())
     if spill >= SPILLED:
         f.add(
             "registers_spilled",
             "registers in memory",
-            f"compiler: {spill} bytes of registers per thread are kept in memory (spilled)",
+            f"compiler: {spill} bytes of registers per thread are kept in memory (spilled)"
+            + ("" if whole_kernel else "; it does not say in which phase"),
             "faster code: fewer live values per thread, so that nothing is spilled",
-            sure="likely",
+            sure="likely" if whole_kernel else "possible",
         )
     elif spill:
         f.evidence.append(f"compiler: {spill} bytes of registers per thread are spilled; so few seldom matter")
@@ -334,14 +344,21 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
             continue
         row, part = looks[has[0]].causes[key], sum(size[n] for n in has)
         where = f" (in {len(has)} of {len(looks)} launches; numbers of {has[0]})" if len(looks) > 1 else ""
-        if part < 0.5 * total:  # true for some layers and not for the piece
+        # true for some layers and not for the piece; "nothing to gain" has to hold for all of it
+        if part < (NEARLY_ALL if key == "hardware_limit" else 0.5) * total:
             d["unknown"].append(
                 f"only in {len(has)} of {len(looks)} launches, {part:.1f} of {total:.1f} µs: {row['text']} ({row['evidence']})"
             )
             continue
-        kept.append((key, row))
-        d["evidence"].append(row["evidence"] + where)
-        d["fits"].append(row["fit"])
+        kept.append((key, {**row, "evidence": row["evidence"] + where}))
+    kept.sort(key=lambda kr: SURE_ORDER.index(kr[1]["sure"]))
+    d["evidence"] += [row["evidence"] for _, row in kept]
+    d["fits"] += [row["fit"] for _, row in kept]
+    if len(kept) > 1 and kept[0][1]["sure"] != "shown":
+        d["unknown"].append(
+            f"which of these {len(kept)} causes holds most of the time: read "
+            + (f"`{phase}` in the source" if phase else "the source")
+        )
     if kept and kept[0][0] == "hardware_limit":
         d["fits"] = d["fits"][:1]
     for n, f in looks.items():
@@ -499,7 +516,11 @@ def _wait(m, kind, name, producer, phase, group) -> dict:
             d["unknown"].append(f"whether {on} was slow or had long published: its marks do not show when it published")
         else:
             d["on_whom"] = "unknown"
-            d["unknown"].append(f"what `{phase}` waits for: declare it, Slot(waits={{'{phase}': ...}})")
+            d["unknown"].append(
+                f"what {name} waited for before its release: no launch on an edge to it explains it. Add the missing edge to the graph"
+                if phase == "waited"
+                else f"what `{phase}` waits for: declare it, Slot(waits={{'{phase}': ...}})"
+            )
         if d["floor"] is None:
             d["unknown"].append("how short it can get")
     if d["cause"]:

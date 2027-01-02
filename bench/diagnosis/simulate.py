@@ -35,7 +35,7 @@ def simulate(q, seed=0):
         names = lay.slots[at[name]].all_phases
         us = lambda t: int(round(t * 1000 / 32)) * 32  # the timer's steps  # noqa: E731
         rows[at[name], c] = {
-            "sm": c,
+            "sm": c % cases.SM,
             "warps": {
                 0: {
                     "start": us(start),
@@ -104,8 +104,8 @@ def simulate(q, seed=0):
         ends.append(put("scale", c, s, w, w + (d := j(q["work"])) + 0.05, prep=p, work=w + d))
     t = max(ends) + 1.2
     ends = [
-        put("update", c, s := t + 0.008 * c, s + 0.05, s + (d := j(q["update"], 0.02)) + 0.05, stream=s + d)
-        for c in range(cases.SM)
+        put("update", c, s := t + 0.002 * c, s + 0.05, s + (d := j(q["update"], 0.02)) + 0.05, stream=s + d)
+        for c in range(cases.MOVERS)
     ]
     v0 = max(ends) + 1.2
     v1 = v0 + q["vendor"]
@@ -155,6 +155,7 @@ def main(out, repeats=3):
                 ("map", now, r),
                 ("same", now, 100 + r),
                 ("prev", before, 200 + r),
+                ("same_prev", before, 300 + r),
             ):
                 if q:
                     maps[k], times[k] = simulate(q, seed)
@@ -162,7 +163,8 @@ def main(out, repeats=3):
                     count["update"] = sum(n.get("needs", {}).get("bytes", 0) for n in maps[k]["nodes"]) // cases.BYTES
                     count["project"] = round(q["project"] * 12)
                     text[k] = cases.launch_text(q, count)
-            del times["same"], text["same"]
+            for k in ("same", "same_prev"):
+                times.pop(k, None), text.pop(k, None)
             text["compiler"] = material.compiler(maps["map"])
             material.save(Path(out) / name / str(r), maps, times, text)
 

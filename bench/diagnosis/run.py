@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from statistics import median
 
 import cases
 import device
@@ -10,19 +11,24 @@ import material
 import tool
 
 
-def problems(name, g, q, m):
+def on_path(m):
+    out = {}
+    for s in m["path"]:
+        out[s["node"]] = out.get(s["node"], 0.0) + s["end"] - s["start"]
+    return out
+
+
+def problems(name, g, q, m, prev=None):
     """Why this map does not hold the fault that the case is about. Read from block times, not from ``ctamap diagnose``."""
     out, r = [], g.rate
     ctas = {n["name"]: n["ctas"] for n in m["nodes"]}
-    begin, end = ({k: f(c[i] for c in v) for k, v in ctas.items()} for f, i in ((min, 2), (max, 5)))
+    begin, end = ({k: f(c[i] for c in v) for k, v in ctas.items()} for f, i in ((median, 2), (max, 5)))
     if not q["fused"]:
         if begin["blend"] > end["embed"] - 0.5 * q["embed"]:
             out.append("blend did not start while embed ran")
         if begin["scale"] > end["blend"] - 0.5 * q["mix"]:
             out.append("scale did not start while blend ran")
-    path = {}
-    for s in m["path"]:
-        path[s["node"]] = path.get(s["node"], 0.0) + s["end"] - s["start"]
+    path = on_path(m)
     top, want = max(path, key=path.get), cases.CASES[name]["launch"]
     if top != want:
         out.append(
@@ -42,6 +48,19 @@ def problems(name, g, q, m):
         n = sum(c[1] in beside for c in ctas["blend"])
         if not 8 <= n <= cases.SM - 8:
             out.append(f"{n} of {cases.SM} blocks of blend sit beside stats")
+    if name == "c06":
+        asleep = sum(
+            s["end"] - s["start"] for s in m["path"] if s["node"] == "blend" and s.get("phase") == "wait_ready"
+        )
+        if asleep < 0.5 * path.get("blend", 0):
+            out.append(f"blend saw the flag {asleep:.1f} us late: less than half of its part of the path")
+    if name == "c08":
+        c, need = ctas["update"], next(n["needs"]["bytes"] for n in m["nodes"] if n["name"] == "update")
+        over = (end["update"] - min(x[3] for x in c)) / (need / g.peak * 1e6)
+        if not 0.9 <= over <= 1.12:
+            out.append(f"update took {over:.2f} times what the copy's bandwidth allows: it is not at the limit")
+    if name == "c10" and on_path(prev).get("scale", 0) > path["scale"] - 0.5 * q["prep"]:
+        out.append("the preparation of scale was not hidden before the last change")
     return out
 
 
@@ -62,9 +81,10 @@ def main(out, repeats=3):
             times, text = {"map": g.step(now, g.count(now), "normal")}, {"map": cases.launch_text(now, g.count(now))}
             if before:
                 maps["prev"], times["prev"] = g.map(before, g.count(before)), g.step(before, g.count(before), "normal")
+                maps["same_prev"] = g.map(before, g.count(before))
                 text["prev"] = cases.launch_text(before, g.count(before))
             text["compiler"] = material.compiler(maps["map"])
-            if why := problems(name, g, now, maps["map"]):
+            if why := problems(name, g, now, maps["map"], maps.get("prev")):
                 bad[f"{name} {r}"] = why
             zero = {k: min(a for a, _ in t.values()) for k, t in times.items()}
             material.save(

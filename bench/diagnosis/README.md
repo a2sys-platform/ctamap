@@ -46,6 +46,9 @@ alone would see which value is odd.
   last change did, and what is wrong now); the text of `slow_producer` says that it is about the launch itself; `embed` computes one
   value instead of four, so that it does not run at the arithmetic limit, where "nothing to gain" would also be right. The
   harmless oddities were added, because the control found most faults from the one odd value among the launches.
+- Changed after a review, also before any run on a GPU: `update` runs four blocks per SM, because one has too few loads under way to
+  reach the bandwidth; `run.py` also checks that `update` is at the limit (c08), how long `blend` slept (c06) and that the
+  preparation was hidden before (c10); both versions of c10 are mapped twice.
 - A case whose fault did not appear on the GPU (for example, the compiler did not serialize) is repaired and run again, and the
   report says so. It is not dropped.
 

@@ -97,7 +97,7 @@ One block per piece of the critical path, the largest first. Take its lines in t
 1. **work or wait.** A piece is named after the launch that holds the path: if `b` waits for `a`, the piece is `a`'s. Waiting is never cured in the kernel that waits. Go to whom the line names.
 2. **cause.** Without a word before it, the times in the map show it. `likely:` something real was seen, but how much time it costs
    was not measured (a message of the compiler, blocks that share an SM). `possible:` it depends on a question that only the
-   source answers, and the line names the question. `unknown` is an answer too: the map shows where the time is, and not why.
+   source answers, and the line names the question. Better shown causes come first. `unknown` is an answer too: the map shows where the time is, and not why.
    Read the source of that phase, or do what `not known` says, before you choose a change. `also:` names further causes.
 3. **floor.** At the floor there is nothing to gain from faster code. Without `Slot(needs={"bytes": ...})` and a peak rate
    (`--peak-gbs`, measured on that GPU, or `meta.peak`) the floor is unknown, which is not the same as far away.
@@ -105,7 +105,8 @@ One block per piece of the critical path, the largest first. Take its lines in t
    ("if `table` does not need the data") is for you to check in the source.
 5. **against the version before** (`--vs`). If the saved time came back elsewhere, the next change belongs there. Differences
    below the noise of one version are not listed. The noise needs the same version mapped twice (`--same`); `ctamap store` keeps
-   both maps and `diagnose --root --key` uses them.
+   both maps and `diagnose --root --key` uses them. Map both versions twice: with two maps of one version only, a step that did not
+   change looks changed in about 1 of 5 comparisons; with two of each in 1 of 10; with three of each in 1 of 25.
 
 Call a cause certain only if it has no `likely:` or `possible:`, or after you have settled the open question yourself. The unmarked step time decides whether a change is kept.
 

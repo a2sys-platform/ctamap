@@ -130,6 +130,7 @@ def quantities(name, repeat=0):
 PLAIN_CASE = _case({}, None, None, (), ())  # nothing wrong: the noise of the tool
 
 SM, BYTES = 132, 48  # blocks of a full wave; bytes that ``update`` moves per element
+MOVERS = 4 * SM  # blocks of ``update``: one per SM has too few loads under way to fill the memory's bandwidth
 
 
 def slots(q, elements=0):
@@ -144,7 +145,7 @@ def slots(q, elements=0):
     return [
         *front,
         s("scale", SM),
-        s("update", SM, needs={"bytes": BYTES * elements} if elements else None),
+        s("update", MOVERS, needs={"bytes": BYTES * elements} if elements else None),
         Slot("vendor", "vendor", (SM,), stamped=False),
         s("project", SM),
         s("stats", SM // 2),
@@ -197,7 +198,7 @@ def launches(q, count):
         ]
     return rows + [
         ("scale", SM, 256, 1, not q["fused"], {"entries": count["prep"], "rounds": count["work"]}),
-        ("update", SM, 256, 1, False, {"n": count["update"]}),
+        ("update", MOVERS, 256, 1, False, {"n": count["update"]}),
         ("vendor", SM, 256, 1, False, {}),
         ("project", SM, 128, 1, False, {"steps": count["project"]}),
     ]
