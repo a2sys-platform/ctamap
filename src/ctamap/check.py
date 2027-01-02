@@ -635,7 +635,8 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     poll_re = re.compile("|".join(list(POLL_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(pollers)]))
     # Loops that wait: what they read from memory decides whether they go on. Counted loops of reads and loops that take
     # work from a shared counter (atomicAdd) do not wait.
-    wait_pats = [p for p in POLL_PATTERNS if not p.startswith("atomic")] + [r"atomic(?:CAS|Or|Max|Min)\w*\s*\("]
+    wait_pats = [p for p in POLL_PATTERNS if not p.startswith("atomic")] + [
+        r"atomic(?:CAS|Or|Max|Min)\w*\s*\(", r"atomicAdd\w*\s*\([^,;]*,\s*0[uUlL]*\s*\)", r"__atomic_load_n\s*\("]
     seers = {name for kind, name, _, _, a, b in funcs if kind == "device" and not _loop_full_spans(s, a + 1, b)
              and any(re.search(p, src[a:b]) for p in wait_pats)}
     while True:  # a load wrapper in a load wrapper
@@ -650,17 +651,35 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                                  + [rf"\*\s*{w}\b|\b{w}\s*\[" for w in sorted(vol)]))
 
     def all_spins(a, b):
+        """Loops that go on or end by what they read from memory."""
         out = []
         for x, y in _loop_full_spans(s, a, b):
-            head = re.match(r"for\s*\(", s[x:y])
+            text = src[x:y + 1]
+            if not see_re.search(text):
+                continue
+            head = re.match(r"(for|while)\s*\(", s[x:y])
+            conds = []
             if head:
                 p = x + head.end() - 1
                 q = _match(s, p, "(", ")")
-                parts = s[p + 1:q].split(";")
-                counted = len(parts) == 3 and parts[1].strip() and not see_re.search(src[p:q])
-                if counted and not re.search(r"\bbreak\b", s[q:y + 1]):
-                    continue
-            if _in_poll_loop(s, src, a, b, x, see_re):
+                conds.append(src[p + 1:q] if head.group(1) == "while" else ";".join(src[p + 1:q].split(";")[1:2]))
+            else:  # do { } while (...)
+                p = s.rfind("while", x, y + 1)
+                conds.append(src[p:y + 1])
+            for m in re.finditer(r"\bif\s*\(", s[x:y]):
+                p = x + m.end() - 1
+                q = _match(s, p, "(", ")")
+                if re.match(r"\s*\{?[^;{}]*\bbreak\b", s[q + 1:y + 1]) or re.match(r"\s*\{[^{}]*\bbreak\b", s[q + 1:y + 1]):
+                    conds.append(src[p:q + 1])
+            read: set = set()  # variables that hold what was read
+            while True:
+                known = "|".join([see_re.pattern] + [rf"\b{v}\b" for v in sorted(read)])
+                more = {m.group(1) for m in re.finditer(r"\b(\w+)\s*(?:\[[^\]]*\]\s*)?[-+|&^]?=(?!=)([^;]*);", text)
+                        if re.search(known, m.group(2))} - read
+                if not more:
+                    break
+                read |= more
+            if any(re.search(known, c) for c in conds):
                 out.append((x, y))
         return out
 

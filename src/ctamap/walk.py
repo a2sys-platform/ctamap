@@ -163,7 +163,8 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
     span = x.e - step_start
     t, warp = x.e, None  # the walk is at time t in warp ``warp`` of x (None: the warp that ended last)
     segs: list = []
-    seen, been, summed_up = set(), set(), set()
+    seen, been, sums = set(), set(), {}
+    did = False  # the walk came into x at a phase mark: x was working then, not waiting
     while True:
         if (x.node, x.cta, t) in been:  # stamps of one timer step point at each other: the order is lost
             segs.append(Segment(WAIT, x.node, x.cta, step_start, t))
@@ -179,7 +180,7 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
         # what released x: producers that had ended; one that still worked at the release did not hold it back
         named = {index.get(d.get("on")) for d in waits.values()}
         preds = [last[e.src] for e in graph.preds(x.node) if last[e.src] is not None]
-        early = [p for p in preds if p.e - x.w > TICK_NS and (x.w > x.s or p.node in named)]
+        early = [p for p in preds if p.e - x.w > TICK_NS and (x.w > x.s or p.node in named or did and p.e > t)]
         ended = [p for p in preds if p not in early]
         y = max(ended, key=lambda p: (p.e, p.node)) if ended else None
         R = y.e if y is not None else None
@@ -192,9 +193,9 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                 break
             r = min(z.e, t)
             segs.append(Segment(HANDOFF, x.node, x.cta, r, t, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
-            x, t, warp = z, r, None
+            x, t, warp, did = z, r, None, False
             continue
-        mine, top, jump = len(segs), t, None
+        jump = None
         for a, b, phase in reversed(inner):
             a, whole, b = max(a, ws), b <= t, min(b, t)
             if b <= a:
@@ -229,16 +230,20 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
         if jump is None:
             segs.append(Segment(WORK, x.node, x.cta, ws, t,
                                 early=tuple(p.node for p in early if p.node not in named)))
-        if summed and (x.node, x.cta) not in summed_up:
-            summed_up.add((x.node, x.cta))
+        if summed and (x.node, x.cta) not in sums:
             plain = sum(min(b, w.t[3]) - max(a, ws) for a, b, _ in inner if min(b, w.t[3]) > max(a, ws))
-            off = (w.t[3] - ws - plain) - sum(s.end - s.start for s in segs[mine:] if s.kind == WORK)
-            _place(segs, mine, summed, max(0.0, off))
+            sums[(x.node, x.cta)] = (summed, w.t[3] - ws - plain)
         if jump:
             x, t, warp = jump
+            did = warp is not None
             continue
-        warp = None
-        if early and (R is None or x.w - R > TICK_NS):  # no end explains the release: what ran then led to it
+        warp, did = None, False
+        z = next((c for c in reversed(by_sm.get(x.sm, [])) if c.e <= x.s and c is not x), None)
+        waited_for_sm = z is not None and x.s - z.e <= slot_gap_ns
+        unnamed = [p for p in early if p.node not in named]
+        # no end explains the release of a CTA that had been waiting: what ran then led to it
+        if early and (unnamed and x.w - max(x.s, R if R is not None else x.s) > TICK_NS
+                      or R is None and not waited_for_sm):
             z = _running([c for p in early for c in ctas[p.node]], ws)
             if z is not None:
                 r = min(z.e, ws)
@@ -268,6 +273,9 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
             break
         segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta)))
         x, t = y, y.e
+    for (node, cta), (summed, work) in sums.items():  # over all visits: a CTA can be on the path twice
+        pieces = [i for i, s in enumerate(segs) if s.kind == WORK and (s.node, s.cta) == (node, cta) and s.end > s.start]
+        _place(segs, pieces, summed, max(0.0, work - sum(segs[i].end - segs[i].start for i in pieces)))
     segs.reverse()
     segs = [s for s in segs if s.end > s.start or s.kind == WORK or s.wait_producer]
     totals: dict = {}
@@ -281,10 +289,9 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
     return Path(span, segs, totals)
 
 
-def _place(segs: list, first: int, summed: list, off: float) -> None:
+def _place(segs: list, pieces: list, summed: list, off: float) -> None:
     """Spread the summed waits of a CTA over its work on the path. ``off``: ns of its work that are not on the path: that
     much of the sum may be there instead."""
-    pieces = [i for i in range(first, len(segs)) if segs[i].kind == WORK and segs[i].end > segs[i].start]
     room = {i: segs[i].end - segs[i].start for i in pieces}
     sure, may = {i: [] for i in pieces}, {i: [] for i in pieces}
 
@@ -339,8 +346,15 @@ def ctas_from_map(m) -> list:
 
 
 def unseen_waits(path: Path, slots: Sequence, ctas: Sequence[Sequence[CtaStamp]]) -> list:
-    """(node, CTA) on the path whose kernel marks waits, but whose warp records the map did not keep: the walk would show
-    those waits as work."""
+    """(node, CTA) whose warp records the map did not keep and that the walk needed: one on the path whose kernel marks
+    waits (they would read as work), or one of a launch whose phase mark a wait on the path looks for (another CTA would be
+    taken for the publisher)."""
     kept = {(x.node, x.cta) for cs in ctas for x in cs if x.warps}
-    return sorted({(slots[s.node].name, s.cta) for s in path.segments
-                   if s.kind == WORK and s.cta >= 0 and waits_of(slots[s.node]) and (s.node, s.cta) not in kept})
+    index = {s.name: j for j, s in enumerate(slots)}
+    need = {(s.node, s.cta) for s in path.segments if s.kind == WORK and s.cta >= 0 and waits_of(slots[s.node])}
+    for node in {s.node for s in path.segments}:
+        for d in waits_of(slots[node]).values():
+            j = index.get(d.get("on"))
+            if j is not None and d.get("until"):
+                need |= {(j, x.cta) for x in ctas[j] if x.cta >= 0}
+    return sorted((slots[j].name, c) for j, c in need - kept)

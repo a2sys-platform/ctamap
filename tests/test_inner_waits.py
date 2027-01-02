@@ -1,4 +1,6 @@
 """Waits inside a kernel: charged to the launch that holds them, or shown as a wait, never as work."""
+import json
+
 import pytest
 import synth
 
@@ -167,9 +169,11 @@ extern "C" __global__ void k(const unsigned* p, unsigned* out, unsigned e CTAMAP
 
 POLLS = ["while (see(p) < e) {}", "do { } while (see(p) < e);", "until(p, e);", "twice(p, e);",
          "volatile const unsigned* q = p; while (*q < e) {}", "for (;;) { if (see(p) >= e) break; }",
-         "while (wrap(p) < e) {}"]
+         "while (wrap(p) < e) {}", "while (atomicAdd(out, 0u) < e) {}", "while (__atomic_load_n(p, 2) < e) {}",
+         "bool d = false; while (!d) { d = true; for (unsigned i = 0; i < e; ++i) d &= see(p + i) >= e; }"]
 NOT_POLLS = ["for (unsigned i = 0; i < e; ++i) atomicAdd(out + i, 1u);", "for (unsigned i = 0; i < e; ++i) s += see(p + i);",
-             "while ((t = atomicAdd(out, 1u)) < e) { s += t; }", ""]
+             "while ((t = atomicAdd(out, 1u)) < e) { s += t; }", "while (t < e) { s += see(p + t); t++; }",
+             "for (unsigned i = 0; i < e; ++i) { if (i == 7) break; s += see(p + i); }", ""]
 
 
 def codes(text, name):
@@ -316,3 +320,50 @@ def test_every_view_of_a_launch_gives_the_same_work():
     want = {"work k": 4.0, "wait k (wait_tile on ?)": 2.0, "wait k (wait_l on ?)": 6.0}
     assert segments(m) == want and {r["segment"]: r["us"] for r in launch_detail(m, "k")["segments"]} == want
     assert m["by_kind_us"]["k"] == {"work": 4, "wait": 8}
+
+
+def test_a_second_wave_block_waited_for_its_sm_not_for_the_early_producer():
+    rows = {(0, 0): warp(0, 0, 20000), (1, 0): warp(1000, 1100, 10900), (1, 1): warp(11000, 11100, 30000)}
+    lay = Layout((Slot("up", grid=(1,)), Slot("down", grid=(2,))))
+    ctas = {k: {"sm": k[0], "warps": {0: {**{x: y for x, y in d.items() if x != "named"}, "phases": {}}}} for k, d in rows.items()}
+    m = build_map(lay, synth.ctamap1(lay, ctas), Graph.chain(lay.names, programmatic=["down"]))
+    assert [(s["kind"], s["node"], s["cta"]) for s in m["path"]][-3:] == [("work", "down", 0), ("slot", "down", 1), ("work", "down", 1)]
+
+
+def test_a_producer_that_a_marked_wait_names_does_not_take_the_release():
+    g = Graph(list("abc")).edge("a", "c").edge("b", "c")
+    c = Slot("c", grid=(1,), phases=("setup", "wait_tile"), waits={"wait_tile": {"on": "b", "until": "store"}})
+    m = make([Slot("a", grid=(1,)), Slot("b", grid=(1,), phases=("store",)), c],
+             {(0, 0): warp(0, 0, 10000), (1, 0): warp(0, 0, 20000, store=3000),
+              (2, 0): warp(11400, 11500, 30000, setup=12000, wait_tile=12050)}, g)
+    assert short(m)[0] == ("work", "a", 0, 10) and segments(m)["handoff a -> c"] == 1.5
+
+
+def test_a_block_that_is_on_the_path_twice_keeps_its_summed_waits():
+    a = Slot("a", grid=(1,), phases=("wait_l", "sa", "wait_b"), waits={"wait_b": {"on": "b", "until": "ack"}})
+    b = Slot("b", grid=(1,), phases=("wait_a", "ack"), waits={"wait_a": {"on": "a", "until": "sa"}})
+    m = make([a, b], {(0, 0): {**warp(0, 0, 20000, sa=8000, wait_b=10000), "acc": {"wait_l": (6000, 3)}},
+                      (1, 0): warp(0, 0, 15000, wait_a=8500, ack=9500)}, Graph(["a", "b"]))
+    assert segments(m)["work a"] == 12 and segments(m)["wait a (wait_l on ?)"] == 6
+
+
+def test_rewalk_refuses_when_the_publisher_cannot_be_found(tmp_path):
+    waits = {"wait_tile": {"on": "up", "until": "store"}}
+    slots = [UP, Slot("down", grid=(1,), phases=TILE, waits=waits), Slot("x", grid=(1,)), Slot("end", grid=(1,))]
+    rows = {(0, 0): warp(0, 0, 20000, store=3000), (0, 1): warp(0, 0, 7000, store=6500),
+            (1, 0): warp(1000, 1100, 25000, setup=2000, wait_tile=6600), (2, 0): warp(0, 0, 25500), (3, 0): warp(24000, 26000, 30000)}
+    edge = lambda *e: Graph(["up", "down", "x", "end"]).edge("up", "down").edge(*e)  # noqa: E731
+    assert make(slots, rows, edge("down", "end"))["path"][1]["producer"] == ["up", 1]
+    m = make(slots, rows, edge("x", "end"))
+    mapjson.save(m, str(tmp_path / "m.json"))
+    (tmp_path / "e.json").write_text(json.dumps(edge("down", "end").to_json()))
+    with pytest.raises(SystemExit, match="did not keep"):
+        main(["build", "--rewalk", str(tmp_path / "m.json"), "--edges", str(tmp_path / "e.json"), "-o", str(tmp_path / "n.json")])
+
+
+def test_a_producer_that_published_was_not_held_by_its_own_producer():
+    waits = {"wait_tile": {"on": "b", "until": "store"}}
+    m = make([Slot("a", grid=(1,)), Slot("b", grid=(1,), phases=("store",)), Slot("c", grid=(1,), phases=TILE, waits=waits)],
+             {(0, 0): warp(0, 0, 20000), (1, 0): warp(1000, None, 25000, store=6000),
+              (2, 0): warp(0, None, 30000, setup=2000, wait_tile=6500)})
+    assert segments(m)["work b"] == 5 and segments(m)["work a"] == 1

@@ -127,7 +127,7 @@ def cmd_build(a) -> int:
         ctas, slots = ctas_from_map(m), slots_from_map(m)
         p = walk(g, ctas, slot_gap_ns=a.slot_gap_ns, slots=slots)
         if lost := unseen_waits(p, slots, ctas):
-            raise SystemExit(f"--rewalk: the new path goes through {lost[0][0]} CTA {lost[0][1]}, whose waits this map did not "
+            raise SystemExit(f"--rewalk: the new path needs the marks of {lost[0][0]} CTA {lost[0][1]}, which this map did not "
                              "keep. Build it from the raw file (--raw) with these edges")
         out = mapjson.path_from_rows(m, p)
         out["edges"] = g.to_json()
