@@ -46,11 +46,13 @@ def _start():
 
     pid = os.getpid()
     lock = threading.Lock()
-    state = {"t0": None, "t1": None, "rows": [], "seen": 0, "busy": 0, "past": False}
+    state = {"t0": None, "t1": None, "rows": [], "copies": set(), "seen": 0, "busy": 0, "past": False}
     # What CUPTI delivered, for the done file: a window with no record says why.
     diag = {"callbacks": 0, "window_callbacks": 0, "activities": 0, "kinds": {}, "start_min": None,
             "start_max": None, "error": None}
     kinds = {int(cupti.ActivityKind.CONCURRENT_KERNEL), int(cupti.ActivityKind.KERNEL)}
+
+    copies_kind = int(cupti.ActivityKind.MEMCPY)
 
     def requested():
         return 4 * 1024 * 1024, 0
@@ -86,6 +88,10 @@ def _start():
             diag["activities"] += 1
             kind = int(a.kind)
             diag["kinds"][str(kind)] = diag["kinds"].get(str(kind), 0) + 1
+            if kind == copies_kind:
+                if int(getattr(a, "copy_kind", 0) or 0) == 2:  # device to host: a step ends with one
+                    state["copies"].add(int(getattr(a, "correlation_id", 0) or 0))
+                continue
             if kind not in kinds:
                 continue
             start = int(a.start)
@@ -115,6 +121,7 @@ def _start():
 
     cupti.activity_register_callbacks(requested, completed)
     cupti.activity_enable(cupti.ActivityKind.CONCURRENT_KERNEL)
+    cupti.activity_enable(cupti.ActivityKind.MEMCPY)
     cupti.activity_flush_period(_FLUSH_MS)
     _write(f"seen-{pid}", {"pid": pid, "argv": sys.argv[:4], "ns": time.time_ns(), "pidns": _pidns()})
 
@@ -156,7 +163,8 @@ def _start():
                                            "window_cupti_ns": [state["t0"], state["t1"]], "dropped": dropped,
                                            "fields": ["name", "start", "end", "correlation", "stream", "device",
                                                       "graph_node", "grid", "block"],
-                                           "records": rows})
+                                           "records": rows,
+                                           "copies_to_host": sorted(state["copies"])})
         if rows:
             _write(f"graphs-{pid}.json", {"schema": "ctamap.graphs/1", "pid": pid,
                                           "error": recorder_error,

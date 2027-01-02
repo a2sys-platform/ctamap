@@ -2,6 +2,8 @@
 #include <cupti.h>
 #include <cupti_activity.h>
 #include <cupti_callbacks.h>
+#include <cupti_driver_cbid.h>
+#include <cupti_runtime_cbid.h>
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -78,6 +80,8 @@ struct State {
   std::vector<std::string> graphs;
   std::set<std::vector<uint64_t>> graph_keys;
   CUpti_SubscriberHandle subscriber{};
+  bool sees_copies = false;
+  std::vector<uint32_t> copies;  // correlation numbers of copies to the host, in call order: a step ends with one
 };
 // Callbacks may outlive application static destructors. Keep state valid until process exit.
 State* state = nullptr;
@@ -241,7 +245,29 @@ void graph(CUgraph g) {
   std::lock_guard<std::mutex> lock(state->mu);
   if (state->graph_keys.insert(key).second) state->graphs.push_back(out.str());
 }
+// A server hands the result of each step to the host. Only these calls have a callback, so a launch costs nothing more.
+constexpr std::pair<CUpti_CallbackDomain, CUpti_CallbackId> COPIES[] = {
+    {CUPTI_CB_DOMAIN_RUNTIME_API, CUPTI_RUNTIME_TRACE_CBID_cudaMemcpy_v3020},
+    {CUPTI_CB_DOMAIN_RUNTIME_API, CUPTI_RUNTIME_TRACE_CBID_cudaMemcpy_ptds_v7000},
+    {CUPTI_CB_DOMAIN_RUNTIME_API, CUPTI_RUNTIME_TRACE_CBID_cudaMemcpyAsync_v3020},
+    {CUPTI_CB_DOMAIN_RUNTIME_API, CUPTI_RUNTIME_TRACE_CBID_cudaMemcpyAsync_ptsz_v7000},
+    {CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuMemcpyDtoH_v2},
+    {CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuMemcpyDtoH_v2_ptds},
+    {CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuMemcpyDtoHAsync_v2},
+    {CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuMemcpyDtoHAsync_v2_ptsz}};
+struct CopyArguments { void* dst; const void* src; size_t count; int kind; };  // the head of all four runtime calls
+void copy_call(CUpti_CallbackDomain domain, const void* data) {
+  const auto* call = static_cast<const CUpti_CallbackData*>(data);
+  if (call->callbackSite != CUPTI_API_ENTER) return;
+  if (domain == CUPTI_CB_DOMAIN_RUNTIME_API && static_cast<const CopyArguments*>(call->functionParams)->kind != 2) return;  // device to host
+  std::lock_guard<std::mutex> lock(state->mu);
+  auto& all = state->copies;
+  if (!all.empty() && all.back() == call->correlationId) return;  // the driver call inside a runtime call
+  if (!state->begin.load() && all.size() >= 4096) all.erase(all.begin(), all.begin() + 2048);
+  all.push_back(call->correlationId);
+}
 void CUPTIAPI callback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId id, const void* data) {
+  if (!state->saved.load() && (domain == CUPTI_CB_DOMAIN_RUNTIME_API || domain == CUPTI_CB_DOMAIN_DRIVER_API)) return copy_call(domain, data);
   if (domain != CUPTI_CB_DOMAIN_RESOURCE || state->saved.load()) return;
   if (id != CUPTI_CBID_RESOURCE_GRAPH_CLONED && id != CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED) return;
   const auto* resource = static_cast<const CUpti_ResourceData*>(data);
@@ -304,7 +330,11 @@ void save() {
   }
   out << chunk;
   state->batches.clear();
-  out << "]}";
+  out << "],\"copies_to_host\":";  // null: not known
+  if (!state->sees_copies) out << "null";
+  for (size_t i = 0; state->sees_copies && i < state->copies.size(); ++i) out << (i ? "," : "[") << state->copies[i];
+  if (state->sees_copies) out << (state->copies.empty() ? "[]" : "]");
+  out << '}';
   out.close();
   if (!out || rename(tmp.c_str(), path.c_str())) add_error("kernel trace write failed");
   if (!write("graphs-" + pid + ".json",
@@ -415,6 +445,8 @@ extern "C" int InitializeInjection() {
               (state->window_activity || check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "kernel activity")) &&
               check(cuptiActivityFlushPeriod(100), "flush period");
     if (!ok) { refuse(state->error); return; }
+    state->sees_copies = true;
+    for (auto [domain, id] : COPIES) state->sees_copies &= cuptiEnableCallback(1, state->subscriber, domain, id) == CUPTI_SUCCESS;
     write("seen-" + std::to_string(getpid()), seen());
     std::thread(watch).detach();
   });

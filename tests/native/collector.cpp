@@ -4,6 +4,8 @@
 //                        (100 ms, 10 s), and late has only just looked whether the capture is saved
 //   KIND LAUNCH STREAM START END DEVICE CONTEXT   one kernel record; a KIND with the top bit set, or 0, stops the reader like CUPTI does
 //   bytes N              N bytes that are no record;  cut N   the buffer is valid only up to N bytes before its end
+//   copy LAUNCH KIND DOMAIN   a copy call (KIND 2: to the host; DOMAIN 1 driver, 2 runtime), while the window is open
+//   nocopies             CUPTI cannot report copy calls
 //    dropped N   what CUPTI says it dropped
 //   blocked NAME         the file NAME-<pid>.json cannot be written;  noclock   CUPTI gives no time
 #include <atomic>
@@ -19,6 +21,9 @@ bool looked(bool saved) { if (int ms = look.exchange(0)) std::this_thread::sleep
 #include <sys/stat.h>
 namespace fake {
 struct Buffer { std::string when, bytes; size_t cut = 0; };
+struct Copy { uint32_t launch; int kind, domain; };
+std::vector<Copy> copies; bool nocopies = false;
+void (*call)(void*, CUpti_CallbackDomain, CUpti_CallbackId, const void*);
 std::vector<Buffer> buffers; size_t dropped = 0; int asked = 0; bool noclock = false; std::atomic<int> hold{0};
 void (*request)(uint8_t**, size_t*, size_t*); void (*complete)(CUcontext, uint32_t, uint8_t*, size_t, size_t);
 void deliver(const char* when) {
@@ -30,7 +35,12 @@ void deliver(const char* when) {
 CUptiResult cuptiGetGraphNodeId(CUgraphNode, uint64_t*) { return CUPTI_SUCCESS; }
 CUptiResult cuptiGetVersion(uint32_t* v) { *v = CUPTI_API_VERSION; return CUPTI_SUCCESS; }
 CUptiResult cuptiGetResultString(CUptiResult r, const char** s) { *s = r == CUPTI_ERROR_INVALID_KIND ? "CUPTI_ERROR_INVALID_KIND" : "CUPTI_ERROR_UNKNOWN"; return CUPTI_SUCCESS; }
-CUptiResult cuptiGetTimestamp(uint64_t* t) { if (fake::noclock) return CUPTI_ERROR_UNKNOWN; if (fake::asked++) { fake::deliver("early"); *t = 2000; } else { fake::deliver("opening"); *t = 1000; } return CUPTI_SUCCESS; }
+CUptiResult cuptiGetTimestamp(uint64_t* t) { if (fake::noclock) return CUPTI_ERROR_UNKNOWN; if (fake::asked++) {
+  for (auto& c : fake::copies) for (auto site : {CUPTI_API_ENTER, CUPTI_API_EXIT}) {
+    struct { void* d; const void* s; size_t n; int kind; } args{nullptr, nullptr, 4, c.kind};
+    CUpti_CallbackData data{site, &args, c.launch}; fake::call(nullptr, CUpti_CallbackDomain(c.domain), 0, &data);
+  }
+  fake::deliver("early"); *t = 2000; } else { fake::deliver("opening"); *t = 1000; } return CUPTI_SUCCESS; }
 CUptiResult cuptiActivityEnable(CUpti_ActivityKind) { return CUPTI_SUCCESS; }
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind) { return CUPTI_SUCCESS; }
 CUptiResult cuptiActivityFlushAll(uint32_t) {
@@ -53,7 +63,8 @@ CUptiResult cuptiActivityGetNextRecord(uint8_t* buffer, size_t valid, CUpti_Acti
 }
 CUptiResult cuptiActivityGetNumDroppedRecords(CUcontext, uint32_t, size_t* n) { if (int ms = fake::hold.exchange(0)) std::this_thread::sleep_for(std::chrono::milliseconds(ms)); *n = fake::dropped; fake::dropped = 0; return CUPTI_SUCCESS; }
 CUptiResult cuptiActivityRegisterCallbacks(decltype(fake::request) r, decltype(fake::complete) c) { fake::request = r; fake::complete = c; return CUPTI_SUCCESS; }
-CUptiResult cuptiSubscribe(CUpti_SubscriberHandle*, void (*)(void*, CUpti_CallbackDomain, CUpti_CallbackId, const void*), void*) { return CUPTI_SUCCESS; }
+CUptiResult cuptiSubscribe(CUpti_SubscriberHandle*, void (*f)(void*, CUpti_CallbackDomain, CUpti_CallbackId, const void*), void*) { fake::call = f; return CUPTI_SUCCESS; }
+CUptiResult cuptiEnableCallback(uint32_t, CUpti_SubscriberHandle, CUpti_CallbackDomain, CUpti_CallbackId) { return fake::nocopies ? CUPTI_ERROR_UNKNOWN : CUPTI_SUCCESS; }
 CUptiResult cuptiEnableDomain(uint32_t, CUpti_SubscriberHandle, CUpti_CallbackDomain) { return CUPTI_SUCCESS; }
 int main() {
   std::string run = std::getenv("CTAMAP_RUN_DIR"), word; std::ifstream in(run + "/buffers");
@@ -61,6 +72,8 @@ int main() {
     if (word == "buffer") { in >> word; fake::buffers.push_back({word, "", 0}); continue; }
     if (word == "blocked") { in >> word; mkdir((run + "/" + word + "-" + std::to_string(getpid()) + ".json").c_str(), 0700); continue; }
     if (word == "noclock") { fake::noclock = true; continue; }
+    if (word == "nocopies") { fake::nocopies = true; continue; }
+    if (word == "copy") { fake::Copy c; in >> c.launch >> c.kind >> c.domain; fake::copies.push_back(c); continue; }
     if (word == "dropped") { in >> fake::dropped; continue; }
     auto& bytes = fake::buffers.back().bytes;
     if (word == "cut") { in >> fake::buffers.back().cut; continue; }
