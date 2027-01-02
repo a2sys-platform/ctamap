@@ -114,14 +114,14 @@ fault. Tool (`d672263`), questions, judge and pass mark (80 % right, none wrong 
 - **The tool finds the place and not the cause.** In 30 of 51 it says that the cause is not known. In 20 of the other 21 it names a wrong or too general one, 8 times with
   certainty: reads from host memory, a launch that waits for a place on the cores, and partial results written to memory. So do not act on its cause or
   change alone, not even on a certain one, before the source agrees. #46 has the list.
-- **The map did not help a reader of the source here.** For Sonnet both arms are equal within the error of the judge (+3, +1, -1 and -2 answers in four faults). Haiku did
+- **The map did not help a reader of the source here.** For Sonnet the totals are equal within the error of the judge (+3, +1, -1 and -2 answers in four faults). Haiku did
   worse with it: 6 of the 7 lost answers are the two faults where a copy beside the step holds the cores. Only the arm without ctamap got
   the start and end of every launch from CUPTI, and there the copy is seen to cover the gap; in the map read for this, `diagnose` calls it a slow
   handoff and does not name the copy. So the arms differ in more than the map, and why Haiku lost these was not tested. Both arms got all sources, the
   launches, the compiler's messages and, in 7 faults, the last change. Most faults can be read from those.
 - The answers were free text, and a model compared them with the key without seeing who wrote them. Borderline answers were not always judged the
   same: the one right answer of the tool ("uneven work", "share it evenly") was given for all three maps of that fault and accepted once. So 1 of 51 means 0 to 3, and
-  differences of one or two answers mean nothing. A second AI read about 30 verdicts and saw no lean to one arm; no person checked them.
+  differences of one or two answers mean nothing. A second AI read about 50 verdicts and saw no lean to one arm; no person checked them.
 - Three maps of one fault are not independent: read it as 17 faults. Of the tool only the first item with its first cause and first change was judged.
   "Certain and wrong" means a wrong launch or change; a wrong cause alone does not count.
 - The maps came from known graphs, so how `ctamap profile` splits a window (#43) plays no part.
