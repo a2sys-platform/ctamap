@@ -40,7 +40,7 @@ class Gpu:
         key = (name, form, *d)
         if key not in self.made:
             src = self.closed if name in ("vendor", "other_gpu", "copy") else self.src
-            self.made[key] = Kernel.build(src, name, marks is not None, defines=d + (marks or []))
+            self.made[key] = Kernel.build(src, name, marks is not None, defines=d + (marks or []), arch="sm_90a")  # wgmma
         return self.made[key]
 
     def flag(self, i):
