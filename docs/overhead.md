@@ -25,7 +25,8 @@ The decode step is over the limit of 5 % with all marks on: it has many short la
 
 **The collector itself**, without any marks: a server of stock vLLM 0.36.0 with and without the native collector attached, decode steps at the same fill of the
 KV cache, by the engine's log (job `57f48d44`, one server each): Qwen3-4B with 64 rows +0.9 %, gpt-oss-20b with 64 rows +1.0 %, gpt-oss-20b with 4 rows +9 % (0.4 ms on a step
-of 4 ms). Two starts of a server were not compared, so the small differences may be chance.
+of 4 ms). Two starts of a server were not compared, so the small differences may be chance. Over the fills of the cache
+the three cases go from +0.5 to +1.6 %, from -1.4 to +2.6 % and from +2 to +12 %.
 
 The ordered timer loads a word from memory before it reads the clock. In a loop that runs in step with its loads this stalls every pass.
 A wait needs no such order: it ends when a polled value has come. So marks of waits (`wait_*`) in loops read the plain timer. A delay
