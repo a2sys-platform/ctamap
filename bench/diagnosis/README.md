@@ -97,6 +97,29 @@ every run. That is the edge of the rule, so it passes or fails by chance: read i
 checked: without the delay another block is the last one. A wait in a loop was right in 24 of 24 in every run (about 20.2 µs).
 The cost of the marks is in docs/overhead.md.
 
+## On kernels it was not fitted to
+
+The numbers above are fitted. So 17 new faults were planted in steps made of an inference engine's own kernels (products, attention, experts, norms,
+sampling), by someone who had not seen the rules of `diagnose` or the cases above, but knew the names of its causes from docs/schema.md. Three maps per
+fault. Tool (`d672263`), questions, judge and pass mark (80 % right, none wrong and certain) were fixed before the one run. 2027-01-03:
+
+| | Right, of 51 | Launch | Cause | Change | Certain and wrong | Passed |
+|---|---|---|---|---|---|---|
+| `diagnose` alone | **1 (2.0 %)** | 48 | 1 | 2 | 8 | **no** |
+| Haiku with ctamap | 33 (64.7 %) | 48 | 33 | 33 | 0 | **no** |
+| Haiku without | 40 (78.4 %) | 51 | 40 | 40 | 0 | |
+| Sonnet with ctamap | 48 (94.1 %) | 51 | 50 | 48 | 0 | yes |
+| Sonnet without | 47 (92.2 %) | 50 | 48 | 49 | 0 | |
+
+- **The tool finds the place and not the cause.** In 30 of 51 it says that the cause is not known. In 20 of the other 21 it names a wrong or too general one, 8 times with
+  certainty: reads from host memory, a launch that waits for a place on the cores, and partial results written to memory. So do not act on its cause or
+  change alone, not even on a certain one, before the source agrees. #46 has the list.
+- **The map gave a reader of the source nothing measurable here**: 1 answer more for Sonnet, 7 fewer for Haiku. Both arms got all sources, the launches, the compiler's
+  messages and, in 7 cases, the last change. Most faults can be read from those.
+- The answers were free text, and a model compared them with the key without seeing who wrote them. It was not checked against a person's judgement.
+- The maps came from known graphs, so how `ctamap profile` splits a window (#43) plays no part.
+- This set is used up once the tool is changed for it. The next score needs new faults.
+
 ## Run
 
 ```bash
