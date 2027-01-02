@@ -330,7 +330,7 @@ def judged(pieces, what, twice=False, graphs=False):
     if not graphs and (k := unit(names)):
         raise ValueError(f"{what} are {len(names) // k} times the same {k}: there may be several steps in one piece. {ADVICE}")
     doubts = []
-    for look in (lambda s: tuple(r["name"] for r in s), lambda s: (s[0]["name"], s[-1]["name"])):  # noqa: E731
+    for look in (lambda s: tuple(r["name"] for r in s), lambda s: s[0]["name"], lambda s: s[-1]["name"]):  # noqa: E731
         p = p or turn([look(s) for s in pieces])[0]
     if p:
         doubts.append(f"{p} {'different graphs' if graphs else 'pieces that are not quite equal'} take turns in a fixed order, and may be parts of one step")
