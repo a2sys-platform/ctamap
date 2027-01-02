@@ -23,7 +23,7 @@
 // Keep the CTA headers zero (Session.zero() does this). Historical overhead tables do not describe this ordered timer.
 // Who writes. Default (µSmith App. H): one warp per CTA, CTAMAP_WRITERS=0; every other warp skips every mark. The CTA's
 // start / waited / end are then that warp's: choose one that ends last. Warps with different roles need one writer each:
-// -DCTAMAP_WRITERS=0,8 records warps 0 and 8, and the host slot says writers=(0, 8).
+// CTAMAP_WRITERS=0,8 (nvcc splits -D at a comma: write -DCTAMAP_WRITERS=0\,8) records warps 0 and 8, and the host slot says writers=(0, 8).
 // -DCTAMAP_WARPS=<n> instead records warps 0..n-1, for the one kernel under study.
 //
 // Record per CTA, at buf + cta * (16 + CTAMAP_WARPS * 32) int64 words (cta = linear block id; with CTAMAP_WRITERS,
@@ -228,11 +228,25 @@ __device__ __forceinline__ long long ident(unsigned id) {
   return (long long)(((unsigned long long)CTAMAP_REC_MAGIC_ << 48) | ((unsigned long long)(id & 0xFFFFu) << 32) |
                      ((unsigned long long)smid() << 16) | ((unsigned long long)((warp() + 1) & 0xFFu) << 8));
 }
+// one bit per warp of the list; 0 if a warp is there twice or cannot exist
+template <unsigned N>
+__device__ constexpr unsigned long long bits(const unsigned (&w)[N]) {
+  unsigned long long m = 0;
+  bool ok = true;
+  for (unsigned i = 0; i < N; ++i) {
+    const unsigned x = w[i];
+    ok = ok && x < 32 && !(m >> (x & 31) & 1);
+    m |= 1ull << (x & 31);
+  }
+  return ok ? m : 0;
+}
 // which record of the CTA this warp writes; ~0u: none
 __device__ __forceinline__ unsigned record() {
   const unsigned w = warp();
 #ifdef CTAMAP_WRITERS
   constexpr unsigned writers[] = {CTAMAP_WRITERS};
+  constexpr unsigned long long mask = bits(writers);
+  static_assert(mask, "ctamap: CTAMAP_WRITERS lists distinct warps of a CTA, 0..31");
   unsigned r = ~0u;
 #pragma unroll
   for (unsigned i = 0; i < sizeof(writers) / sizeof(writers[0]); ++i)

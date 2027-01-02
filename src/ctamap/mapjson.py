@@ -144,7 +144,8 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
                         0 <= w.role < len(sl.roles) and len(w.t) >= 4 and w.t[1] is not None
                         and w.t[3] is not None and w.t[1] <= w.t[3] for w in x.warps) for x in cs)):
                 spans = [(w.t[1], w.t[3]) for x in cs for w in x.warps if not is_loader(sl.roles[w.role])]
-                nd["compute_warp_intervals_us"] = [[_us(a), _us(b)] for a, b in _union(spans)]
+                if spans:  # no compute warp wrote: the CTA's own span is used
+                    nd["compute_warp_intervals_us"] = [[_us(a), _us(b)] for a, b in _union(spans)]
             from .flow import measure
             flow = measure(sl, cs)
             if flow:

@@ -4,8 +4,8 @@ per-CTA / per-warp times.
 Formats (``Slot.fmt``):
 
 - ``ctamap1`` (``include/ctamap/ctamap.cuh``, ``ctamap.cute``): per CTA a 16-word header slot and ``warps`` warp
-  records of 32 words each. Warp record word 0 = role + 1 in bits 0..15 (current writers also put %smid in bits
-  16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` for k=0/1/3 (start/waited/end),
+  records of 32 words each. Warp record word 0 = role + 1 in bits 0..7, the writing warp + 1 in 8..15 (older
+  writers: role + 1 in bits 0..15; current ones also put %smid in bits 16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` for k=0/1/3 (start/waited/end),
   ``%globaltimer`` for k=2 (main) and k>=4 (named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word
   with bit 63 set is an accumulated phase: bits 0..47 summed ns, bits 48..62 the count (mod 2^15). Older writers also
   filled the 16-word CTA header (header warp's timers and clocks, %smid, CTA id, warps, ``MAGIC``); current ones leave
@@ -86,8 +86,8 @@ class Slot:
     def __post_init__(self):
         if self.writers:
             w = tuple(int(x) for x in self.writers)
-            if len(set(w)) != len(w) or min(w) < 0:
-                raise ValueError(f"{self.name}: writers are distinct warps of a CTA, got {w}")
+            if len(set(w)) != len(w) or min(w) < 0 or max(w) > 31:
+                raise ValueError(f"{self.name}: writers are distinct warps of a CTA (0..31), got {w}")
             object.__setattr__(self, "writers", w)
             object.__setattr__(self, "warps", len(w))
 
@@ -486,6 +486,9 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         from .flow import check_loop
                         check_loop(sl, ts, count, checked_shapes)
                     ws.append(WarpStamp(told, role, tuple(ts), tuple(acc), count, tuple(issue)))
+                if lost := set(sl.writers) - {x.warp for x in ws}:
+                    raise ValueError(f"{sl.name}: CTA {c} has no record of warp {min(lost)}, which the slot names as a "
+                                     "writer: build with the same CTAMAP_WRITERS, and name only warps that the CTA has")
                 s = min(x.t[0] for x in ws if x.t[0] is not None) if any(x.t[0] is not None for x in ws) else \
                     min(rel(q[LANE_GT_START], j) for _, q in warps)
                 e = max(rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(q[LANE_GT_START], j) + (q[4] - q[1]) / ghz

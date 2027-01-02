@@ -32,7 +32,8 @@ def current() -> Optional[str]:
 
 def macros(warps: Optional[int] = None, writers: Sequence[int] = ()) -> dict:
     """Macros for the stamped build of a kernel. Empty in the normal pass: build without marks. Default: one writer per
-    CTA, warp 0. ``writers``: these warps, one per role. ``warps``: warps 0..n-1, for the kernel under study."""
+    CTA, warp 0. ``writers``: these warps, one per role. ``warps``: warps 0..n-1, for the kernel under study.
+    Values are plain: on an nvcc command line a comma in a -D value is written ``\\,``."""
     if warps is not None and writers:
         raise ValueError("give writers or warps, not both")
     if warps is None:

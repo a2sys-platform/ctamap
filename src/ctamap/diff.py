@@ -120,7 +120,8 @@ def _changes(prev, cur, kernel, scope):
     def evidence(node):
         flow = node.get("phase_flow") or {}
         counts = sorted(flow.get("counts", []), key=lambda r: (r["phase"], r["source"]))
-        return dict(source=node.get("source"), grid=node.get("grid"), roles=node.get("roles"),
+        warps = {r[0] for rows in (node.get("warps") or {}).values() for r in rows}  # maps before "writers" existed
+        return dict(source=node.get("source"), writers=node.get("writers") or sorted(warps) or None, grid=node.get("grid"), roles=node.get("roles"),
                     phases=node.get("phases"), jobs=node.get("jobs"), clock=node.get("phase_clock"),
                     issue_phases=node.get("issue_phases"),
                     population=flow.get("population"), warps=flow.get("warps"),

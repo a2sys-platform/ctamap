@@ -118,8 +118,9 @@ class Stamp:
         body += ("mov.u64 v, %clock64; " if name in GT_LANE else self._timer("v")) + self._wstore(1 + k, "v")
         if name in GT_LANE:
             body += self._timer("g") + self._wstore(GT_LANE[name], "g")
-        if name == "end":  # identity: word 0 bytes 2..3 %smid, bytes 4..7 cta id mod 2^16 | magic << 16 (role: 0..1)
-            body += ("mov.u32 sm, %smid; " + self._wstore(0, "sm", "u16", 2)
+        if name == "end":  # identity: word 0 byte 1 warp + 1, 2..3 %smid, 4..7 cta id mod 2^16 | magic << 16 (role: byte 0)
+            body += ("mad.lo.u32 t, tz, ny, ty; mad.lo.u32 t, t, nx, tx; shr.u32 t, t, 5; add.u32 t, t, 1; "
+                     + self._wstore(0, "t", "u8", 1) + "mov.u32 sm, %smid; " + self._wstore(0, "sm", "u16", 2)
                      + "cvt.u32.u64 t, id; and.b32 t, t, 65535; or.b32 t, t, " + str(WARP_MAGIC << 16) + "; "
                      + self._wstore(0, "t", "u32", 4))
         self._asm(body, self._base(gS), None if pred is None else self._pred(pred))
@@ -179,5 +180,5 @@ class Stamp:
         if not self.on:
             return
         r = self.roles.index(name) + 1
-        body = self._prologue() + "mov.u32 t, " + str(r) + "; " + self._wstore(0, "t", "u16")
+        body = self._prologue() + "mov.u32 t, " + str(r) + "; " + self._wstore(0, "t", "u8")
         self._asm(body, self._base(gS))

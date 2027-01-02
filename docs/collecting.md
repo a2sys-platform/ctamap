@@ -80,7 +80,7 @@ ctamap pair --join capture          # join again, no GPU
 | Capture | Build | Used for |
 |---|---|---|
 | `normal` | no marks | reference for both overheads (`--no-normal` leaves it out; the light overhead is then unknown) |
-| `light` | `CTAMAP_LEVEL=1`, one writer per block | the kernel times |
+| `light` | `CTAMAP_LEVEL=1`, one writer per block (or the writers that its slot names) | the kernel times |
 | `ordered` | every mark | phase shares in percent, and its overhead. Its times are not shown |
 
 `--rounds` (default 2) repeats all three in alternating order; the text shows the range of every overhead over the rounds.

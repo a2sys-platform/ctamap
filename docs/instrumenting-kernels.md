@@ -44,8 +44,11 @@ source can be built at a lower level: `-DCTAMAP_LEVEL=1` compiles out the Level 
 - The block's start, end of wait and end are those of its writers. **Choose a warp that ends last.** If another warp ends
   later, the block seems to end early, and so does the path through it.
 - A kernel with different warps (a loader and compute warps) needs one writer of each kind, or the map cannot say who waited
-  for whom: `-DCTAMAP_WRITERS=0,8` and `Slot(..., roles=("compute", "loader"), writers=(0, 8))`.
-- The record holds the number of the warp that wrote it. If the slot names another, the map is refused. `summary` prints the
+  for whom: `CTAMAP_WRITERS=0,8` and `Slot(..., roles=("compute", "loader"), writers=(0, 8))`.
+- nvcc splits the value of `-D` at a comma. Write `'-DCTAMAP_WRITERS=0\,8'` there, or `#define CTAMAP_WRITERS 0, 8` before
+  the include.
+- The record holds the number of the warp that wrote it. If the slot names another warp, or one that wrote nothing, the map is
+  refused. `summary` prints the
   writers of each kernel (`written by`).
 
 ```python
@@ -151,7 +154,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 
 Build flags of the stamped build: `-DCTAMAP=1`, optionally:
 
-- `-DCTAMAP_WRITERS=<warp>[,<warp>...]`: the warps that record ([Who writes](#who-writes)). The host slot has the same list.
+- `CTAMAP_WRITERS=<warp>[,<warp>...]`: the warps that record ([Who writes](#who-writes)). The host slot has the same list.
 - `-DCTAMAP_WARPS=<n>` instead: warps 0 to n-1 record, and the host slot says `warps=n`. For the kernel under study.
 
 - `-DCTAMAP_LEVEL=1|2|3`: compile out the marks above that level.
@@ -364,8 +367,8 @@ CTA barrier; a compiler memory clobber alone did not suffice on H100. `PHASE_AFT
 result. Cycle anchors are retained for diagnostics and legacy parsing, not for converting current phase times.
 Across GPUs, use measured clock offsets rather than raw timer subtraction.
 
-The ordered read has a cost and can change scheduling. Start with a few coarse marks on the kernel under study;
-keep other kernels at Level 0. For loops, use explicit first/last-pass guards when possible, and sample ACC only
+The ordered read has a cost and can change scheduling. Put a few coarse marks on each kernel that may be on the
+critical path ([the default form](#levels)), and no more than that outside the kernel under study. For loops, use explicit first/last-pass guards when possible, and sample ACC only
 when iteration timing is needed. In register mode, FIRST reads the ordered timer only in its owning lane and only
 while that lane has no timestamp; subsequent calls skip the read.
 LAST still reads at each call, so use an explicit last-pass guard when the final iteration is known.
@@ -413,7 +416,7 @@ launch (CUPTI medians, both headers interleaved in one process):
 | `ws_gemm` skeleton (ACC in a short K loop) | +1.28 -> +1.09 µs | +11.1 -> +6.9 µs; 0.2.1 (cp.async copy, ACC every 4th tile, 10 µs): +0.4-0.5 µs (+4 %) |
 
 Occupancy never changed; registers changed by 0-6 (`pc_kernel` 80 -> 84 at Level 1, 86 at Level 3; v0.1: 84 / 88).
-What remains: about 30 extra instructions per recorded warp at Level 1 (issued by every warp, so short kernels with
-many warps per scheduler pay most), the stamp's 4 live registers changing how a latency-bound loop is scheduled
+What remains: about 30 extra instructions per recorded warp at Level 1 (in v0.2 every warp issued them, so short kernels
+with many warps per scheduler paid most; now only the writers do), the stamp's 4 live registers changing how a latency-bound loop is scheduled
 (`ws_gemm`'s producer), and marks inside short loops: sample those (`CTAMAP_ACC_BEGIN_IF(x, (k & 3) == 0)` ...
 `CTAMAP_ACC_END_IF(x, (k & 3) == 0)`, as `templates/cuda/ws_gemm.cu` does; docs/overhead.md "Level 3 in a K loop").

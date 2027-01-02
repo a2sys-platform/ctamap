@@ -272,10 +272,10 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     for n in nodes:
         if n.get("writers") and (not krx or krx.search(n["name"]) or krx.search(str(n.get("kind", "")))):
             roles = {r[0]: r[1] for rows_ in (n.get("warps") or {}).values() for r in rows_ if n.get("roles")}
-            wrote.setdefault(str(n.get("kind", n["name"])), ", ".join(
-                f"warp {w}" + (f" ({roles[w]})" if w in roles else "") for w in n["writers"]))
+            who = ", ".join(f"warp {w}" + (f" ({roles[w]})" if w in roles else "") for w in n["writers"])
+            wrote.setdefault(str(n.get("kind", n["name"])), {})[who] = True
     if wrote:
-        out["writers"] = wrote
+        out["writers"] = {k: "; in other launches ".join(v) for k, v in wrote.items()}
     flows = {n["name"]: n["phase_flow"] for n in nodes if n.get("phase_flow")
              and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))}
     if flows:

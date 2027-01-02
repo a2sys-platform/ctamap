@@ -6,6 +6,7 @@ from test_issue_marks import CXX, SHIM, host_header
 
 from ctamap import passes, summary
 from ctamap.build import build_map
+from ctamap.diff import compare
 from ctamap.record import Layout, Slot, parse
 
 PHASES = ("fetch", "main")
@@ -65,6 +66,30 @@ def test_a_slot_that_names_another_writer_is_refused(tmp_path):
         parse(raw, Layout((slot(),)))
 
 
+def test_a_named_writer_that_wrote_nothing_is_refused(tmp_path):
+    lay, raw, _ = run(tmp_path, slot(writers=(0, 8)), "CTAMAP_WRITERS=0,8")
+    with pytest.raises(ValueError, match="no record of warp 8"):
+        parse(raw, lay)
+
+
+@pytest.mark.parametrize("who", ["0,0", "40", "0,32"])
+def test_impossible_writers_do_not_compile(tmp_path, who):
+    with pytest.raises(subprocess.CalledProcessError):
+        run(tmp_path, slot(), f"CTAMAP_WRITERS={who}")
+
+
+def test_a_kernel_whose_only_writer_is_a_loader_is_not_shown_as_idle(tmp_path):
+    lay, raw, _ = run(tmp_path, slot(writers=(2,)), "CTAMAP_WRITERS=2")
+    assert "compute_warp_intervals_us" not in build_map(lay, raw)["nodes"][0]
+
+
+def test_diff_and_summary_tell_writers_apart(tmp_path):
+    a, b = (build_map(*run(tmp_path, slot(writers=(w,)), f"CTAMAP_WRITERS={w}")[:2]) for w in (0, 1))
+    assert compare(a, b)["measurement_changes"][0]["writers"] == {"prev": [0], "cur": [1]}
+    a["nodes"].append({**b["nodes"][0], "name": "k2"})
+    assert summary.summarize(a)["writers"]["k"] == "warp 0 (compute); in other launches warp 1 (compute)"
+
+
 def test_several_warps_stay_possible(tmp_path):
     lay, raw, _ = run(tmp_path, slot(warps=3), "CTAMAP_WARPS=3")
     assert [w.warp for w in parse(raw, lay).ctas[0][0].warps] == [0, 1, 2]
@@ -86,7 +111,7 @@ def test_passes_and_slots_agree(monkeypatch):
     monkeypatch.setenv(passes.ENV, "light")
     assert passes.macros(writers=(0, 8)) == {"CTAMAP": 1, "CTAMAP_LEVEL": 1, "CTAMAP_WRITERS": "0,8"}
     assert passes.slot(s).writers == (0, 8)
-    for bad in ((0, 0), (-1,)):
+    for bad in ((0, 0), (-1,), (32,)):
         with pytest.raises(ValueError, match="writers"):
             slot(writers=bad)
     with pytest.raises(ValueError, match="not both"):
