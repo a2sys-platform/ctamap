@@ -90,7 +90,7 @@ def _start():
             diag["kinds"][str(kind)] = diag["kinds"].get(str(kind), 0) + 1
             if kind == copies_kind:
                 if int(getattr(a, "copy_kind", 0) or 0) == 2:  # device to host: a step ends with one
-                    state["copies"].add(int(getattr(a, "correlation_id", 0) or 0))
+                    state["copies"].add((int(getattr(a, "correlation_id", 0) or 0), int(getattr(a, "device_id", 0) or 0)))
                 continue
             if kind not in kinds:
                 continue
@@ -181,7 +181,7 @@ if _DIR:
         _start()
     except Exception as exc:  # noqa: BLE001 - the engine must run on regardless
         try:
-            _write(f"error-{os.getpid()}", {"pid": os.getpid(), "argv": sys.argv[:4],
+            _write(f"error-{os.getpid()}", {"pid": os.getpid(), "argv": sys.argv[:4], "pidns": _pidns(),
                                             "error": f"{type(exc).__name__}: {exc}"})
         except OSError:
             pass

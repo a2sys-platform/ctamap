@@ -474,3 +474,11 @@ def test_a_helper_whose_collector_failed_before_the_window_does_not_spoil_the_ca
     hook = P.hook_state(str(tmp_path))
     assert hook["gone_before_window"] == [pid] and hook["errors"] == sorted([pid, alive])  # said, not hidden
     assert P.collection_errors(str(tmp_path), hook) == [f"collector {alive} failed: x"]
+
+
+def test_a_hook_that_failed_before_it_was_seen_and_is_gone_does_not_spoil_the_capture(tmp_path):
+    """The Python hook writes seen-<pid> last, so a failure leaves only error-<pid>."""
+    pid = _ended_process(tmp_path)
+    (tmp_path / f"seen-{pid}").rename(tmp_path / f"error-{pid}")
+    P.note_gone(str(tmp_path))
+    assert (tmp_path / f"gone-{pid}").exists()

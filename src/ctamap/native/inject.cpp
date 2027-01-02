@@ -81,7 +81,8 @@ struct State {
   std::set<std::vector<uint64_t>> graph_keys;
   CUpti_SubscriberHandle subscriber{};
   bool sees_copies = false;
-  std::vector<uint32_t> copies;  // correlation numbers of copies to the host, in call order: a step ends with one
+  struct Copy { uint32_t correlation, device; };
+  std::vector<Copy> copies;  // to the host, in call order: a step ends with one
 };
 // Callbacks may outlive application static destructors. Keep state valid until process exit.
 State* state = nullptr;
@@ -260,11 +261,13 @@ void copy_call(CUpti_CallbackDomain domain, const void* data) {
   const auto* call = static_cast<const CUpti_CallbackData*>(data);
   if (call->callbackSite != CUPTI_API_ENTER) return;
   if (domain == CUPTI_CB_DOMAIN_RUNTIME_API && static_cast<const CopyArguments*>(call->functionParams)->kind != 2) return;  // device to host
+  uint32_t device = UINT32_MAX;  // not known
+  if (!call->context || cuptiGetDeviceId(call->context, &device) != CUPTI_SUCCESS) device = UINT32_MAX;
   std::lock_guard<std::mutex> lock(state->mu);
   auto& all = state->copies;
-  if (!all.empty() && all.back() == call->correlationId) return;  // the driver call inside a runtime call
+  if (!all.empty() && all.back().correlation == call->correlationId) return;  // the driver call inside a runtime call
   if (!state->begin.load() && all.size() >= 4096) all.erase(all.begin(), all.begin() + 2048);
-  all.push_back(call->correlationId);
+  all.push_back({call->correlationId, device});
 }
 void CUPTIAPI callback(void*, CUpti_CallbackDomain domain, CUpti_CallbackId id, const void* data) {
   if (!state->saved.load() && (domain == CUPTI_CB_DOMAIN_RUNTIME_API || domain == CUPTI_CB_DOMAIN_DRIVER_API)) return copy_call(domain, data);
@@ -332,7 +335,11 @@ void save() {
   state->batches.clear();
   out << "],\"copies_to_host\":";  // null: not known
   if (!state->sees_copies) out << "null";
-  for (size_t i = 0; state->sees_copies && i < state->copies.size(); ++i) out << (i ? "," : "[") << state->copies[i];
+  for (size_t i = 0; state->sees_copies && i < state->copies.size(); ++i) {
+    const auto [correlation, device] = state->copies[i];
+    out << (i ? ",[" : "[[") << correlation << ',';
+    if (device == UINT32_MAX) out << "null]"; else out << device << ']';
+  }
   if (state->sees_copies) out << (state->copies.empty() ? "[]" : "]");
   out << '}';
   out.close();

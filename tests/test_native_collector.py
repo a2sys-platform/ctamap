@@ -240,6 +240,6 @@ def test_copies_to_the_host_are_kept_by_their_launch_number(program, tmp_path):
         run.mkdir()
         start(program, run, [("final", [INSIDE])], extra)
         return json.loads(next(run.glob("kernels-*.json")).read_text())["copies_to_host"]
-    assert kept(tmp_path / "a", "copy 5 2 2", "copy 5 2 1", "copy 6 1 2", "copy 9 0 1") == [5, 9]
+    assert kept(tmp_path / "a", "copy 5 2 2 0", "copy 5 2 1 0", "copy 6 1 2 0", "copy 9 0 1 1", "copy 10 2 2 -1") == [[5, 0], [9, 1], [10, None]]
     assert kept(tmp_path / "b") == []
-    assert kept(tmp_path / "c", "nocopies", "copy 5 2 2") is None
+    assert kept(tmp_path / "c", "nocopies", "copy 5 2 2 0") is None

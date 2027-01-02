@@ -62,10 +62,11 @@ def pid_namespace() -> Optional[str]:
 
 
 def _ended(run: str, pid: str) -> bool:
-    """The process of seen-<pid> is gone. Only for files a hook wrote: an engine may use the same names with its own id
+    """The process of seen-<pid> or error-<pid> is gone. Only for files a hook wrote: an engine may use the same names with its own id
     (seen-rank0) for what it still has to deliver, and such an id says nothing about a process."""
     try:
-        with open(os.path.join(run, f"seen-{pid}")) as f:
+        name = next((n for n in (f"seen-{pid}", f"error-{pid}") if os.path.exists(os.path.join(run, n))), f"seen-{pid}")
+        with open(os.path.join(run, name)) as f:  # a hook that could not start wrote only the second
             doc = json.load(f)
         if not isinstance(doc, dict) or not (str(doc.get("pid")) == pid or doc.get("collector") == "native"):
             return False

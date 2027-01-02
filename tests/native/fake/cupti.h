@@ -19,7 +19,8 @@ CUresult cuGraphGetNodes(CUgraph, CUgraphNode*, size_t*); CUresult cuGraphNodeGe
 enum CUpti_CallbackDomain { CUPTI_CB_DOMAIN_DRIVER_API = 1, CUPTI_CB_DOMAIN_RUNTIME_API = 2, CUPTI_CB_DOMAIN_RESOURCE = 3 }; typedef uint32_t CUpti_CallbackId; typedef void* CUpti_SubscriberHandle;
 enum { CUPTI_CBID_RESOURCE_GRAPH_CLONED = 11, CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED = 18 };
 enum CUpti_ApiCallbackSite { CUPTI_API_ENTER = 0, CUPTI_API_EXIT = 1 };
-struct CUpti_CallbackData { CUpti_ApiCallbackSite callbackSite; const void* functionParams; uint32_t correlationId; };
+struct CUpti_CallbackData { CUpti_ApiCallbackSite callbackSite; const void* functionParams; CUcontext context; uint32_t correlationId; };
+CUptiResult cuptiGetDeviceId(CUcontext, uint32_t*);
 struct CUpti_ResourceData { void* resourceDescriptor; }; struct CUpti_GraphData { CUgraph graph, originalGraph; };
 CUptiResult cuptiGetGraphNodeId(CUgraphNode, uint64_t*); CUptiResult cuptiGetVersion(uint32_t*);
 CUptiResult cuptiGetResultString(CUptiResult, const char**); CUptiResult cuptiGetTimestamp(uint64_t*);
