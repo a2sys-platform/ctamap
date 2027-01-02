@@ -7,9 +7,11 @@ Segment names (all µs):
 - ``handoff <producer> -> <node>``: producer finished, consumer not yet released;
 - ``producer-working <producer> -> <node>``: the consumer was resident and waited while its producer still worked
   (overlapped: not part of the span; a shorter producer shows here);
+- ``wait <node> (<phase> on <what>)``: a marked wait inside the kernel that no producer launch explains (``on ?``: nobody
+  known). The part of ``work`` that was such a wait, summed over a loop, is here and not in ``work``;
 - ``slot <node>``, ``launch <node>``: waits for an SM slot / the first launch.
 
-Proposal segments (``segment_value``) also accept ``kind <kind> <work|handoff|slot|launch|wait_producer>`` (the path's
+Proposal segments (``segment_value``) also accept ``kind <kind> <work|handoff|slot|launch|wait|wait_producer>`` (the path's
 total of one kernel kind), ``total <category>`` and ``span``. Nodes are matched by name, so a renamed or fused node
 shows as one segment gone and one new.
 """
@@ -22,6 +24,10 @@ from typing import Mapping, Optional
 from .info import gpu_identity, gpu_label, issue_text, opaque, render_opaque_text
 
 
+def wait_name(node: str, phase, on) -> str:
+    return f"wait {node} ({phase} on {on or '?'})"
+
+
 def segments(m: Mapping) -> dict[str, float]:
     out: dict[str, float] = {}
 
@@ -32,7 +38,12 @@ def segments(m: Mapping) -> dict[str, float]:
         d = (s["end"] or 0.0) - (s["start"] or 0.0)
         node = s["node"]
         if s["kind"] == "work":
+            for phase, us, _, on in s.get("inner", ()):
+                add(wait_name(node, phase, on), us)
+                d -= us
             add(f"work {node}", d)
+        elif s["kind"] == "wait":
+            add(wait_name(node, s.get("phase"), s.get("on")), d)
         elif s["kind"] == "handoff" and s.get("transit"):  # comm: transit + poll after the last peer sent
             add(f"handoff {node}@peers -> {node}", d)
         elif s["kind"] == "handoff":

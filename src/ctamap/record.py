@@ -78,6 +78,9 @@ class Slot:
     cta_jobs: tuple = ()  # optional job name per linear CTA, independent of warp roles
     worker: str = ""  # optional launch label supplied by the engine
     flow: Optional[dict] = field(default=None, hash=False)
+    # wait phase -> what it waits for: a launch's name, "@self:<role>", "@peers", or {"on", "until", "match"}
+    # (docs/instrumenting-kernels.md "Waits inside a kernel")
+    waits: Optional[dict] = field(default=None, hash=False)
 
     @property
     def ctas(self) -> int:
@@ -104,6 +107,7 @@ class Slot:
         return {"name": self.name, "kind": self.kind, "grid": list(self.grid), "warps": self.warps,
                 "phases": list(self.phases), "roles": list(self.roles), "stamped": self.stamped, "fmt": self.fmt,
                 **({"flow": self.flow} if self.flow else {}),
+                **({"waits": self.waits} if self.waits else {}),
                 **({"worker": self.worker} if self.worker else {}),
                 **({"cta_jobs": list(self.cta_jobs)} if self.cta_jobs else {})}
 
@@ -111,7 +115,32 @@ class Slot:
     def from_json(cls, d: Mapping) -> "Slot":
         return cls(d["name"], d.get("kind", ""), tuple(d.get("grid", (1, 1, 1))), int(d.get("warps", 4)),
                    tuple(d.get("phases", ())), tuple(d.get("roles", ())), bool(d.get("stamped", True)),
-                   d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())), d.get("worker", ""), d.get("flow"))
+                   d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())), d.get("worker", ""), d.get("flow"), d.get("waits"))
+
+
+def check_waits(s: Slot, slots: Mapping) -> None:
+    """A wrong name here would turn a charged wait into an unknown one without a word."""
+    for phase, d in s.waits.items():
+        d = {"on": d} if isinstance(d, str) or d is None else d
+        if phase not in s.phases:
+            raise ValueError(f"{s.name}: waits names {phase!r}, which is not one of its phases")
+        if not isinstance(d, Mapping) or set(d) - {"on", "until", "match"}:
+            raise ValueError(f"{s.name}: waits[{phase!r}] takes on, until and match")
+        on, until = d.get("on"), d.get("until")
+        if on is None or on == "@peers":
+            known = ()
+        elif on.startswith("@self:"):
+            known = ()
+            if on[6:] not in s.roles:
+                raise ValueError(f"{s.name}: waits[{phase!r}] names the role {on[6:]!r}, which it does not have")
+        elif on in slots and on != s.name:
+            known = slots[on].all_phases
+        else:
+            raise ValueError(f"{s.name}: waits[{phase!r}] names {on!r}, which is not another launch of the step")
+        if until is not None and until not in known:
+            raise ValueError(f"{s.name}: waits[{phase!r}]: {on} has no phase {until!r}")
+        if d.get("match") not in (None, "same", "latest"):
+            raise ValueError(f"{s.name}: waits[{phase!r}]: match is 'same' (CTA i waits for CTA i) or 'latest'")
 
 
 @dataclass(frozen=True)
@@ -142,6 +171,9 @@ class Layout:
         names = [s.name for s in self.slots]
         if len(set(names)) != len(names):
             raise ValueError("node names must be unique")
+        for s in self.slots:
+            if s.waits:
+                check_waits(s, {x.name: x for x in self.slots})
 
     @property
     def names(self) -> list:

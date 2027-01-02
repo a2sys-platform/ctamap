@@ -11,7 +11,7 @@
 // handshake first lines the two kernels up (they are launched one after the other from the host).
 #include <ctamap/ctamap.cuh>
 
-CTAMAP_PHASES(compute, sent, arrive0, arrive1, combine);
+CTAMAP_PHASES(wait_start, compute, sent, arrive0, arrive1, combine);
 CTAMAP_ROLES(worker);
 
 #define WARPS 4
@@ -42,6 +42,7 @@ exchange_kernel(const float* __restrict__ x, float* __restrict__ out, float* pee
     h = lane == 0 ? ld_acquire_sys(my_flag + slot) : 0u;
     h = __shfl_sync(0xffffffffu, h, 0);
   } while (h < hello);
+  CTAMAP_PHASE(wait_start);  // both GPUs are here: a wait, so the map must not read it as work
   float v = x[slot * WORDS + lane];
   const int n_it = (int)(blockIdx.x & 1) == rank ? heavy_iters : iters;  // the heavy side alternates per CTA
   for (int i = 0; i < n_it; ++i) v = fmaf(v, 0.999f, 0.001f);  // local work (the "compute" phase)

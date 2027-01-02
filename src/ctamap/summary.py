@@ -24,6 +24,7 @@ FIX = {
     "work": "elapsed work segment attributed to {node}; unmarked internal stalls may be included",
     "handoff": "recorded producer {prod} finished before consumer {node} was released; "
                "this interval is not a demonstrated removable cost",
+    "wait": "waiting inside {node}, marked as such and not charged to another launch; not the kernel's own work",
     "producer-working": "consumer {node} resident while producer {prod} was still working; "
                         "overlapped time, not additional path cost",
     "slot": "prior CTA end to release at {node}; includes time already resident, not pure admission delay",
@@ -52,6 +53,8 @@ def segment_label(r: Mapping) -> str:
 
 def _seg_kind(name: str) -> tuple:
     kind, _, rest = name.partition(" ")
+    if kind == "wait":  # wait <node> (<phase> on <what>)
+        rest = rest.rpartition(" (")[0]
     if "->" in rest:
         prod, _, node = rest.partition(" -> ")
         return kind, prod, node
@@ -214,7 +217,7 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                 "inverted_segments": inverted_segments(m),
                 "timer_resolution_ns": m.get("timer_resolution_ns")},
         "path": {"span_us": span, "work_us": tot.get("work", 0.0), "handoff_us": tot.get("handoff", 0.0),
-                 "skew_us": tot.get("skew", 0.0),
+                 "skew_us": tot.get("skew", 0.0), "wait_us": tot.get("wait", 0.0),
                  "slot_us": tot.get("slot", 0.0), "launch_us": tot.get("launch", 0.0),
                  "producer_working_us": tot.get("wait_producer", 0.0), "segments": len(m.get("path", []))},
         "top_segments": on_span,
@@ -255,6 +258,16 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
     }
+    lost = span - sum((x.get("end") or 0.0) - (x.get("start") or 0.0) for x in m.get("path", []))
+    if m.get("path") and abs(lost) > 0.05 + 0.002 * len(m["path"]):
+        out["path"]["unaccounted_us"] = round(lost, 3)
+    early: dict = {}
+    for seg in m.get("path", []):
+        if seg.get("early"):
+            early.setdefault(seg["node"], set()).update(seg["early"])
+    if early:
+        out["early_release"] = [{"node": k, "producers": sorted(v)} for k, v in early.items()
+                                if not krx or krx.search(k) or krx.search(str(byname[k].get("kind", k)))]
     flows = {n["name"]: n["phase_flow"] for n in nodes if n.get("phase_flow")
              and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))}
     if flows:
@@ -314,9 +327,11 @@ def render_text(s: Mapping) -> str:
              + (f"; {mp['inverted_segments']} path segments end before they start (signed totals; check dependency and timestamp order)"
                 if mp["inverted_segments"] else ""))
     L.append(f"path_us: {p['span_us']:.1f} = work {p['work_us']:.1f} + handoff {p['handoff_us']:.1f} + "
-             + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + "slot "
+             + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + (f"wait {p['wait_us']:.1f} + " if p.get("wait_us") else "") + "slot "
              f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
              f"{p['producer_working_us']:.1f}")
+    if p.get("unaccounted_us"):
+        L.append(f"WARNING: {p['unaccounted_us']} µs of the span are on no path segment")
     pt = s.get("perturbation")
     st = (pt or {}).get("step") or {}
     if st.get("sample_issue"):
@@ -386,11 +401,18 @@ def render_text(s: Mapping) -> str:
         L.append("overlapped_waits (consumer resident while producer worked; not on the span):")
         for r in s["overlapped_waits"]:
             L.append(f"  {r['us']:9.2f} µs  {r['segment']}")
+    if s.get("early_release"):
+        L.append("early_release (released before the producer ended, without a mark for what they wait for: waits on that "
+                 "producer may be inside their work): " + "; ".join(
+                     f"{e['node']} on {', '.join(e['producers'])}" for e in s["early_release"][:10]))
     sk = any(r.get("skew") for r in s["by_kind"])
-    L.append("by_kind (µs on path: work / handoff / producer-working" + (" / skew" if sk else "") + "):")
+    wt = any(r.get("wait") for r in s["by_kind"])
+    L.append("by_kind (µs on path: work / handoff / producer-working" + (" / skew" if sk else "")
+             + (" / wait" if wt else "") + "):")
     for r in s["by_kind"]:
         L.append(f"  {r['kind']:<28} {r['on_path_us']:9.1f}  ({r.get('work', 0):.1f} / {r.get('handoff', 0):.1f} / "
-                 f"{r.get('wait_producer', 0):.1f}" + (f" / {r.get('skew', 0):.1f}" if sk else "") + ")")
+                 f"{r.get('wait_producer', 0):.1f}" + (f" / {r.get('skew', 0):.1f}" if sk else "")
+                 + (f" / {r.get('wait', 0):.1f}" if wt else "") + ")")
         if d := r.get("slot_detail"):
             L.append(f"    slot: before start {d['before_start_us']} µs, already resident {d['resident_us']} µs, "
                      f"unresolved {d['unresolved_us']} µs; prior CTA same launch {d['same_launch']}/{d['segments']}")

@@ -284,39 +284,63 @@ def cta_split(ev: Events, offset_ns: Mapping, rank: int, cta_of_key) -> dict:
     return out
 
 
+def can_split(c: Mapping) -> bool:
+    return c.get("end_minus_received") is not None and c["end_minus_received"] >= 0
+
+
 def split_path(doc: dict, node: str, ctas: Mapping[int, Mapping]) -> int:
-    """Cut the ``work`` segments of ``node`` on a map's path (µs, forward order) into work (send) / skew / handoff /
-    work (after the gather), from ``cta_split`` rows of this GPU. Returns how many segments were cut; recompute the
-    totals with ``retotal`` afterwards."""
-    out, n = [], 0
-    for s in doc.get("path", []):
-        c = ctas.get(int(s.get("cta", -1))) if s.get("node") == node and s.get("kind") == "work" else None
-        if c is None or c.get("end_minus_received") is None:
+    """Cut the path's ``work`` on ``node`` (µs, forward order) into work (send) / skew / handoff / work (after the gather),
+    from ``cta_split`` rows of this GPU. The times are counted back from the CTA's own end: its work can be in several
+    pieces, with marked waits between them. Returns how many CTAs were cut; recompute the totals with ``retotal``."""
+    path = doc.get("path", [])
+    ends = {(nd["name"], c[0]): c[5] for nd in doc.get("nodes", []) if nd.get("name") == node for c in nd.get("ctas", [])}
+    out, done = [], set()
+    for s in path:
+        key = int(s.get("cta", -1))
+        c = ctas.get(key) if s.get("node") == node and s.get("kind") == "work" else None
+        # Keep the measured interval, not an impossible receive after its end.
+        if c is None or not can_split(c) or float(s["end"]) < float(s["start"]):
             out.append(s)
             continue
         e, ws = float(s["end"]), float(s["start"])
-        if c["end_minus_received"] < 0 or e < ws:
-            # Keep the measured interval, not an impossible receive after its end.
-            out.append(s)
-            continue
-        recv = max(ws, e - c["end_minus_received"] / 1000.0)
-        w0 = max(ws, recv - c["received_minus_wait"] / 1000.0)
-        sk = min(c["skew"] / 1000.0, recv - w0)
+        recv = float(ends.get((node, key)) or max(float(x["end"]) for x in path if x.get("node") == node
+                                                  and x.get("cta") == s["cta"])) - c["end_minus_received"] / 1000.0
+        w0 = recv - c["received_minus_wait"] / 1000.0
+        sk = w0 + min(c["skew"] / 1000.0, recv - w0)
+        w0, sk, recv = (min(max(x, ws), e) for x in (w0, sk, recv))
         base = {"node": s["node"], "cta": s["cta"]}
-        prod = [node, int(s["cta"])]
-        segs = [dict(base, kind="work", start=round(ws, 3), end=round(w0, 3), part="send"),
-                dict(base, kind="skew", start=round(w0, 3), end=round(w0 + sk, 3), producer=prod,
-                     producer_rank=c["late_rank"]),
-                dict(base, kind="handoff", start=round(w0 + sk, 3), end=round(recv, 3), producer=prod,
-                     producer_rank=c["late_rank"], transit=True),
-                dict(base, kind="work", start=round(recv, 3), end=round(e, 3), part="after_receive")]
-        for k in ("wait_producer",):
+        prod = [node, key]
+        send = dict(base, kind="work", start=round(ws, 3), end=round(w0, 3), part="send")
+        after = dict(base, kind="work", start=round(recv, 3), end=round(e, 3), part="after_receive")
+        waits = [dict(base, kind="skew", start=round(w0, 3), end=round(sk, 3), producer=prod,
+                      producer_rank=c["late_rank"]),
+                 dict(base, kind="handoff", start=round(sk, 3), end=round(recv, 3), producer=prod,
+                      producer_rank=c["late_rank"], transit=True)]
+        waits = [x for x in waits if x["end"] > x["start"]]
+        if not waits and w0 >= e:
+            segs = [send]
+        elif not waits and recv <= ws:
+            segs = [after]
+        else:
+            segs = [send, *waits, after]
+        for k in ("wait_producer", "early"):
             if k in s:
                 segs[0][k] = s[k]
-        out.extend(x for x in segs if x["end"] > x["start"] or x["kind"] == "work")
-        n += 1
+        for k in ("inner", "maybe"):  # never more than the parts have: the rest was in the skew and the handoff
+            rest = [list(x) for x in s.get(k, ())]
+            for part in sorted({id(x): x for x in (send, after) if x in segs}.values(),
+                               key=lambda x: x["start"] - x["end"]):
+                room = part["end"] - part["start"] - sum(x[1] for x in part.get("inner", ()))
+                for x in rest:
+                    us = round(min(x[1], room), 3)
+                    if us > 0:
+                        part.setdefault(k, []).append([x[0], us, *x[2:]])
+                        x[1] -= us
+                        room -= us
+        out.extend(segs)
+        done.add(key)
     doc["path"] = out
-    return n
+    return len(done)
 
 
 def retotal(doc: dict) -> None:
@@ -324,10 +348,12 @@ def retotal(doc: dict) -> None:
     kinds = {nd["name"]: nd.get("kind", nd["name"]) for nd in doc.get("nodes", [])}
     tot, by = {}, {}
     for s in doc.get("path", []):
-        dur = float(s["end"]) - float(s["start"])
-        tot[s["kind"]] = tot.get(s["kind"], 0.0) + dur
         d = by.setdefault(kinds.get(s["node"], s["node"]), {})
-        d[s["kind"]] = d.get(s["kind"], 0.0) + dur
+        waited = sum(float(i[1]) for i in s.get("inner", ()))  # waits summed over a loop: inside a work segment
+        for k, dur in ((s["kind"], float(s["end"]) - float(s["start"]) - waited), ("wait", waited)):
+            if k != "wait" or dur or s["kind"] == "wait":
+                tot[k] = tot.get(k, 0.0) + dur
+                d[k] = d.get(k, 0.0) + dur
         if s.get("wait_producer"):
             tot["wait_producer"] = tot.get("wait_producer", 0.0) + float(s["wait_producer"])
             d["wait_producer"] = d.get("wait_producer", 0.0) + float(s["wait_producer"])
@@ -351,5 +377,5 @@ def split_half(evs: Sequence[Events], fit=fit_last_sender, **kw) -> dict:
                                                                                      f1.get("offset_ns") or {})}
 
 
-__all__ = ["Events", "events", "fit_last_sender", "split", "node_facts", "cta_split", "split_path", "retotal",
+__all__ = ["Events", "events", "fit_last_sender", "split", "node_facts", "cta_split", "split_path", "can_split", "retotal",
            "compare_offsets", "split_half", "median"]

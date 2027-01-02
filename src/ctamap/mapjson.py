@@ -63,6 +63,37 @@ def warp_summary(st, j: int) -> dict:
     return {g: {"warps": count[g], **{p: round(median(v), 3) for p, v in d.items()}} for g, d in sorted(groups.items())}
 
 
+def segment_json(s, names: Sequence[str]) -> dict:
+    """One path segment of the map. ``phase`` / ``on`` / ``doing``: a wait inside the kernel; ``inner``: the waits of a work
+    segment that were summed over a loop, [phase, µs, passes, on]; ``maybe``: more of them that can be there or in work of
+    the CTA that is not on the path; ``early``: producers that still worked when the
+    launch was released and that no marked wait names."""
+    return {"kind": s.kind, "node": names[s.node], "cta": s.cta, "start": _us(s.start), "end": _us(s.end),
+            **({"producer": [names[s.producer[0]], s.producer[1]]} if s.producer else {}),
+            **({"wait_producer": _us(s.wait_producer)} if s.wait_producer else {}),
+            **({"phase": s.phase} if s.phase else {}),
+            **({"on": s.on} if s.kind == "wait" else {}),
+            **({"doing": s.doing} if s.doing else {}),
+            **({"inner": [[p, _us(ns), n, on] for p, ns, n, on in s.inner]} if s.inner else {}),
+            **({"maybe": [[p, _us(ns), n, on] for p, ns, n, on in s.maybe]} if s.maybe else {}),
+            **({"early": [names[j] for j in s.early]} if s.early else {})}
+
+
+def by_kind_us(path: Path, kinds: Sequence[str]) -> dict:
+    """Kernel kind -> µs of its path segments by segment kind. A wait summed over a loop counts as wait, not as work."""
+    out: dict = {}
+    for s in path.segments:
+        d = out.setdefault(kinds[s.node], {})
+        waited = sum(i[1] for i in s.inner)
+        d[s.kind] = d.get(s.kind, 0.0) + (s.end - s.start - waited) / 1000.0
+        if waited:
+            d["wait"] = d.get("wait", 0.0) + waited / 1000.0
+        if s.wait_producer:
+            d["wait_producer"] = d.get("wait_producer", 0.0) + s.wait_producer / 1000.0
+    return {k: {kk: round(vv, 3) for kk, vv in v.items()} for k, v in
+            sorted(out.items(), key=lambda kv: -sum(x for kk, x in kv[1].items() if kk != "wait_producer"))}
+
+
 def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta: Optional[Mapping] = None,
               counters: Optional[Mapping] = None, warp_ctas: str = "path", extra: Optional[Mapping] = None) -> dict:
     """The map document of one GPU's step. ``warp_ctas``: whose warp rows to keep, ``"path"`` (CTAs on the path and
@@ -101,6 +132,8 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
                 nd["issue_phases"] = st.issue_phases[j]
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
+            if sl.waits:
+                nd["waits"] = dict(sl.waits)
             nd["warp_summary"] = warp_summary(st, j)
             # Compute before pruning detail rows. Never infer idle from missing roles or stamps.
             from .info import _union, is_loader
@@ -129,12 +162,6 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
             if acc:
                 nd["acc"] = acc
         nodes.append(nd)
-    by_kind: dict = {}
-    for s in path.segments:
-        d = by_kind.setdefault(kinds[s.node], {})
-        d[s.kind] = d.get(s.kind, 0.0) + (s.end - s.start) / 1000.0
-        if s.wait_producer:
-            d["wait_producer"] = d.get("wait_producer", 0.0) + s.wait_producer / 1000.0
     out = {
         "schema": SCHEMA,
         "unit": "us",
@@ -146,14 +173,9 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
         "columns": list(COLUMNS),
         "nodes": nodes,
         "edges": graph.to_json() if hasattr(graph, "to_json") else [],
-        "path": [{"kind": s.kind, "node": names[s.node], "cta": s.cta, "start": _us(s.start), "end": _us(s.end),
-                  **({"producer": [names[s.producer[0]], s.producer[1]]} if s.producer else {}),
-                  **({"wait_producer": _us(s.wait_producer)} if s.wait_producer else {})}
-                 for s in path.segments],
+        "path": [segment_json(s, names) for s in path.segments],
         "totals_us": {k: round(v / 1000.0, 3) for k, v in path.totals.items()},
-        "by_kind_us": {k: {kk: round(vv, 3) for kk, vv in v.items()} for k, v in
-                       sorted(by_kind.items(), key=lambda kv: -sum(x for kk, x in kv[1].items()
-                                                                    if kk != "wait_producer"))},
+        "by_kind_us": by_kind_us(path, kinds),
         "note": PERTURB_NOTE,
     }
     if counters:
@@ -168,20 +190,10 @@ def path_from_rows(m: Mapping, path: Path) -> dict:
     names = [n["name"] for n in m["nodes"]]
     kinds = [n.get("kind", n["name"]) for n in m["nodes"]]
     out = dict(m)
-    out["path"] = [{"kind": s.kind, "node": names[s.node], "cta": s.cta, "start": _us(s.start), "end": _us(s.end),
-                    **({"producer": [names[s.producer[0]], s.producer[1]]} if s.producer else {}),
-                    **({"wait_producer": _us(s.wait_producer)} if s.wait_producer else {})} for s in path.segments]
+    out["path"] = [segment_json(s, names) for s in path.segments]
     out["span_us"] = _us(path.span)
     out["totals_us"] = {k: round(v / 1000.0, 3) for k, v in path.totals.items()}
-    by_kind: dict = {}
-    for s in path.segments:
-        d = by_kind.setdefault(kinds[s.node], {})
-        d[s.kind] = d.get(s.kind, 0.0) + (s.end - s.start) / 1000.0
-        if s.wait_producer:
-            d["wait_producer"] = d.get("wait_producer", 0.0) + s.wait_producer / 1000.0
-    out["by_kind_us"] = {k: {kk: round(vv, 3) for kk, vv in v.items()} for k, v in
-                         sorted(by_kind.items(), key=lambda kv: -sum(x for kk, x in kv[1].items()
-                                                                      if kk != "wait_producer"))}
+    out["by_kind_us"] = by_kind_us(path, kinds)
     return out
 
 
@@ -259,7 +271,7 @@ def validate(m: Mapping) -> list:
                 errs.append(f"nodes[{i}] {n['name']}: CTA {r[0]} ends before it starts")
                 break
     for i, s in enumerate(m["path"]):
-        if s.get("kind") not in ("work", "handoff", "slot", "launch", "skew"):
+        if s.get("kind") not in ("work", "handoff", "slot", "launch", "skew", "wait"):
             errs.append(f"path[{i}]: kind {s.get('kind')!r}")
         if s.get("node") not in names:
             errs.append(f"path[{i}]: unknown node {s.get('node')!r}")

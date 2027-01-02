@@ -116,7 +116,7 @@ def cmd_build(a) -> int:
                                     res["ranks"].items()}}, default=str))
         return 0
     if a.rewalk:
-        from .walk import ctas_from_map, walk
+        from .walk import ctas_from_map, slots_from_map, unseen_waits, walk
 
         m = mapjson.load(a.rewalk)
         names = [n["name"] for n in m["nodes"]]
@@ -124,7 +124,11 @@ def cmd_build(a) -> int:
         if isinstance(edges, dict):
             edges = edges.get("edges")
         g = infer(names, edges)
-        p = walk(g, ctas_from_map(m), slot_gap_ns=a.slot_gap_ns)
+        ctas, slots = ctas_from_map(m), slots_from_map(m)
+        p = walk(g, ctas, slot_gap_ns=a.slot_gap_ns, slots=slots)
+        if lost := unseen_waits(p, slots, ctas):
+            raise SystemExit(f"--rewalk: the new path needs the marks of {lost[0][0]} CTA {lost[0][1]}, which this map did not "
+                             "keep. Build it from the raw file (--raw) with these edges")
         out = mapjson.path_from_rows(m, p)
         out["edges"] = g.to_json()
         mapjson.save(out, a.out)
