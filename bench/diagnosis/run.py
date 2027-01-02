@@ -52,9 +52,15 @@ def problems(name, g, q, m, prev=None):
             out.append(
                 f"{len(took[True])} of {cases.SM} blocks of embed sit beside stats, or they are not slower there"
             )
-    sms = [c[1] for c in ctas.get(want, ())]
-    if want in ("embed", "blend", "scale") and len(set(sms)) < len(sms):
-        out.append(f"{len(sms) - len(set(sms))} blocks of {want} share an SM with another one of it")
+    if want in (
+        "embed",
+        "blend",
+        "scale",
+    ):  # the scheduler sometimes puts two blocks of one launch on an SM and leaves another SM out
+        sms = [c[1] for c in ctas[want]]
+        took = {k: [c[5] - c[2] for c in ctas[want] if (sms.count(c[1]) > 1) == k] for k in (True, False)}
+        if took[True] and median(took[True]) > 1.15 * median(took[False]):
+            out.append(f"{len(took[True])} blocks of {want} share an SM with another one of it and are slower")
     if name == "c06":
         asleep = sum(
             s["end"] - s["start"] for s in m["path"] if s["node"] == "blend" and s.get("phase") == "wait_ready"
