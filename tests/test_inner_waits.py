@@ -2,12 +2,15 @@
 import pytest
 import synth
 
-from ctamap import summary
-from ctamap.build import build_map
+from ctamap import mapjson, summary
+from ctamap.build import build_map, build_maps
 from ctamap.check import check_cuda
+from ctamap.cli import main
+from ctamap.commq import comm_query
 from ctamap.diff import segments
 from ctamap.graph import Graph
 from ctamap.mapjson import validate
+from ctamap.overlay import launch_detail
 from ctamap.query import Filter, path_query, render_path
 from ctamap.record import Layout, Slot
 
@@ -149,8 +152,11 @@ def test_waits_survive_the_raw_file():
 KERNEL = """CTAMAP_PHASES(setup, %s);
 __device__ unsigned see(const unsigned* p) { unsigned v; asm volatile("ld.acquire.sys.global.u32 %%0, [%%1];" : "=r"(v) : "l"(p)); return v; }
 __device__ void until(const unsigned* p, unsigned e) { while (see(p) < e) {} }
-extern "C" __global__ void k(const unsigned* p, unsigned e CTAMAP_PARAM) {
+__device__ void twice(const unsigned* p, unsigned e) { until(p, e); until(p + 1, e); }
+__device__ unsigned wrap(const unsigned* p) { return see(p) + 1; }
+extern "C" __global__ void k(const unsigned* p, unsigned* out, unsigned e CTAMAP_PARAM) {
   CTAMAP_START();
+  unsigned t = 0, s = 0;
   CTAMAP_PHASE(setup);
   %s
   CTAMAP_PHASE(%s);
@@ -159,9 +165,154 @@ extern "C" __global__ void k(const unsigned* p, unsigned e CTAMAP_PARAM) {
 """
 
 
-@pytest.mark.parametrize("poll", ["while (see(p) < e) {}", "do { } while (see(p) < e);", "until(p, e);"])
+POLLS = ["while (see(p) < e) {}", "do { } while (see(p) < e);", "until(p, e);", "twice(p, e);",
+         "volatile const unsigned* q = p; while (*q < e) {}", "for (;;) { if (see(p) >= e) break; }",
+         "while (wrap(p) < e) {}"]
+NOT_POLLS = ["for (unsigned i = 0; i < e; ++i) atomicAdd(out + i, 1u);", "for (unsigned i = 0; i < e; ++i) s += see(p + i);",
+             "while ((t = atomicAdd(out, 1u)) < e) { s += t; }", ""]
+
+
+def codes(text, name):
+    return [f.code for f in check_cuda(KERNEL % (name, text, name)).findings]
+
+
+@pytest.mark.parametrize("poll", POLLS)
 def test_the_checker_wants_a_wait_mark_after_a_poll(poll):
-    def codes(name):
-        return [f.code for f in check_cuda(KERNEL % (name, poll, name)).findings]
-    assert codes("wait_tile") == []
-    assert codes("main") == ["W107"]
+    assert codes(poll, "wait_tile") == []
+    assert codes(poll, "main") == ["W107"]
+    work = " for (unsigned i = 0; i < e; ++i) s += i;"
+    assert codes(poll + work, "wait_tile") == ["W107"]  # the work would be read as waiting
+    begin = poll + " CTAMAP_ACC_BEGIN(wait_tile); CTAMAP_ACC_END(wait_tile);"
+    assert codes(begin, "main")[0] in ("E005", "W107") and "W107" in codes(begin, "main")
+
+
+@pytest.mark.parametrize("loop", NOT_POLLS)
+def test_loops_that_do_not_wait_need_no_wait_mark(loop):
+    assert codes(loop, "main") == []
+
+
+# ------------------------------------------------------------------ cases found in review
+
+
+def test_the_walk_follows_the_warp_that_published():
+    up = Slot("up", grid=(1,), warps=2, phases=("wait_x", "store"))
+    down_ = Slot("down", grid=(1,), warps=1, phases=TILE, waits={"wait_tile": {"on": "up", "until": "store"}})
+    m = make([up, down_], {(0, 0): {0: warp(0, 0, 7000, wait_x=5000, store=6000), 1: warp(0, 0, 12000)},
+                           (1, 0): warp(500, 500, 30000, setup=2000, wait_tile=6500, main=30000)})
+    assert segments(m)["wait up (wait_x on ?)"] == 5 and segments(m)["work up"] == 1
+
+
+def test_a_path_that_lands_inside_a_wait_keeps_it_a_wait():
+    m = make([Slot("up", grid=(1,), phases=("setup", "wait_x")), Slot("down", grid=(1,))],
+             {(0, 0): warp(0, 0, 20000, setup=1000, wait_x=15000), (1, 0): warp(500, 10000, 30000)})
+    assert segments(m)["work up"] == 1 and segments(m)["wait up (wait_x on ?)"] == 9
+
+
+def test_a_path_that_lands_in_a_dependency_wait_goes_on_with_the_producer():
+    g = Graph(["a", "b", "c"]).edge("a", "b", "programmatic").edge("b", "c", "programmatic")
+    m = make([Slot(n, grid=(1,)) for n in "abc"],
+             {(0, 0): warp(0, 0, 20000), (1, 0): warp(1000, 20200, 30000), (2, 0): warp(2000, 10000, 40000)}, g)
+    assert segments(m)["work a"] == 10 and segments(m)["work c"] == 30 and segments(m).get("work b", 0) == 0
+
+
+def test_early_release_follows_a_cta_that_was_running():
+    m = make([Slot("up", grid=(2,)), Slot("down", grid=(1,))],
+             {(0, 0): warp(0, 0, 21000), (0, 1): warp(5000, 5000, 8000), (1, 0): warp(1000, 19100, 30000)})
+    assert short(m)[0] == ("work", "up", 0, 19.1) and m["totals_us"]["handoff"] == 0
+
+
+def test_stamps_within_one_timer_step_do_not_make_an_early_release():
+    m = make([Slot("up", grid=(1,)), Slot("down", grid=(1,))], {(0, 0): warp(0, 0, 20000), (1, 0): warp(1000, 19100, 30000)})
+    assert short(m) == [("work", "up", 0, 20), ("handoff", "down", 20, 20), ("work", "down", 20, 30)]
+
+
+@pytest.mark.parametrize("edges", [("ac", "bc"), ("bc",)])
+def test_a_producer_that_ran_at_the_release_comes_before_an_old_one_and_before_the_slot(edges):
+    g = Graph(list("abc"))
+    for s, d in edges:
+        g.edge(s, d, "programmatic")
+    rows = {(0, 0): warp(0, 0, 500), (1, 0): warp(0, 0, 20000), (2, 0): warp(1000, 11000, 30000)}
+    lay = [Slot(n, grid=(1,)) for n in "abc"]
+    assert segments(make(lay, rows, g))["work b"] == 11
+
+
+def test_a_wait_before_the_producers_end_is_part_of_the_dependency():
+    """No WAITED mark: the graph edge says when it could start. The path must not run backward."""
+    for seen in (20000, 6500):
+        rows = {(0, 0): warp(0, 0, 20000), (1, 0): warp(1000, None, 30000, setup=2000, wait_tile=seen)}
+        m = make([Slot("up", grid=(1,)), Slot("down", grid=(1,), phases=TILE)], rows)
+        assert segments(m)["work down"] == 10 and all(s["end"] >= s["start"] for s in m["path"])
+
+
+@pytest.mark.parametrize("match", ["same", "latest"])
+def test_a_flag_seen_just_before_its_stamp_finds_its_publisher(match):
+    rows = {(0, 0): warp(0, 0, 9000, store=6500 if match == "same" else 3000), (0, 1): warp(0, 0, 9000, store=6500),
+            (1, 0): warp(1000, 1100, 30000, setup=2000, wait_tile=6400), (1, 1): warp(1000, 1100, 9000)}
+    m = make([UP, down({"wait_tile": {"on": "up", "until": "store", "match": match}})], rows)
+    assert m["path"][1]["producer"] == ["up", 0 if match == "same" else 1] and m["totals_us"]["handoff"] == 0
+
+
+def test_equal_stamps_cannot_lose_time():
+    a = Slot("a", grid=(1,), phases=("wait_b", "sa"), waits={"wait_b": {"on": "b", "until": "ack"}})
+    b = Slot("b", grid=(1,), phases=("wait_a", "ack"), waits={"wait_a": {"on": "a", "until": "sa"}})
+    m = make([a, b], {(0, 0): warp(0, 0, 20000, wait_b=10000, sa=10000), (1, 0): warp(0, 0, 15000, wait_a=10000, ack=10000)},
+             Graph(["a", "b"]))
+    assert m["totals_us"]["wait"] == 10 and "unaccounted_us" not in summary.summarize(m)["path"]
+    m["path"] = m["path"][1:]
+    assert "WARNING: 10.0 µs of the span" in summary.summary(m)
+
+
+def test_summed_waits_are_spread_and_what_has_no_place_is_said():
+    k = Slot("k", grid=(1,), phases=("setup", "wait_m", "wait_a", "wait_b"))
+    m = make([k], {(0, 0): {**warp(0, 0, 21000, setup=10000, wait_m=11000), "acc": {"wait_a": (8000, 4), "wait_b": (8000, 4)}}})
+    assert segments(m)["work k"] == 4 and m["totals_us"]["wait"] == 17
+    slots = [Slot("up", grid=(1,)), Slot("down", grid=(1,), phases=("setup", "wait_tile", "wait_l"), waits={"wait_tile": "up"})]
+    m = make(slots, {(0, 0): warp(0, 0, 9000), (1, 0): {**warp(0, 0, 20000, setup=8000, wait_tile=10000), "acc": {"wait_l": (7000, 4)}}})
+    last = m["path"][-1]
+    assert segments(m)["work down"] == 10 and "inner" not in last and last["maybe"] == [["wait_l", 7.0, 4, None]]
+    assert "may be waiting: wait_l 7 µs" in render_path(path_query(m, Filter()))
+
+
+def test_rewalk_keeps_the_waits_or_refuses(tmp_path):
+    m = make([UP, down(None)], flag_rows())
+    mapjson.save(m, str(tmp_path / "m.json"))
+    assert main(["build", "--rewalk", str(tmp_path / "m.json"), "-o", str(tmp_path / "n.json")]) == 0
+    assert segments(mapjson.load(str(tmp_path / "n.json"))) == segments(m)
+    for n in m["nodes"]:
+        n["warps"] = {}
+    mapjson.save(m, str(tmp_path / "m.json"))
+    with pytest.raises(SystemExit, match="did not keep"):
+        main(["build", "--rewalk", str(tmp_path / "m.json"), "-o", str(tmp_path / "n.json")])
+
+
+def gpus(rows, phases):
+    lay = Layout((Slot("ar", grid=(2,), phases=phases),))
+    raw = {}
+    for r, ctas in rows.items():
+        raw[r] = (lay, synth.ctamap1(lay, {(0, c): {"sm": c, "warps": {0: {
+            "start": 0, "waited": 0, "end": d["end"],
+            "phases": {lay.slots[0].all_phases.index(n): t for n, t in d["named"].items()}}}} for c, d in ctas.items()}))
+    return build_maps(raw, Graph(["ar"]), latency_prior_ns=500)
+
+
+def test_a_late_gpu_stays_a_late_gpu_when_another_wait_follows():
+    def row(sent):
+        return warp(0, 0, 20000, sent=sent, received=5500, wait_x=12000, tail=20000)
+    m = gpus({0: {0: row(1000), 1: row(1000)}, 1: {0: row(5000), 1: row(5000)}}, ("sent", "received", "wait_x", "tail"))[0]
+    assert (m["totals_us"]["skew"], m["totals_us"]["handoff"], m["totals_us"]["wait"]) == (4, 0.5, 6.5)
+    assert comm_query(m)["path_coverage"]["excluded"] == {}
+
+
+def test_a_receive_that_cannot_be_split_is_a_wait_on_the_peers():
+    a = warp(0, 0, 10000, sent=1000, received=5500)
+    b = warp(0, 0, 10000, sent=5000, received=5500)
+    m = gpus({0: {0: a, 1: warp(0, 0, 20000, sent=1000, received=19000)}, 1: {0: b}}, ("sent", "received"))[0]
+    assert segments(m) == {"work ar": 2.0, "wait ar (received on @peers)": 18.0}
+
+
+def test_every_view_of_a_launch_gives_the_same_work():
+    k = Slot("k", grid=(1,), phases=("wait_tile", "wait_l"))
+    m = make([k], {(0, 0): {**warp(0, 0, 12000, wait_tile=2000), "acc": {"wait_l": (6000, 3)}}})
+    want = {"work k": 4.0, "wait k (wait_tile on ?)": 2.0, "wait k (wait_l on ?)": 6.0}
+    assert segments(m) == want and {r["segment"]: r["us"] for r in launch_detail(m, "k")["segments"]} == want
+    assert m["by_kind_us"]["k"] == {"work": 4, "wait": 8}

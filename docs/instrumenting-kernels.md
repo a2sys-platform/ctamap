@@ -242,12 +242,13 @@ What the walk does with it:
 - No producer launch explains it: a `wait` segment. It is never work.
 
 In a loop use `CTAMAP_ACC_BEGIN(wait_x)` / `CTAMAP_ACC_END(wait_x)`. The map then knows how long the passes waited together,
-not when. That time leaves the work and is listed as wait. With the `_IF` forms it covers the sampled passes only.
+not when. That time leaves the work and is listed as wait. If only a part of the block's work is on the path, the map says how
+much of the waiting may be in that part. With the `_IF` forms the sum covers the sampled passes only.
 
 With several recorded warps the one that ended last decides. Waits of the others do not hold the CTA back.
 
-A launch whose `waited` mark comes before its producer's end did not wait for all of it. What it did before that end is on
-the path as its work. If no wait phase names that producer, `summary` lists the launch under `early_release`.
+A launch whose `waited` mark comes more than 1 µs before its producer's end did not wait for all of it. What it did before
+that end is on the path as its work, and the path then goes on in a block of the producer that ran at the release. If no wait phase names that producer, `summary` lists the launch under `early_release`.
 
 ## Communication kernels
 

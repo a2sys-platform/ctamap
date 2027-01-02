@@ -34,7 +34,9 @@ def _r(v, nd=3):
 
 def _complete_split(segments):
     # split_path omits zero-length waits, but always keeps both work endpoints.
-    order = [s.get("part") if s["kind"] == "work" else s["kind"] for s in segments]
+    order = [s.get("part") if s["kind"] == "work" else s["kind"] for s in segments
+             if s["kind"] != "wait" and not (s["kind"] == "handoff" and s.get("phase"))]  # other marked waits may lie between
+    order = [x for i, x in enumerate(order) if not i or x != order[i - 1]]
     return (order in (["send", "after_receive"], ["send", "skew", "after_receive"],
                       ["send", "handoff", "after_receive"], ["send", "skew", "handoff", "after_receive"])
             and all(a["end"] == b["start"] for a, b in zip(segments, segments[1:])))
@@ -71,7 +73,7 @@ def comm_query(m: Mapping, flt=None, by: Optional[str] = None, top: int = 40) ->
             excluded[nm] = "nonfinite"
         elif dur < 0:
             excluded[nm] = "inverted"
-        if s["kind"] in ("skew", "work") or s.get("transit"):
+        if s["kind"] in ("skew", "work", "wait") or s.get("transit") or s["kind"] == "handoff" and s.get("phase"):
             parts.setdefault(nm, {}).setdefault(s.get("cta"), []).append(s)
         if s["kind"] == "skew":
             d["skew"] += dur

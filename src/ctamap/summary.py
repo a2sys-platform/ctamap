@@ -258,6 +258,9 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
                          + (f" ({pert['step'].get('unstamped_us')} µs)" if pert and pert.get("step", {}).get(
                              "unstamped_us") is not None else ""),
     }
+    lost = span - sum((x.get("end") or 0.0) - (x.get("start") or 0.0) for x in m.get("path", []))
+    if m.get("path") and abs(lost) > 0.05 + 0.002 * len(m["path"]):
+        out["path"]["unaccounted_us"] = round(lost, 3)
     early: dict = {}
     for seg in m.get("path", []):
         if seg.get("early"):
@@ -327,6 +330,8 @@ def render_text(s: Mapping) -> str:
              + (f"skew {p['skew_us']:.1f} + " if p.get("skew_us") else "") + (f"wait {p['wait_us']:.1f} + " if p.get("wait_us") else "") + "slot "
              f"{p['slot_us']:.1f} + launch {p['launch_us']:.1f}; producer-working (overlapped, not added) "
              f"{p['producer_working_us']:.1f}")
+    if p.get("unaccounted_us"):
+        L.append(f"WARNING: {p['unaccounted_us']} µs of the span are on no path segment")
     pt = s.get("perturbation")
     st = (pt or {}).get("step") or {}
     if st.get("sample_issue"):

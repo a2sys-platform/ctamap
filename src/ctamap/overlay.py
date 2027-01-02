@@ -33,7 +33,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 import numpy as np
 
 from . import info as MI
-from .diff import wait_name
+from .diff import segments, wait_name
 
 HBM_LOW_PCT = 10.0  # DRAM read below this % of peak counts as "HBM idle"
 SHORT = {"dram_read_pct": "dram_rd", "dram_write_pct": "dram_wr", "sm_active_pct": "sm_act", "sm_throughput_pct": "sm_tput", "tensor_pct": "tensor",
@@ -760,11 +760,13 @@ def launch_detail(m: Mapping, kernel: str, nth: Optional[int] = None, max_jobs: 
     order = list(dict.fromkeys(s["node"] for s in m.get("path", []) if s["kind"] == "work"
                                and kof.get(s["node"]) == kof[name]))
     segs = []
-    for name_s, ivs in segment_intervals(m).items():
-        parts = name_s.split(" ")
+    lengths = segments(m)  # waits summed over a loop are in here under their own name, and not in the work
+    spans_of = segment_intervals(m)
+    for name_s, ivs in {**spans_of, **{k: [] for k in lengths if k not in spans_of}}.items():
+        parts = (name_s.rpartition(" (")[0] if name_s.startswith("wait ") else name_s).split(" ")
         if parts[-1] == name or (parts[0] == "handoff" and parts[1] == name) or (
                 parts[0] == "producer-working" and parts[1] == name):
-            segs.append({"segment": name_s, "us": round(_len(ivs), 3), **over(ivs)})
+            segs.append({"segment": name_s, "us": lengths.get(name_s, round(_len(ivs), 3)), **over(ivs)})
     path = m.get("path", [])
     idx = [k for k, s in enumerate(path) if s["node"] == name]
     prev_s = next((path[k] for k in range(min(idx) - 1, -1, -1) if path[k]["node"] != name), None) if idx else None

@@ -55,7 +55,8 @@ end before it starts when a CTA ended before its binding producer's last CTA (th
 `summary` counts them (`inverted_segments`).
 A `wait` segment has `phase` and `on` (`@self:<role>`, `@peers`, a launch, or null: not known), and for `@self` `doing`, the
 phase that role was in for most of it. A `handoff` with `phase` ended a wait inside the consumer. A `work` segment can have
-`inner` (`[[phase, µs, passes, on], ...]`: waits summed over a loop, counted as `wait` in every total) and `early` (producers
+`inner` (`[[phase, µs, passes, on], ...]`: waits summed over a loop, counted as `wait` in every total), `maybe` (the same: waits that
+are in this part of the CTA's work or in a part that is not on the path; counted as work) and `early` (producers
 that still worked when the launch was released and that no marked wait names). A node has `waits` as declared on its slot.
 
 Perturbation:

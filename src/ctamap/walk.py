@@ -25,11 +25,15 @@ that is on the path. The warp that ended last decides. From the end backward, ea
   GPUs; ``comm.split_path`` splits these when all GPUs were recorded), a launch whose publishing was not seen, or
   nobody (``on`` None: a wait the map cannot charge). It is never counted as work.
 
-A wait phase summed over the passes of a loop (ACC) has a length but no place: the work segment carries it in ``inner``,
-and every total counts it as wait.
+A wait phase summed over the passes of a loop (ACC) has a length but no place: the CTA's work segments carry it in
+``inner``, and every total counts it as wait. If only a part of the CTA's work is on the path, ``inner`` has what must be in
+that part and ``maybe`` what can be.
 
 A launch that was released (its ``waited`` mark) before its producer ended did not wait for all of that producer. Such an
-edge does not bind: what the consumer did before the producer's end stays on the path.
+edge does not bind: what the consumer did before the producer's end stays on the path, which then goes on in a CTA of the
+producer that was running at the release (``early``: nothing says what the release waited for).
+
+The dependency wait comes first: a marked wait that ended before the binding producer did is part of it.
 
 Segments are contiguous, so they sum to the step span (first CTA start to last CTA end). "slot" is an addition to the
 paper's two wait classes, for grids larger than one wave.
@@ -41,14 +45,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence
 
-from .record import CtaStamp
+from .record import CtaStamp, WarpStamp
 
 WORK, HANDOFF, SLOT, LAUNCH, WAIT_PRODUCER = "work", "handoff", "slot", "launch", "wait_producer"
 WAIT = "wait"  # inside a kernel, charged to no producer launch (``Segment.on`` says what is known)
 SELF, PEERS = "@self:", "@peers"
 SKEW = "skew"  # a comm launch's wait for a late GPU (comm.split_path; not produced by the walk itself)
 KINDS = (WORK, HANDOFF, SLOT, LAUNCH, WAIT)
-EARLY_NS = 500.0  # released this long before the producer's end: it did not wait for all of it (timers step ~1 us at worst)
+TICK_NS = 1000.0  # %globaltimer steps by up to this much: two stamps closer than this have no certain order
+SEEN_NS = 200.0  # a flag can be seen this long before the publisher stamps that it was set
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,7 @@ class Segment:
     on: Optional[str] = None  # wait segments: what it waited for, None: not known
     doing: Optional[str] = None  # wait on @self: the phase that role was in for most of the wait
     inner: tuple = ()  # work segments: (phase, ns, passes, on) of waits summed over a loop
+    maybe: tuple = ()  # the same, for the part of the sum that may lie in work of this CTA that is not on the path
     early: tuple = ()  # work segments: producers that still worked and that no marked wait names
 
 
@@ -93,28 +99,29 @@ def _last_warp(x: CtaStamp):
     return max((w for w in x.warps if len(w.t) > 3 and w.t[3] is not None), key=lambda w: w.t[3], default=None)
 
 
-def _inner(x: CtaStamp, slot, waits: dict) -> tuple:
-    """([(begin, end, phase)] in time order, [(phase, ns, passes, on)] summed) of the warp that ended last."""
-    w = _last_warp(x)
+def _inner(x: CtaStamp, w, slot, waits: dict) -> tuple:
+    """([(begin, end, phase)] in time order, [(phase, ns, passes, on)] summed over loops) of warp ``w``."""
     if w is None or not waits:
         return [], []
     names = slot.all_phases
     marks = sorted((t, k) for k, t in enumerate(w.t) if t is not None and k != 3)
-    out = []
-    for i, (t, k) in enumerate(marks):
-        if names[k] in waits and i:
-            a, b = max(marks[i - 1][0], x.w), min(t, x.e)
-            if b > a:
-                out.append((a, b, names[k]))
+    out = [(a, b, names[k]) for (a, _), (b, k) in zip(marks, marks[1:]) if names[k] in waits and b > a]
     return out, [(names[k], ns, n, waits[names[k]].get("on")) for k, ns, n in w.acc if names[k] in waits]
 
 
-def _published(y: CtaStamp, slot, until: Optional[str]) -> Optional[float]:
+def _published(y: CtaStamp, slot, until: Optional[str]) -> tuple:
+    """(when the CTA had published, the warp that did it last; None: its last warp)."""
     if until is None:
-        return y.e
+        return y.e, None
     k = slot.all_phases.index(until)
-    ts = [w.t[k] for w in y.warps if k < len(w.t) and w.t[k] is not None]
-    return max(ts) if ts else None
+    return max(((w.t[k], w) for w in y.warps if k < len(w.t) and w.t[k] is not None), key=lambda p: p[0],
+               default=(None, None))
+
+
+def _running(cs: Sequence[CtaStamp], t: float) -> Optional[CtaStamp]:
+    """Of the CTAs that ran at ``t`` the one that ends last; without one, the last to have ended."""
+    now = [c for c in cs if c.s < t <= c.e]
+    return max(now or [c for c in cs if c.e < t], key=lambda c: (c.e, c.cta), default=None)
 
 
 def _doing(x: CtaStamp, slot, role: str, a: float, b: float) -> Optional[str]:
@@ -132,10 +139,10 @@ def _doing(x: CtaStamp, slot, role: str, a: float, b: float) -> Optional[str]:
 
 
 def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0, slots: Sequence = (),
-         comm: Sequence[int] = ()) -> Path:
+         comm: Optional[dict] = None) -> Path:
     """``graph``: anything with ``n`` and ``preds(j)`` -> edges with ``src``; ``ctas``: per node its CTAs (ns).
-    ``slots``: the nodes' ``Slot`` (names and wait phases); without them waits inside kernels are not seen. ``comm``: nodes
-    whose ``received`` wait another step splits (``comm.split_path``)."""
+    ``slots``: the nodes' ``Slot`` (names and wait phases); without them waits inside kernels are not seen. ``comm``:
+    node -> the CTAs whose ``received`` wait is split later from the records of every GPU (``comm.split_path``)."""
     if len(ctas) != graph.n:
         raise ValueError(f"{len(ctas)} nodes of stamps, the graph has {graph.n}")
     last = [max(cs, key=lambda x: (x.e, x.cta)) if cs else None for cs in ctas]
@@ -150,70 +157,97 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
     if not allc:
         return Path(0.0, [], {})
     declared = [waits_of(s) for s in slots] if slots else [{} for _ in ctas]
-    for j in comm:
-        declared[j].pop("received", None)
     index = {s.name: j for j, s in enumerate(slots)}
     step_start = min(x.s for x in allc)
-    cur = max(allc, key=lambda x: (x.e, x.node, x.cta))
-    t = cur.e  # the walk is at time t inside cur
-    span = cur.e - step_start
+    x = max(allc, key=lambda x: (x.e, x.node, x.cta))
+    span = x.e - step_start
+    t, warp = x.e, None  # the walk is at time t in warp ``warp`` of x (None: the warp that ended last)
     segs: list = []
-    seen, been = set(), set()
-    while cur is not None and (cur.node, cur.cta, t) not in been:
-        been.add((cur.node, cur.cta, t))
-        seen.add((cur.node, cur.cta))
-        x = cur
+    seen, been, summed_up = set(), set(), set()
+    while True:
+        if (x.node, x.cta, t) in been:  # stamps of one timer step point at each other: the order is lost
+            segs.append(Segment(WAIT, x.node, x.cta, step_start, t))
+            break
+        been.add((x.node, x.cta, t))
+        seen.add((x.node, x.cta))
         slot = slots[x.node] if slots else None
         waits = declared[x.node]
-        inner, summed = _inner(x, slot, waits) if waits else ([], [])
-        mine = len(segs)
-        jump = None
+        if comm and x.cta in comm.get(x.node, ()):
+            waits = {k: v for k, v in waits.items() if k != "received"}
+        w = warp or _last_warp(x)
+        inner, summed = _inner(x, w, slot, waits)
+        # what released x: producers that had ended; one that still worked at the release did not hold it back
+        named = {index.get(d.get("on")) for d in waits.values()}
+        preds = [last[e.src] for e in graph.preds(x.node) if last[e.src] is not None]
+        early = [p for p in preds if p.e - x.w > TICK_NS and (x.w > x.s or p.node in named)]
+        ended = [p for p in preds if p not in early]
+        y = max(ended, key=lambda p: (p.e, p.node)) if ended else None
+        R = y.e if y is not None else None
+        ws = max(x.w, R) if R is not None else x.w
+        if t < ws and t < x.e:  # the path came into x while x itself still waited: go on with what it waited for
+            held = [p for p in preds if p.e > t]
+            z = _running([c for p in held for c in ctas[p.node]], t) if held else y
+            if z is None:
+                segs.append(Segment(LAUNCH, x.node, x.cta, step_start, t))
+                break
+            r = min(z.e, t)
+            segs.append(Segment(HANDOFF, x.node, x.cta, r, t, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
+            x, t, warp = z, r, None
+            continue
+        mine, top, jump = len(segs), t, None
         for a, b, phase in reversed(inner):
-            if b > t:
+            a, whole, b = max(a, ws), b <= t, min(b, t)
+            if b <= a:
                 continue
             segs.append(Segment(WORK, x.node, x.cta, b, t))
             t = b
             d = waits[phase]
             on = d.get("on")
-            y, when = None, None
-            if on in index and index[on] != x.node:
-                j = index[on]
+            z, when, by = None, None, None
+            if whole and on in index and index[on] != x.node:
+                j, same = index[on], d.get("match") == "same"
                 for c in ctas[j]:
-                    if d.get("match") == "same" and c.cta != x.cta:
+                    if same and c.cta != x.cta:
                         continue
-                    r = _published(c, slots[j], d.get("until"))
-                    if r is not None and r <= b and (when is None or r > when):
-                        y, when = c, r
-            if y is None:
+                    r, who = _published(c, slots[j], d.get("until"))
+                    if r is not None and r <= b + (TICK_NS if same else SEEN_NS) and (when is None or r > when):
+                        z, when, by = c, r, who
+            if z is None:
                 role = on[len(SELF):] if on and on.startswith(SELF) else None
                 segs.append(Segment(WAIT, x.node, x.cta, a, b, phase=phase, on=on,
                                     doing=_doing(x, slot, role, a, b) if role else None))
                 t = a
             elif when <= a:  # it was there before the wait began: seeing it took all of the wait
-                segs.append(Segment(HANDOFF, x.node, x.cta, a, b, (y.node, y.cta), phase=phase))
+                segs.append(Segment(HANDOFF, x.node, x.cta, a, b, (z.node, z.cta), phase=phase))
                 t = a
             else:
-                segs.append(Segment(HANDOFF, x.node, x.cta, when, b, (y.node, y.cta), wait_producer=when - a, phase=phase))
-                jump = (y, when)
+                when = min(when, b)
+                segs.append(Segment(HANDOFF, x.node, x.cta, when, b, (z.node, z.cta), wait_producer=when - a,
+                                    phase=phase))
+                jump = (z, when, by)
                 break
-        named = {index.get(d.get("on")) for d in waits.values()}
-        preds = [last[e.src] for e in graph.preds(x.node) if last[e.src] is not None]
-        early = [p for p in preds if p.e - x.w > EARLY_NS and (x.w > x.s or p.node in named)]
-        if summed:
-            _attach(segs, mine, summed)
+        if jump is None:
+            segs.append(Segment(WORK, x.node, x.cta, ws, t,
+                                early=tuple(p.node for p in early if p.node not in named)))
+        if summed and (x.node, x.cta) not in summed_up:
+            summed_up.add((x.node, x.cta))
+            plain = sum(min(b, w.t[3]) - max(a, ws) for a, b, _ in inner if min(b, w.t[3]) > max(a, ws))
+            off = (w.t[3] - ws - plain) - sum(s.end - s.start for s in segs[mine:] if s.kind == WORK)
+            _place(segs, mine, summed, max(0.0, off))
         if jump:
-            cur, t = jump
+            x, t, warp = jump
             continue
-        preds = [p for p in preds if p not in early]
-        y = max(preds, key=lambda p: (p.e, p.node)) if preds else None
-        R = y.e if y is not None else None
-        ws = max(x.w, R) if R is not None else x.w
-        segs.append(Segment(WORK, x.node, x.cta, ws, t, early=tuple(p.node for p in early if p.node not in named)))
-        if summed and mine == len(segs) - 1:
-            _attach(segs, mine, summed)
+        warp = None
+        if early and (R is None or x.w - R > TICK_NS):  # no end explains the release: what ran then led to it
+            z = _running([c for p in early for c in ctas[p.node]], ws)
+            if z is not None:
+                r = min(z.e, ws)
+                segs.append(Segment(HANDOFF, x.node, x.cta, r, ws, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
+                x, t = z, r
+                continue
         if R is not None and x.s <= R:  # resident before the producer finished
             segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta), wait_producer=R - x.s))
-            cur, t = y, y.e
+            x, t = y, y.e
             continue
         lo = R if R is not None else -float("inf")
         z = None
@@ -227,21 +261,13 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                 break
         if z is not None and x.s - z.e <= slot_gap_ns:
             segs.append(Segment(SLOT, x.node, x.cta, z.e, ws, (z.node, z.cta)))
-            cur, t = z, z.e
+            x, t = z, z.e
             continue
-        if y is None and early:  # released while every producer still worked: follow the one that was running then
-            running = [c for p in early for c in ctas[p.node] if c.s < ws]
-            z = max(running, key=lambda c: (c.s, c.e), default=None)
-            if z is not None:
-                r = min(z.e, ws)
-                segs.append(Segment(HANDOFF, x.node, x.cta, r, ws, (z.node, z.cta), wait_producer=max(0.0, r - x.s)))
-                cur, t = z, r
-                continue
         if y is None:
             segs.append(Segment(LAUNCH, x.node, x.cta, step_start, ws))
             break
         segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta)))
-        cur, t = y, y.e
+        x, t = y, y.e
     segs.reverse()
     segs = [s for s in segs if s.end > s.start or s.kind == WORK or s.wait_producer]
     totals: dict = {}
@@ -255,31 +281,66 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
     return Path(span, segs, totals)
 
 
-def _attach(segs: list, first: int, summed: list) -> None:
-    """Give the summed waits of a CTA to its longest work segment, where its loop is, and never more than its length."""
-    at = max((i for i in range(first, len(segs)) if segs[i].kind == WORK),
-             key=lambda i: segs[i].end - segs[i].start, default=None)
-    if at is None:
-        return
-    room, out = segs[at].end - segs[at].start, []
-    for phase, ns, n, on in summed:
-        ns = min(ns, room)
-        room -= ns
-        if ns > 0:
-            out.append((phase, ns, n, on))
-    segs[at] = replace(segs[at], inner=tuple(out))
+def _place(segs: list, first: int, summed: list, off: float) -> None:
+    """Spread the summed waits of a CTA over its work on the path. ``off``: ns of its work that are not on the path: that
+    much of the sum may be there instead."""
+    pieces = [i for i in range(first, len(segs)) if segs[i].kind == WORK and segs[i].end > segs[i].start]
+    room = {i: segs[i].end - segs[i].start for i in pieces}
+    sure, may = {i: [] for i in pieces}, {i: [] for i in pieces}
+
+    def put(into, ns, row):
+        for i in sorted(pieces, key=lambda i: -room[i]):
+            part = min(ns, room[i])
+            if part > 0:
+                into[i].append((row[0], part, *row[2:]))
+                room[i] -= part
+                ns -= part
+
+    here = []
+    for row in summed:
+        lost = min(off, row[1])
+        off -= lost
+        put(sure, row[1] - lost, row)
+        here.append((lost, row))
+    for lost, row in here:
+        put(may, lost, row)
+    for i in pieces:
+        segs[i] = replace(segs[i], inner=tuple(sure[i]), maybe=tuple(may[i]))
+
+
+def slots_from_map(m) -> list:
+    """The ``Slot`` of every node of a stored map, as far as the walk needs it."""
+    from .record import Slot
+    return [Slot(n["name"], str(n.get("kind", "")), tuple(n.get("grid") or (1,)), phases=tuple(n.get("phases", ())[4:]),
+                 roles=tuple(n.get("roles", ())), waits=n.get("waits")) for n in m.get("nodes", [])]
 
 
 def ctas_from_map(m) -> list:
-    """Per node CtaStamp objects (ns) from a map's CTA rows (µs), for re-walking a stored map."""
+    """Per node CtaStamp objects (ns) from a map's CTA rows (µs), for re-walking a stored map. Warp records are there only
+    for the CTAs the map kept (``unseen_waits``)."""
+    ns = lambda v: None if v is None else v * 1000.0  # noqa: E731
     out = []
     for j, n in enumerate(m.get("nodes", [])):
-        cs = []
+        cs, phases, roles = [], list(n.get("phases", [])), list(n.get("roles", []))
         for r in n.get("ctas", []):
             c, sm, s, w, mm, e = r[:6]
             if s is None or e is None:
                 continue
-            cs.append(CtaStamp(j, int(c), int(sm), s * 1000.0, (w if w is not None else s) * 1000.0,
-                               None if mm is None else mm * 1000.0, e * 1000.0))
+            acc: dict = {}
+            for warp, phase, us, count in (n.get("acc") or {}).get(str(c), ()):
+                acc.setdefault(warp, []).append((phases.index(phase), us * 1000.0, count))
+            warps = tuple(WarpStamp(warp, roles.index(role) if role in roles else -1, tuple(map(ns, times)),
+                                    tuple(acc.get(warp, ())))
+                          for warp, role, *times in (n.get("warps") or {}).get(str(c), ()))
+            cs.append(CtaStamp(j, int(c), int(sm), s * 1000.0, (w if w is not None else s) * 1000.0, ns(mm), e * 1000.0,
+                               warps))
         out.append(cs)
     return out
+
+
+def unseen_waits(path: Path, slots: Sequence, ctas: Sequence[Sequence[CtaStamp]]) -> list:
+    """(node, CTA) on the path whose kernel marks waits, but whose warp records the map did not keep: the walk would show
+    those waits as work."""
+    kept = {(x.node, x.cta) for cs in ctas for x in cs if x.warps}
+    return sorted({(slots[s.node].name, s.cta) for s in path.segments
+                   if s.kind == WORK and s.cta >= 0 and waits_of(slots[s.node]) and (s.node, s.cta) not in kept})

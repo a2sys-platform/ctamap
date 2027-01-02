@@ -581,12 +581,12 @@ const THEMES={
  light:{bg:"#ffffff",fg:"#1f2328",muted:"#59636e",faint:"#8c959f",grid:"#eef1f4",rule:"#d8dee4",lane:"#fbfcfd",
   strip:"#f3f5f7",stripMid:"#e3e7eb",stripBox:"#d0d7de",wait:"#d5d9de",res:"#c4c9cf",grp:"#f1f3f5",grpFg:"#1f2328",
   hatchBg:"rgba(255,255,255,.4)",selFill:"rgba(9,105,218,.10)",sel:"#0969da",outline:"#1f2328",amber:"#ffbf00",
-  amberA:.30,red:"#d62728",wait:"#b8860b",skew:"#007e92",prod:"#8c959f",slot:"#8e44ad",launch:"#4b535d",shade:"rgba(240,242,245,.78)",
+  amberA:.30,red:"#d62728",held:"#b8860b",skew:"#007e92",prod:"#8c959f",slot:"#8e44ad",launch:"#4b535d",shade:"rgba(240,242,245,.78)",
   dimText:"#b8bec5",perturb:"#8e44ad",loader:"#3b434c"},
  dark:{bg:"#0f1115",fg:"#e6edf3",muted:"#9aa4af",faint:"#6e7681",grid:"#1a1f26",rule:"#30363d",lane:"#12151a",
   strip:"#161a21",stripMid:"#242a33",stripBox:"#30363d",wait:"#3a414b",res:"#4a525d",grp:"#181c23",grpFg:"#e6edf3",
   hatchBg:"rgba(0,0,0,.25)",selFill:"rgba(56,139,253,.16)",sel:"#58a6ff",outline:"#e6edf3",amber:"#d29922",
-  amberA:.22,red:"#ff5c5c",wait:"#e0b040",skew:"#48d5e7",prod:"#9aa4af",slot:"#b77fe0",launch:"#c9d1d9",shade:"rgba(15,17,21,.72)",
+  amberA:.22,red:"#ff5c5c",held:"#e0b040",skew:"#48d5e7",prod:"#9aa4af",slot:"#b77fe0",launch:"#c9d1d9",shade:"rgba(15,17,21,.72)",
   dimText:"#484f58",perturb:"#c48df0",loader:"#c9d1d9"}};
 let T=THEMES.light,theme="light",RED,WAITC,P={};
 const $=id=>document.getElementById(id);
@@ -602,7 +602,7 @@ function pat(col){const c=document.createElement("canvas");c.width=c.height=6;co
  return ctx.createPattern(c,"repeat");}
 const WNAME={producer:"producer still working",handoff:"handoff (producer done)",skew:"skew (late GPU)",wait:"wait in the kernel",slot:"SM slot",launch:"launch"};
 function setTheme(t,store){theme=THEMES[t]?t:"light";T=THEMES[theme];RED=T.red;
- WAITC={producer:T.prod,handoff:"#f28e2b",skew:T.skew,wait:T.wait,slot:T.slot,launch:T.launch};
+ WAITC={producer:T.prod,handoff:"#f28e2b",skew:T.skew,wait:T.held,slot:T.slot,launch:T.launch};
  P={unmeasured:pat(T.faint),producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew),wait:pat(WAITC.wait)};
  document.documentElement.setAttribute("data-theme",theme);miniCache=null;
  if(store)try{localStorage.setItem("ctamap-theme",theme);}catch(e){}
@@ -1294,10 +1294,12 @@ function commDetail(n){
   met("input handoff",fu(r.handoff_in))+met("send",fu(r.send))+met("rank skew",fu(r.skew))+
   met("transit + poll",fu(r.transit))+met("after receive",fu(r.after))+"</div>");
 }
+// waits of a work segment that were summed over a loop: [phase, us, passes, on]
+function innerWait(s){return (s.inner||[]).reduce((t,x)=>t+x[1],0);}
 function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
  const segs=[];D.path.forEach((s,j)=>{if(s.n===i)segs.push(j);});
  const sp=Object.fromEntries(pathKinds.map(k=>[k,0]));let wp=0;const prods=new Map();
- for(const j of segs){const s=D.path[j];sp[s.k]=(sp[s.k]||0)+(s.e-s.s);wp+=s.wp||0;if(s.p>=0&&s.p!==i)prods.set(s.p,(prods.get(s.p)||0)+(s.e-s.s));}
+ for(const j of segs){const s=D.path[j];const iw=innerWait(s);sp[s.k]=(sp[s.k]||0)+(s.e-s.s)-iw;sp.wait+=iw;wp+=s.wp||0;if(s.p>=0&&s.p!==i)prods.set(s.p,(prods.get(s.p)||0)+(s.e-s.s));}
  const onp=pathTime(sp),dur=n.e-n.s;
  const cons=new Set();D.path.forEach(s=>{if(s.p===i&&s.n!==i&&s.n>=0)cons.add(s.n);});
  const ki=D.kinds.findIndex(q=>q.kind===n.kind);
@@ -1435,15 +1437,17 @@ function pan(fr){const d=(t1-t0)*fr;t0+=d;t1+=d;req();}
 function fit(){leaveLaunch();t0=tmin();t1=tmax();req();}
 function setRange(a,b){rangeSel=b-a>1e-6?[Math.min(a,b),Math.max(a,b)]:null;rangeInfo();req();}
 function rangeInfo(){const el=$("rsel");if(!rangeSel){el.innerHTML="";return;}const [a,b]=rangeSel,tot=Object.fromEntries(pathKinds.map(k=>[k,0]));
- let reversed=0;
+ let reversed=0,cutWait=false;
  for(const s of D.path){
   const delta=Math.min(b,Math.max(a,s.e))-Math.min(b,Math.max(a,s.s));
   if(delta<0)reversed++;
-  tot[s.k]+=delta;
+  const iw=innerWait(s);
+  if(iw&&delta<s.e-s.s-1e-6){tot[s.k]+=delta;if(delta>0)cutWait=true;}else{tot[s.k]+=delta-(delta?iw:0);tot.wait+=delta?iw:0;}
  }
  let nc=0;for(const [x,y] of D.gaps){const o=Math.min(b,y)-Math.max(a,x);if(o>0)nc+=o;}
  el.innerHTML="range <b>"+fu(b-a)+" µs</b> ["+axisTime(a)+", "+axisTime(b)+"] · path: "+pathKinds.filter(k=>tot[k]!==0).map(k=>k+" "+fu(tot[k])).join(", ")+
   (reversed?" · signed sum includes "+reversed+" reversed segments":"")+
+  (cutWait?" · work cut by this range holds waits summed over a loop, whose place is unknown":"")+
   (nc>0?" · no compute "+fu(nc):"")+" &nbsp;";}
 cv.addEventListener("mousedown",e=>{if(e.button!==0)return;const r=cv.getBoundingClientRect(),x=e.clientX-r.left;
  drag={mode:e.shiftKey&&x>=LEFT?"range":"pan",x0:e.clientX,a:t0,b:t1,moved:false,ts:tAt(x),r};e.preventDefault();});

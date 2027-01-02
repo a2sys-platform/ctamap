@@ -65,7 +65,8 @@ def warp_summary(st, j: int) -> dict:
 
 def segment_json(s, names: Sequence[str]) -> dict:
     """One path segment of the map. ``phase`` / ``on`` / ``doing``: a wait inside the kernel; ``inner``: the waits of a work
-    segment that were summed over a loop, [phase, µs, passes, on]; ``early``: producers that still worked when the
+    segment that were summed over a loop, [phase, µs, passes, on]; ``maybe``: more of them that can be there or in work of
+    the CTA that is not on the path; ``early``: producers that still worked when the
     launch was released and that no marked wait names."""
     return {"kind": s.kind, "node": names[s.node], "cta": s.cta, "start": _us(s.start), "end": _us(s.end),
             **({"producer": [names[s.producer[0]], s.producer[1]]} if s.producer else {}),
@@ -74,6 +75,7 @@ def segment_json(s, names: Sequence[str]) -> dict:
             **({"on": s.on} if s.kind == "wait" else {}),
             **({"doing": s.doing} if s.doing else {}),
             **({"inner": [[p, _us(ns), n, on] for p, ns, n, on in s.inner]} if s.inner else {}),
+            **({"maybe": [[p, _us(ns), n, on] for p, ns, n, on in s.maybe]} if s.maybe else {}),
             **({"early": [names[j] for j in s.early]} if s.early else {})}
 
 

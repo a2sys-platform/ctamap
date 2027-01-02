@@ -633,10 +633,49 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
     pollers = {name for kind, name, _, _, a, b in funcs if kind == "device"
                and any(re.search(p, src[a:b]) for p in POLL_PATTERNS) and not _loop_full_spans(s, a + 1, b)}
     poll_re = re.compile("|".join(list(POLL_PATTERNS) + [rf"\b{re.escape(w)}\s*\(" for w in sorted(pollers)]))
+    # Loops that wait: what they read from memory decides whether they go on. Counted loops of reads and loops that take
+    # work from a shared counter (atomicAdd) do not wait.
+    wait_pats = [p for p in POLL_PATTERNS if not p.startswith("atomic")] + [r"atomic(?:CAS|Or|Max|Min)\w*\s*\("]
+    seers = {name for kind, name, _, _, a, b in funcs if kind == "device" and not _loop_full_spans(s, a + 1, b)
+             and any(re.search(p, src[a:b]) for p in wait_pats)}
+    while True:  # a load wrapper in a load wrapper
+        more = {name for kind, name, _, _, a, b in funcs if kind == "device" and name not in seers
+                and not _loop_full_spans(s, a + 1, b) and seers
+                and re.search(r"\b(?:" + "|".join(map(re.escape, seers)) + r")\s*\(", s[a:b])}
+        if not more:
+            break
+        seers |= more
+    vol = set(re.findall(r"\bvolatile\s+[\w ]+\*\s*(?:const\s+|__restrict__\s+)*(\w+)", s))
+    see_re = re.compile("|".join(wait_pats + [rf"\b{re.escape(w)}\s*\(" for w in sorted(seers)]
+                                 + [rf"\*\s*{w}\b|\b{w}\s*\[" for w in sorted(vol)]))
+
+    def all_spins(a, b):
+        out = []
+        for x, y in _loop_full_spans(s, a, b):
+            head = re.match(r"for\s*\(", s[x:y])
+            if head:
+                p = x + head.end() - 1
+                q = _match(s, p, "(", ")")
+                parts = s[p + 1:q].split(";")
+                counted = len(parts) == 3 and parts[1].strip() and not see_re.search(src[p:q])
+                if counted and not re.search(r"\bbreak\b", s[q:y + 1]):
+                    continue
+            if _in_poll_loop(s, src, a, b, x, see_re):
+                out.append((x, y))
+        return out
+
+    def spins(a, b):
+        return [y for _, y in all_spins(a, b)]
+
     # device functions that poll until done: the wait ends where the call ends
-    whole = [name for kind, name, _, _, a, b in funcs if kind == "device" and name not in pollers
-             and any(_in_poll_loop(s, src, a + 1, b, x, poll_re) for x, _ in _loop_full_spans(s, a + 1, b))]
-    poll_call = re.compile(r"\b(?:" + "|".join(map(re.escape, whole)) + r")\s*\([^;]*;") if whole else None
+    whole = {name for kind, name, _, _, a, b in funcs if kind == "device" and all_spins(a + 1, b)}
+    while whole:
+        more = {name for kind, name, _, _, a, b in funcs if kind == "device" and name not in whole
+                and re.search(r"\b(?:" + "|".join(map(re.escape, whole)) + r")\s*\(", s[a:b])}
+        if not more:
+            break
+        whole |= more
+    poll_call = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(whole))) + r")\s*\([^;]*;") if whole else None
     for kind, name, params, ps, a, b in funcs:
         body = s[a + 1:b]
         marks = _marks(s, a, b)
@@ -743,14 +782,20 @@ def check_cuda(src: str, path: str = "<source>") -> Report:
                 F("E011", m.start(), f"{m.group(1)} inside a spin / poll loop: it slows the polling it measures; "
                                      "mark CTAMAP_RECEIVED() after the loop")
         # waits that would be read as work
-        polls = [y for x, y in _loop_full_spans(s, a + 1, b) if _in_poll_loop(s, src, a + 1, b, x, poll_re)]
-        polls += [m.end() for m in poll_call.finditer(s, a + 1, b)] if poll_call else []
-        for y in sorted(polls) if "CTAMAP_START" in names_used else ():
+        for y in sorted(spins(a + 1, b) + ([m.end() for m in poll_call.finditer(s, a + 1, b)] if poll_call else [])) \
+                if "CTAMAP_START" in names_used else ():
             after = next((m for m in marks if m.start() >= y and m.group(1) != "CTAMAP_ROLE"), None)
             what = after.group(2).split(",")[0].strip() if after else ""
-            if after is None or not (re.match(r"CTAMAP_(WAITED|RECEIVED)", after.group(1)) or re.match(r"wait_|arrive\d", what)):
+            kind_ = after.group(1).removesuffix("_IF") if after else ""
+            ends = kind_ in ("CTAMAP_WAITED", "CTAMAP_RECEIVED") or (re.match(r"wait_|arrive\d", what)
+                                                                     and kind_ != "CTAMAP_ACC_BEGIN")
+            if not ends:
                 F("W107", y, "no wait mark after this poll: its time is counted as work. End it with a phase named "
                              "wait_<what> (or CTAMAP_WAITED / CTAMAP_RECEIVED)")
+            elif any(y < x and e <= after.start() for x, e in _loop_full_spans(s, y, after.start())
+                     if (x, e) not in [(x2, e2) for x2, e2 in all_spins(a + 1, b)]):
+                F("W107", y, f"a loop lies between this poll and {after.group(1)}({what}): its work is counted as waiting. Put "
+                             "the mark right after the poll")
         acc: dict = {}
         for m in marks:
             ev_ = m.group(1).removesuffix("_IF").removesuffix("_FIRST")
