@@ -38,6 +38,10 @@ alone would see which value is odd.
 - Right answer in parts 2 and 3: launch, cause and direction are all right. The phase is reported beside it.
 - **Passed: at least 80 % right with ctamap, and no wrong direction that was called certain.** Three repeats per case, each with a
   map of its own.
+- No answer counts as a wrong one. A wrong launch called certain counts like a wrong direction.
+- Both arms get the compiler's messages, because one needs no map for them.
+- `run.py` checks from the block times whether each case holds its fault, and that the faulty build is at least 1.3 times as slow as
+  the good one (c01, c02). It writes what is missing to `problems.json`. The bandwidth comes from a plain copy, not from `update`.
 - Changed after the rehearsal on made-up stamps, before any run on a GPU: c10 takes two causes, because both are true (what the
   last change did, and what is wrong now); the text of `slow_producer` says that it is about the launch itself; `embed` computes one
   value instead of four, so that it does not run at the arithmetic limit, where "nothing to gain" would also be right. The
@@ -55,5 +59,5 @@ python simulate.py SIM        # without a GPU: made-up stamps of the same cases,
 ```
 
 `simulate.py` follows a timeline written by hand. Right answers on it show that the questions and the tool fit together, and
-nothing about real kernels. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
+nothing about real kernels. The list of causes in the question uses the words of the tool, which helps the arm with the map. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
 a proof that it is right on kernels it has not seen.

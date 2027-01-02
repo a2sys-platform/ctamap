@@ -35,6 +35,23 @@ def diagnosis(maps) -> dict:
     return diagnose.diagnose(maps["map"], prev=maps.get("prev"), same=[maps["same"]])
 
 
+def compiler(m) -> str:
+    """What the compiler says about the builds without marks. Both arms get it: one needs no map for it."""
+    out = []
+    for name, k in m["perturbation"]["kernels"].items():
+        c = {f: v[0] for f, v in k["codegen"].items() if isinstance(v, list)}
+        spill = max(c.get("spill_stores") or 0, c.get("spill_loads") or 0)
+        out.append(
+            f"{name}: {c.get('regs')} registers, {spill} bytes spilled per thread"
+            + (
+                f"; wgmma instructions are serialized due to {c['wgmma_serialized']}"
+                if c.get("wgmma_serialized")
+                else ""
+            )
+        )
+    return "\n".join(out)
+
+
 def _table(t):
     return "\n".join(
         f"{n:<12} start {a:8.2f}  end {b:8.2f}  duration {b - a:7.2f} us"
@@ -51,6 +68,7 @@ def shown(folder, with_map: bool) -> str:
         + (src if with_map else strip_source(src).replace(" Every mark is one line that begins with CTAMAP_.", "")),
         "# Launches of the step, in the order of the host\n" + text["map"],
     ]
+    parts.append("# Messages of the compiler\n" + text["compiler"])
     if "prev" in maps:
         parts.append("# Launches of the version before the last change\n" + text["prev"])
     parts.append(

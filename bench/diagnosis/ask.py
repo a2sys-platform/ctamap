@@ -39,6 +39,13 @@ def question(shown: str, phases) -> str:
 
 
 def ask(text: str, model: str) -> dict:
+    try:
+        return _ask(text, model)
+    except subprocess.TimeoutExpired:
+        return {"said": None, "error": "no answer in 15 minutes"}
+
+
+def _ask(text: str, model: str) -> dict:
     with tempfile.TemporaryDirectory() as empty:
         p = subprocess.run(
             [
@@ -75,7 +82,7 @@ def ask(text: str, model: str) -> dict:
 def table(rows) -> dict:
     out = {}
     for arm in sorted({r["arm"] for r in rows}):
-        mine = [r for r in rows if r["arm"] == arm and r.get("said")]
+        mine = [r for r in rows if r["arm"] == arm]  # no answer counts as a wrong one
         n = len(mine)
         per = {
             c: f"{sum(r['score']['right'] for r in mine if r['case'] == c)}/{sum(r['case'] == c for r in mine)}"
@@ -92,7 +99,7 @@ def table(rows) -> dict:
         bad = sum(r["score"]["certain_and_wrong"] for r in mine)
         out[arm] = {
             "answers": n,
-            "no_answer": sum(r["arm"] == arm for r in rows) - n,
+            "no_answer": sum(not r.get("said") for r in mine),
             **share,
             "certain_and_wrong": bad,
             "per_case": per,
@@ -127,8 +134,7 @@ def main():
             "arm": arm,
             **ask(question(material.shown(Path(a.material) / c / str(r), arm == "map"), arm == "map"), a.model),
         }
-        if row.get("said"):
-            row["score"] = score.score(cases.CASES[c], row["said"])
+        row["score"] = score.score(cases.CASES[c], row["said"] or {})
         return row
 
     with ThreadPoolExecutor(a.jobs) as pool:

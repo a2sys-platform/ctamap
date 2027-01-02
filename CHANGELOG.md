@@ -9,7 +9,7 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 - **`ctamap diagnose`** (#40): for each large piece of the path, where it is, work or waiting, on whom, the floor, and what kind of
   change fits, each with its evidence, and `unknown` where the map cannot tell. `Slot(needs=...)` and a measured peak give the floor.
   `--vs` says whether the last change only moved the time. `diff`, `diagnose` and `store` take two maps of one version as the noise limit;
-  storing the same version and key again keeps both maps. `check-kernel --build` keeps the compiler's message about serialized wgmma.
+  storing the same version and key again keeps both maps (`--replace` drops the old ones). `check-kernel --build` keeps the compiler's message about serialized wgmma.
   What a block does before its dependency wait now counts as its work, not as a slow handoff. Benchmark with known answers:
   `bench/diagnosis`.
 - **One writer per block is the default** (#38), as in µSmith's map: start, end of wait, and the timer at the end of each

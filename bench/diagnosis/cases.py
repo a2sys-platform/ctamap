@@ -81,7 +81,8 @@ CASES = {
     "c09": _case(dict(slope=26.0), "uneven_blocks", "blend", ("mix",), ("share_work_evenly",)),
     "c10": _case(
         dict(embed=12.0, prep=20.0, fused=1),
-        ("exposed_by_the_last_change", "work_behind_a_wait"),  # both are true: what changed, and what is wrong now
+        # all are true: what changed, and what is wrong now. ``started_late`` is the tool's word, readers do not have it
+        ("exposed_by_the_last_change", "work_behind_a_wait", "started_late"),
         "scale",
         ("prep",),
         ("do_it_before_the_wait",),
@@ -188,7 +189,7 @@ def launches(q, count):
             (
                 "blend",
                 SM,
-                256,
+                128,  # with all registers in use two such blocks fit on an SM; of 256 threads only one would
                 1,
                 True,
                 {"entries": count["table"], "rounds": count["mix"], "slope": count["slope"], "nap": q["nap_ns"]},

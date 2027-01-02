@@ -72,6 +72,7 @@ def segment_json(s, names: Sequence[str]) -> dict:
             **({"producer": [names[s.producer[0]], s.producer[1]]} if s.producer else {}),
             **({"wait_producer": _us(s.wait_producer)} if s.wait_producer else {}),
             **({"phase": s.phase} if s.phase else {}),
+            **({"warp": s.warp} if s.warp is not None else {}),
             **({"on": s.on} if s.kind == "wait" else {}),
             **({"doing": s.doing} if s.doing else {}),
             **({"inner": [[p, _us(ns), n, on] for p, ns, n, on in s.inner]} if s.inner else {}),
@@ -132,6 +133,9 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
                 nd["issue_phases"] = st.issue_phases[j]
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
+            if "sent" in sl.phases:  # when the last block that recorded it had sent its data
+                k = sl.all_phases.index("sent")
+                nd["last_sent_us"] = _us(max((w.t[k] for x in cs for w in x.warps if k < len(w.t) and w.t[k] is not None), default=None))
             waits = waits_of(sl)
             if waits:
                 nd["cta_wait_us"] = {str(x.cta): us for x in cs if (us := _us(marked_wait(x, sl, waits)))}

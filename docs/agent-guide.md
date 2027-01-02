@@ -95,10 +95,10 @@ agents use the text commands above (and their `--json`), not screenshots.
 One block per piece of the critical path, the largest first. Take its lines in this order:
 
 1. **work or wait.** A piece is named after the launch that holds the path: if `b` waits for `a`, the piece is `a`'s. Waiting is never cured in the kernel that waits. Go to whom the line names.
-2. **cause.** It is stated only if a measurement shows it: the times of the blocks, the compiler's messages, or a floor that is
-   reached. `unknown` is an answer: the map shows where the time is, and why it takes so long is not in the map. Read the source
-   of that phase, or do what `not known` says, before you choose a change. `also:` names causes that are real but not shown to
-   matter as much.
+2. **cause.** Without a word before it, the times in the map show it. `likely:` something real was seen, but how much time it costs
+   was not measured (a message of the compiler, blocks that share an SM). `possible:` it depends on a question that only the
+   source answers, and the line names the question. `unknown` is an answer too: the map shows where the time is, and not why.
+   Read the source of that phase, or do what `not known` says, before you choose a change. `also:` names further causes.
 3. **floor.** At the floor there is nothing to gain from faster code. Without `Slot(needs={"bytes": ...})` and a peak rate
    (`--peak-gbs`, measured on that GPU, or `meta.peak`) the floor is unknown, which is not the same as far away.
 4. **change.** Each line says what kind of change fits and, if the map shows it, how much it can save at most. A condition in it
@@ -107,7 +107,7 @@ One block per piece of the critical path, the largest first. Take its lines in t
    below the noise of one version are not listed. The noise needs the same version mapped twice (`--same`); `ctamap store` keeps
    both maps and `diagnose --root --key` uses them.
 
-Say a cause as certain only if its `evidence` line is there. The unmarked step time decides whether a change is kept.
+Call a cause certain only if it has no `likely:` or `possible:`, or after you have settled the open question yourself. The unmarked step time decides whether a change is kept.
 
 ## Reading `summary`
 

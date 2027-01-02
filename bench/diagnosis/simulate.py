@@ -139,7 +139,7 @@ def simulate(q, seed=0):
         cases.graph(q),
         perturbation={"kernels": {k: {"codegen": c} for k, c in code.items()}},
         cupti={k: (synth.BASE + int(a * 1000), synth.BASE + int(b * 1000)) for k, (a, b) in times.items()},
-        meta={"peak": {"bytes_per_s": PEAK, "source": "measured"}},
+        meta={"peak": {"bytes_per_s": PEAK, "source": "measured (a plain copy)"}},
     )
     return m, times
 
@@ -163,6 +163,7 @@ def main(out, repeats=3):
                     count["project"] = round(q["project"] * 12)
                     text[k] = cases.launch_text(q, count)
             del times["same"], text["same"]
+            text["compiler"] = material.compiler(maps["map"])
             material.save(Path(out) / name / str(r), maps, times, text)
 
 

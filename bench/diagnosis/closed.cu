@@ -8,6 +8,11 @@ extern "C" __global__ void __launch_bounds__(256) vendor(float* x, int n, int ro
   for (int i = 0; i < rounds; ++i) v = fmaf(v, .999f, .001f);
   x[(blockIdx.x * blockDim.x + threadIdx.x) % n] = v;
 }
+// For the memory's bandwidth, and nothing else of the benchmark: 16 bytes read and 16 written for each of n elements.
+struct alignas(16) Four { float v[4]; };
+extern "C" __global__ void __launch_bounds__(256) copy(const Four* a, Four* c, long long n) {
+  for (long long i = blockIdx.x * 256ll + threadIdx.x; i < n; i += 256ll * gridDim.x) c[i] = a[i];
+}
 // answers number ns after it was sent
 extern "C" __global__ void other_gpu(const int* sent, int* reply, int number, int ns) {
   if (threadIdx.x) return;

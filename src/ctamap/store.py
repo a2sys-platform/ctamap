@@ -50,7 +50,7 @@ def summary(m: Mapping) -> dict:
 
 
 def store(root: str, version: str, key: str, m: Mapping, html: Optional[str] = None,
-          meta: Optional[Mapping] = None) -> dict:
+          meta: Optional[Mapping] = None, replace: bool = False) -> dict:
     """Write the map (and its page) under ``root/version/`` and append one index line; returns the entry. The stored
     map keeps its ``meta`` and gets ``meta.key`` / ``meta.version`` (so commands that read it name it); the index line
     carries the map's ``meta`` (plain values) merged with ``meta`` given here."""
@@ -60,7 +60,13 @@ def store(root: str, version: str, key: str, m: Mapping, html: Optional[str] = N
     d = os.path.join(root, v)
     os.makedirs(d, exist_ok=True)
     n = sum(1 for e in index(root) if e["key"] == key and e["version"] == version)
-    k = f"{k}~{n + 1}" if n else k  # a repeat of the version: both stay, their difference is the noise
+    k = f"{k}~{n + 1}" if n and not replace else k  # a repeat of the version: both stay, their difference is the noise
+    if replace and n:  # the maps of this version and key were wrong: only the new one counts from now on
+        entries = [e for e in index(root) if (e["key"], e["version"]) != (key, version)]
+        ip = os.path.join(root, INDEX)
+        with open(ip + ".tmp", "w") as f:
+            f.writelines(json.dumps(e, sort_keys=True) + "\n" for e in entries)
+        os.replace(ip + ".tmp", ip)
     path = os.path.join(d, f"{k}.json.gz")
     tmp = f"{path}.tmp{os.getpid()}"
     with gzip.open(tmp, "wt") as f:

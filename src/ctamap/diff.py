@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+from statistics import stdev
 from typing import Mapping, Optional, Sequence
 
 from .info import gpu_identity, gpu_label, issue_text, opaque, render_opaque_text
@@ -57,18 +58,20 @@ def segments(m: Mapping) -> dict[str, float]:
     return out
 
 
-def noise_of(maps: Sequence[Mapping]) -> Optional[dict]:
-    """How much the walked path differs between maps of the same version: {"span", "segments": {name: µs}, "any"}, each the
-    largest difference between two of them. ``any``: for a segment that none of them has. None with fewer than two maps."""
-    if len(maps) < 2:
+def noise_of(*versions: Sequence[Mapping]) -> Optional[dict]:
+    """How much two maps can differ with nothing changed. Each argument: the maps of one version; those with two or more count.
+    {"maps", "span", "segments": {name: µs}, "any"}: 2.8 standard deviations (the difference of two maps is larger in 1 of 20 cases).
+    With few maps the deviation of one segment is badly known, so none gets less than the mean (``any``) over all segments."""
+    groups = [g for g in versions if len(g) > 1]
+    if not groups:
         return None
-    per = [segments(x) for x in maps]
-    rows = {}
-    for k in set().union(*per):
-        v = [p.get(k, 0.0) for p in per]
-        rows[k] = round(max(v) - min(v), 3)
-    spans = [float(x.get("span_us") or 0.0) for x in maps]
-    return {"maps": len(maps), "span": round(max(spans) - min(spans), 3), "segments": rows, "any": max(rows.values(), default=0.0)}
+    paths = [[segments(x) for x in g] for g in groups]
+    names = set().union(*(p for g in paths for p in g))
+    dev = {k: [stdev([p.get(k, 0.0) for p in g]) for g in paths] for k in names}
+    mean = (sum(v * v for d in dev.values() for v in d) / max(len(names) * len(groups), 1)) ** .5
+    span = max(stdev([float(x.get("span_us") or 0.0) for x in g]) for g in groups)
+    return {"maps": sum(map(len, groups)), "span": round(2.8 * max(span, mean), 3), "any": round(2.8 * mean, 3),
+            "segments": {k: round(2.8 * max(*d, mean), 3) for k, d in dev.items()}}
 
 
 def segment_value(m: Mapping, segment: str) -> Optional[float]:
@@ -193,9 +196,9 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
         pa, pb = a.get(k), b.get(k)
         rows.append({"segment": k, "prev_us": pa, "cur_us": pb, "delta_us": round((pb or 0.0) - (pa or 0.0), 3),
                      "status": "gone" if pb is None else "new" if pa is None else "both"})
-    limits = [x for x in (noise_of([prev, *same_prev]), noise_of([cur, *same_cur])) if x]
-    for r in rows if limits else ():
-        r["noise_us"] = max(x["segments"].get(r["segment"], x["any"]) for x in limits)
+    noise = noise_of([prev, *same_prev], [cur, *same_cur])
+    for r in rows if noise else ():
+        r["noise_us"] = noise["segments"].get(r["segment"], noise["any"])
         r["moved"] = abs(r["delta_us"]) > r["noise_us"]
     rows.sort(key=lambda r: -abs(r["delta_us"]))
     tp, tc = prev.get("totals_us", {}), cur.get("totals_us", {})
@@ -211,7 +214,7 @@ def compare(prev: Mapping, cur: Mapping, top: int = 25, kernel: Optional[str] = 
                     "delta": round((cur.get("span_us") or 0.0) - (prev.get("span_us") or 0.0), 3)},
         "totals_delta_us": {k: round(tc.get(k, 0.0) - tp.get(k, 0.0), 3) for k in kinds},
         "by_kind_delta_us": dict(sorted(bk.items(), key=lambda kv: -sum(abs(v) for v in kv[1].values()))),
-        "noise": {"span_us": max(x["span"] for x in limits), "maps": sum(x["maps"] for x in limits)} if limits else None,
+        "noise": {"span_us": noise["span"], "maps": noise["maps"]} if noise else None,
         "segments": rows[:top] if top else rows,
         "n_segments": len(rows),
         "map_identity": scope,
@@ -257,8 +260,8 @@ def render_text(d: Mapping) -> str:
     sp = d["span_us"]
     lines = [f"walked path {sp['prev']} -> {sp['cur']} µs ({sp['delta']:+.2f})",
              "totals: " + ", ".join(f"{k} {v:+.2f}" for k, v in d["totals_delta_us"].items()),
-             (f"noise: two maps of one version differ by up to {d['noise']['span_us']} µs; a segment marked ~ moved by less than "
-              "it does within one version" if d.get("noise") else
+             (f"noise: from {d['noise']['maps']} maps of the same versions, the step moves by up to {d['noise']['span_us']} µs with nothing "
+              "changed; a segment marked ~ moved by less than its own noise" if d.get("noise") else
               "noise: not measured. Map one version twice to know which of these differences are real"),
              f"{'segment':<70} {'prev':>9} {'cur':>9} {'delta':>9}"]
     if conditions := d.get("changed_conditions"):

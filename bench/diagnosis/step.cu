@@ -50,10 +50,10 @@ extern "C" __global__ void __launch_bounds__(256) embed(float* x, int n, int rou
 }
 
 // Starts while embed runs. Waits until all blocks of embed have said that x is there. slope: how much more a later block mixes.
-extern "C" __global__ void __launch_bounds__(256) blend(const float* x, float* y, int n, int entries, int rounds, int slope, const int* ready, int goal, int nap,
+extern "C" __global__ void __launch_bounds__(128) blend(const float* x, float* y, int n, int entries, int rounds, int slope, const int* ready, int goal, int nap,
                                                         int* sent, const int* reply, int number CTAMAP_PARAM) {
   CTAMAP_START();
-  __shared__ float angle[256];
+  __shared__ float angle[128];
   let_next_start();
   if (threadIdx.x == 0)
     while (see(ready) < goal) rest(nap);
@@ -65,7 +65,7 @@ extern "C" __global__ void __launch_bounds__(256) blend(const float* x, float* y
   float v[LIVE];
   const int base = blockIdx.x * blockDim.x + threadIdx.x;
 #pragma unroll
-  for (int i = 0; i < LIVE; ++i) v[i] = x[(base + 977 * i) % n] * angle[(threadIdx.x + i) & 255];
+  for (int i = 0; i < LIVE; ++i) v[i] = x[(base + 977 * i) % n] * angle[(threadIdx.x + i) & 127];
   __syncthreads();
   CTAMAP_PHASE(fetch);
   const int mine = rounds + slope * (int)blockIdx.x / (int)gridDim.x;

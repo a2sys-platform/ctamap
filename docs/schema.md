@@ -45,6 +45,7 @@ Node:
 | `jobs` | role signature -> CTA ranges (`"0-7,9"`) for every CTA (Figure 13's rows) |
 | `warps` | `{cta: [[warp, role, t per phase or null...], ...]}` for the CTAs on the path and the last to end |
 | `writers` | the warps that recorded |
+| `last_sent_us` | nodes with a `sent` phase: when the last recorded block had sent |
 | `needs` | `bytes` and / or `flops` that the launch cannot avoid, as its slot says: the base of its floor |
 | `cta_wait_us` | `{cta: µs}`: marked waits of the CTA's last-ending writer after its release, for every CTA that has some |
 | `acc` | `{cta: [[warp, phase, total_us, count], ...]}`: accumulated phases (loop mode ACC) |
@@ -58,7 +59,7 @@ end before it starts when a CTA ended before its binding producer's last CTA (th
 `summary` counts them (`inverted_segments`).
 A `wait` segment has `phase` and `on` (`@self:<role>`, `@peers`, a launch, or null: not known), and for `@self` `doing`, the
 phase that role was in for most of it. A `handoff` with `phase` ended a wait inside the consumer. A `work` segment can have
-`inner` (`[[phase, µs, passes, on], ...]`: waits summed over a loop, counted as `wait` in every total), `maybe` (the same: waits that
+`warp` (the path went through this warp, which is not the one that ended last), `inner` (`[[phase, µs, passes, on], ...]`: waits summed over a loop, counted as `wait` in every total), `maybe` (the same: waits that
 are in this part of the CTA's work or in a part that is not on the path; counted as work) and `early` (producers
 that still worked when the launch was released and that no marked wait names). A node has `waits` as declared on its slot.
 
@@ -204,7 +205,8 @@ scope, execution pass, interval and clock alignment fields as `current` / `previ
 `groups` (with `--by`: `by`, `kernel`, `n`, `rows`: `key`, `prev_us`, `cur_us`, `delta_us` (on-span µs), `prev_work`,
 `cur_work`, `prev_producer_working`, `cur_producer_working`, `prev_launches`, `cur_launches`). `--kernel RE` keeps
 only the segments and `by_kind_delta_us` entries whose node name or kind matches. With more maps of one version (`--same`,
-`--same-prev`, or repeats in the store) `noise` (`span_us`, `maps`) is set, and each segment has `noise_us` and `moved`.
+`--same-prev`, or repeats in the store) `noise` (`span_us`, `maps`) is set, and each segment has `noise_us` and `moved`. The noise is
+2.8 standard deviations over the maps of one version: with nothing changed, about 1 of 20 segments moves by more.
 
 ## `ctamap.diagnose/1` - `ctamap diagnose --json`
 
@@ -218,6 +220,7 @@ only the segments and `by_kind_delta_us` entries whose node name or kind matches
 | `what` | `work`, `waiting`, or `unknown: work or waiting` (a launch without marks) |
 | `on_whom` | for a wait: the launch, role, GPU or SM it waits for; `unknown` if nothing says it |
 | `cause_id`, `cause`, `also` | the cause by rule, in words, and further ones that were seen. null: unknown. Ids: `hardware_limit`, `shared_sms`, `uneven_blocks`, `work_behind_a_wait`, `started_late`, `wgmma_serialized`, `registers_spilled`, `slow_producer`, `exposed_by_the_last_change`, `slow_handoff`, `slow_transfer`, `slow_peer`, `slow_role`, `no_free_slot`, `cannot_tell` |
+| `sure` | `shown` (by times in the map), `likely` (seen, its cost not measured), `possible` (the source has to decide); null without a cause |
 | `floor` | `us`, `why`, optional `limit`, `times_floor`; null: unknown |
 | `evidence`, `fits`, `unknown` | sentences: what shows it, which changes fit, what the map cannot tell |
 

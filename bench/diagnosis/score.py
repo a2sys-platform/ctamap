@@ -17,7 +17,7 @@ def score(case, said) -> dict:
     return {
         **got,
         "right": got["launch"] and got["cause"] and got["direction"],
-        "certain_and_wrong": not got["direction"] and said.get("certainty") == "certain",
+        "certain_and_wrong": not (got["launch"] and got["direction"]) and said.get("certainty") == "certain",
     }
 
 
@@ -47,5 +47,5 @@ def tool_says(d) -> dict:
         "phase": x["where"]["phase"],
         "cause": x["cause_id"],
         "direction": DIRECTION.get(x["cause_id"]),
-        "certainty": "certain" if x["cause_id"] else "guess",
+        "certainty": {"shown": "certain", "likely": "likely"}.get(x["sure"], "guess"),
     }

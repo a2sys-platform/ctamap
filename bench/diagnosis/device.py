@@ -39,7 +39,7 @@ class Gpu:
         marks = FORMS[form]
         key = (name, form, *d)
         if key not in self.made:
-            src = self.closed if name in ("vendor", "other_gpu") else self.src
+            src = self.closed if name in ("vendor", "other_gpu", "copy") else self.src
             self.made[key] = Kernel.build(src, name, marks is not None, defines=d + (marks or []))
         return self.made[key]
 
@@ -68,6 +68,7 @@ class Gpu:
             "embed_blend": lambda: [p["x"], p["y"], p["n"], i32(v["rounds"])],
             "scale": lambda: [p["y"], p["z"], p["n"], i32(v["entries"]), i32(v["rounds"])],
             "update": lambda: [ptr(self.a), ptr(self.b), ptr(self.c), u64(v["n"])],
+            "copy": lambda: [ptr(self.a), ptr(self.c), u64(v["n"])],
             "vendor": lambda: [p["z"], p["n"], i32(self.vendor_rounds)],
             "project": lambda: [ptr(self.tiles), ptr(self.out), i32(v["steps"])],
         }[name]()
@@ -133,7 +134,7 @@ class Gpu:
                 cases.graph(q),
                 cupti=times,
                 perturbation={"kernels": code},
-                meta={"peak": {"bytes_per_s": self.peak, "source": "measured"}},
+                meta={"peak": {"bytes_per_s": self.peak, "source": "measured (a plain copy)"}},
             )
         )
 
@@ -163,17 +164,19 @@ class Gpu:
         r["turn"] = slope("stats", "rounds", 2000, 12000, grid=cases.SM // 2)
         r["chain"] = slope("embed_blend", "rounds", 2000, 12000)
         for live in (48, 320):
-            r["mix", live] = slope(
-                "blend", "rounds", 20, 220, {**cases.NORMAL, "live": live}, entries=1, slope=0, nap=32
-            )
+            q = {**cases.NORMAL, "live": live}
+            r["mix", live] = slope("blend", "rounds", 20, 220, q, block=128, entries=1, slope=0, nap=32)
         r["project"] = slope("project", "steps", 200, 1200, block=128)
         r["project", 0] = slope("project", "steps", 200, 1200, {**cases.NORMAL, "plain": 0}, block=128)
         self.vendor_rounds = 2000
         a = self.one("vendor", cases.NORMAL, {})
         self.vendor_rounds = 12000
         r["vendor"] = (self.one("vendor", cases.NORMAL, {}) - a) / 10000
-        t = self.one("update", cases.NORMAL, {"n": ITEMS})
-        self.peak = cases.BYTES * ITEMS / t * 1e6
+        r["table"] = slope("blend", "entries", 2000, 12000, block=128, rounds=1, slope=0, nap=32)
+        # the bandwidth: not from ``update`` itself, which would then be at the limit however slow it is
+        self.peak = max(
+            32 * ITEMS / self.one("copy", cases.NORMAL, {"n": ITEMS}, grid) * 1e6 for grid in (132, 264, 528)
+        )
         return {**{str(k): v for k, v in r.items()}, "peak_gb_per_s": self.peak / 1e9}
 
     def count(self, q):
@@ -184,7 +187,7 @@ class Gpu:
         return {
             "embed": chain(q["embed"]),
             "after": chain(q["after"]),
-            "table": turn(q["table"]),
+            "table": max(1, round(q["table"] / r["table"])),
             "mix": max(1, mix(q["mix"])),
             "slope": mix(q["slope"]),
             "prep": turn(q["prep"]),

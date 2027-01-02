@@ -90,7 +90,7 @@ def test_store_keeps_repeats_and_they_give_the_noise(tmp_path, capsys):
     capsys.readouterr()
     assert main(["diagnose", "--root", root, "--key", "s", "--json"]) == 0
     g = json.loads(capsys.readouterr().out)["against"]
-    assert g["moved"] == [] and g["step_noise_us"] == 1.0
+    assert g["moved"] == [] and g["step_noise_us"] == pytest.approx(2.8 * 0.5 ** 0.5, abs=.01)
     main(["diff", "--root", root, "--key", "s"])
     assert " ~" in capsys.readouterr().out
 
@@ -100,7 +100,7 @@ def test_diff_says_when_the_noise_is_not_known():
     a, b = (make([k], {(0, 0): warp(0, 0, e, main=e - 100)}) for e in (20000, 30000))
     assert "noise: not measured" in diff_text(diff_maps(a, b))
     d = diff_maps(a, b, same_cur=[b])
-    assert all(r["moved"] for r in d["segments"] if r["delta_us"]) and "noise: two maps" in diff_text(d)
+    assert all(r["moved"] for r in d["segments"] if r["delta_us"]) and "noise: from 2 maps" in diff_text(d)
 
 
 def test_waiting_for_the_own_loader_points_at_the_loader():
@@ -128,3 +128,84 @@ def test_no_answer_reaches_the_reader(tmp_path):
             text = material.shown(tmp_path / name / "0", with_map)
             assert name not in text and "bench" not in text
             assert with_map or "CTAMAP" not in text and "ctamap" not in text
+
+
+def one(name, *phases, **kw):
+    return Slot(name, grid=(1,), phases=phases, **kw)
+
+
+def first(m, **kw):
+    return diagnose(m, **kw)["items"][0]
+
+
+def test_work_after_a_wait_is_no_cause_if_nothing_else_could_need_the_data():
+    m = make([one("a"), one("b", "mix")], {(0, 0): warp(0, 0, 10000), (1, 0): warp(1000, 10500, 30000, mix=29900)})
+    assert first(m)["cause_id"] is None
+    assert first(m, codegen={"b": {"spill_stores": [4000, 4000]}})["cause_id"] == "registers_spilled"
+    assert first(m, codegen={"b": {"spill_stores": [8, 8]}})["cause_id"] is None
+    m = make([one("a"), one("b", "table", "mix")], {(0, 0): warp(0, 0, 10000), (1, 0): warp(1000, 10500, 30000, table=25000, mix=29900)})
+    assert (first(m)["cause_id"], first(m)["sure"]) == ("work_behind_a_wait", "possible")
+
+
+def test_the_floor_is_the_one_of_the_whole_launch():
+    """The path takes the first 10 of 40 us of ``up``: a floor of 10 us does not put it at its limit."""
+    up = one("up", "store", "tail", needs={"bytes": 40_000_000})
+    down = one("down", "wait_t", "mix", waits={"wait_t": {"on": "up", "until": "store"}})
+    m = make([up, down], {(0, 0): warp(0, 0, 40000, store=10000, tail=39900), (1, 0): warp(500, 600, 45000, wait_t=10300, mix=44900)})
+    x = next(x for x in diagnose(m, peak={"bytes_per_s": 4e12})["items"] if x["where"]["launch"] == "up")
+    assert x["cause_id"] != "hardware_limit" and x["floor"] is None and any("whole launch took 40.0" in u for u in x["unknown"])
+
+
+@pytest.mark.parametrize("last_bytes, cause, floor", [(76_000_000, None, 76 / 4 + 3 * 2.5), (10_000_000, None, 10)])
+def test_layers_are_judged_together(last_bytes, cause, floor):
+    slots = [one(f"l{i}.k", "main", needs={"bytes": last_bytes if i == 3 else 10_000_000}) for i in range(4)]
+    m = make(slots, {(i, 0): warp(20000 * i, 20000 * i, 20000 * (i + 1), main=20000 * (i + 1) - 50) for i in range(4)})
+    x = first(m, peak={"bytes_per_s": 4e12})
+    assert x["launches"] == 4 and x["us"] == 80 and x["cause_id"] == cause and x["floor"]["us"] == pytest.approx(floor, abs=.01)
+
+
+def test_a_block_that_was_there_in_time_did_not_start_late():
+    m = make([one("a"), one("b", "prep", "mix")], {(0, 0): warp(0, 0, 5000), (1, 0): warp(500, 15100, 20000, prep=15000, mix=19900)})
+    d = diagnose(m)
+    assert d["items"][0]["cause_id"] is None and "started only after" not in render_text(d)
+
+
+def test_a_kernel_that_got_slower_was_not_hidden():
+    def step(a, b, name="b"):
+        return make([one("l0.a", "x"), one(name, "y")], {(0, 0): warp(0, 0, a, x=a - 50), (1, 0): warp(a + 500, a + 500, a + 500 + b, y=a + 450 + b)})
+    assert first(step(10000, 35000), prev=step(30000, 20000))["cause_id"] is None
+    assert first(step(10000, 35000, "l0.b"), prev=step(30000, 2000, "l0.b"))["cause_id"] == "exposed_by_the_last_change"
+
+
+def test_the_phase_is_the_one_of_the_warp_that_published():
+    up = Slot("up", grid=(1,), warps=2, phases=("calc", "store", "load"), roles=("comp", "loader"))
+    down = one("down", "wait_t", "mix", waits={"wait_t": {"on": "up", "until": "store"}})
+    m = make([up, down], {(0, 0): {0: {**warp(0, 0, 6500, calc=5500, store=6000), "role": 0}, 1: {**warp(0, 0, 9000, load=8900), "role": 1}},
+                          (1, 0): warp(500, 600, 12000, wait_t=6200, mix=11900)})
+    assert first(m)["where"]["phase"] == "calc"
+
+
+def test_an_exchange_says_if_the_own_data_left_late():
+    k = Slot("ar", grid=(2,), phases=("sent", "received", "mix"))
+    m = make([k], {(0, 0): warp(0, 0, 25000, sent=1000, received=22000, mix=24900), (0, 1): warp(0, 0, 24000, sent=20000, received=22000, mix=23900)})
+    x = first(m)
+    assert x["sure"] == "likely" and "19.0 µs of it passed before" in x["evidence"][0]
+
+
+def test_a_wait_that_no_edge_explains_is_a_wait():
+    m = make([one("a", "prep", "mix")], {(0, 0): warp(0, 20000, 30000, prep=1000, mix=29900)}, Graph(["a"]))
+    assert segments(m) == {"work a": 11, "wait a (waited on ?)": 19}
+
+
+def test_what_is_published_before_the_own_wait_is_work():
+    c = one("c", "wait_t", "mix", waits={"wait_t": {"on": "up", "until": "prep"}})
+    m = make([one("p"), one("up", "prep", "mix"), c], {(0, 0): warp(0, 0, 2000), (1, 0): warp(2500, 12000, 13000, prep=10000, mix=12900),
+                                                     (2, 0): warp(3000, 3100, 40000, wait_t=10300, mix=39900)})
+    assert segments(m)["work up"] == 7.5 and segments(m)["handoff p -> up"] == .5
+
+
+def test_replace_drops_the_repeats(tmp_path):
+    k = one("k", "main")
+    for replace in (False, False, True):
+        store.store(str(tmp_path), "v", "s", make([k], {(0, 0): warp(0, 0, 20000)}), replace=replace)
+    assert [e["map"] for e in store.index(str(tmp_path))] == ["v/s.json.gz"]

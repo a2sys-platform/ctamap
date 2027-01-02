@@ -305,7 +305,7 @@ def cmd_export(a) -> int:
 def cmd_diagnose(a) -> int:
     from . import diagnose, store
 
-    prev, same, same_prev = None, [mapjson.load(x) for x in a.same], []
+    prev, same, same_prev = None, [mapjson.load(x) for x in a.same], [mapjson.load(x) for x in a.same_prev]
     if a.root:
         e = store.latest(a.root, a.key, a.version)
         if e is None:
@@ -313,13 +313,14 @@ def cmd_diagnose(a) -> int:
         m = store.load(a.root, e)
         same += [store.load(a.root, x) for x in store.repeats(a.root, e)]
         if p := store.previous(a.root, a.key, e["version"]):
-            prev, same_prev = store.load(a.root, p), [store.load(a.root, x) for x in store.repeats(a.root, p)]
+            prev = store.load(a.root, p)
+            same_prev += [store.load(a.root, x) for x in store.repeats(a.root, p)]
     elif a.map:
         m = mapjson.load(a.map)
     else:
         raise SystemExit("diagnose: a map file, or --root/--key")
     if a.vs:
-        prev, same_prev = mapjson.load(a.vs), []
+        prev = mapjson.load(a.vs)
     peak = {**({"bytes_per_s": a.peak_gbs * 1e9} if a.peak_gbs else {}), **({"flops_per_s": a.peak_tflops * 1e12} if a.peak_tflops
                                                                               else {})}
     build: dict = {}
@@ -371,7 +372,7 @@ def cmd_store(a) -> int:
     from .view import render_html
 
     m = mapjson.load(a.map)
-    e = store.store(a.root, a.version, a.key, m, render_html(m, title=f"{a.key} {a.version}"))
+    e = store.store(a.root, a.version, a.key, m, render_html(m, title=f"{a.key} {a.version}"), replace=a.replace)
     print(json.dumps(e))
     return 0
 
@@ -509,6 +510,7 @@ def main(argv=None) -> int:
     p.add_argument("--version")
     p.add_argument("--vs", metavar="PREV", help="the map of the version before: what moved, and what came back elsewhere")
     p.add_argument("--same", action="append", default=[], metavar="MAP", help="this version mapped again: gives the noise limit")
+    p.add_argument("--same-prev", action="append", default=[], metavar="MAP", help="the version before mapped again")
     p.add_argument("--peak-gbs", type=float, help="measured memory bandwidth in GB/s, for the floor of Slot(needs=...)")
     p.add_argument("--peak-tflops", type=float, help="measured peak arithmetic rate in TFLOP/s, likewise")
     p.add_argument("--build", action="append", default=[], metavar="JSON", help="output of check-kernel --build --json: compiler messages")
@@ -533,6 +535,7 @@ def main(argv=None) -> int:
     p.add_argument("--root", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--key", required=True)
+    p.add_argument("--replace", action="store_true", help="drop the maps kept for this version and key (default: keep them as repeats)")
     p.set_defaults(fn=cmd_store)
     p = sub.add_parser("propose", help="record a proposal: the segment it cuts and the target length")
     p.add_argument("--root", required=True)

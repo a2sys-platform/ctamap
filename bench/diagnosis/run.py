@@ -10,12 +10,47 @@ import material
 import tool
 
 
+def problems(name, g, q, m):
+    """Why this map does not hold the fault that the case is about. Read from block times, not from ``ctamap diagnose``."""
+    out, r = [], g.rate
+    ctas = {n["name"]: n["ctas"] for n in m["nodes"]}
+    begin, end = ({k: f(c[i] for c in v) for k, v in ctas.items()} for f, i in ((min, 2), (max, 5)))
+    if not q["fused"]:
+        if begin["blend"] > end["embed"] - 0.5 * q["embed"]:
+            out.append("blend did not start while embed ran")
+        if begin["scale"] > end["blend"] - 0.5 * q["mix"]:
+            out.append("scale did not start while blend ran")
+    path = {}
+    for s in m["path"]:
+        path[s["node"]] = path.get(s["node"], 0.0) + s["end"] - s["start"]
+    top, want = max(path, key=path.get), cases.CASES[name]["launch"]
+    if top != want:
+        out.append(
+            f"the largest part of the path is {top} ({path[top]:.1f} us), not {want} ({path.get(want, 0):.1f} us)"
+        )
+    code = m["perturbation"]["kernels"]
+    if name == "c01":
+        slower = r["project", 0] / r["project"]
+        if slower < 1.3 or not code["project"]["codegen"].get("wgmma_serialized"):
+            out.append(f"not serialized, or it costs little: {slower:.2f} times the good build")
+    if name == "c02":
+        slower = (r["mix", 320] / 320) / (r["mix", 48] / 48)
+        if slower < 1.3 or not (code["blend"]["codegen"].get("spill_stores") or [0])[0]:
+            out.append(f"not spilled, or it costs little: {slower:.2f} times the time per value of the good build")
+    if name == "c04":
+        beside = {c[1] for c in ctas["stats"]}
+        n = sum(c[1] in beside for c in ctas["blend"])
+        if not 8 <= n <= cases.SM - 8:
+            out.append(f"{n} of {cases.SM} blocks of blend sit beside stats")
+    return out
+
+
 def main(out, repeats=3):
     out = Path(out)
     (out / "maps").mkdir(parents=True, exist_ok=True)
     g = device.Gpu()
     print(json.dumps(g.calibrate(), indent=1), flush=True)
-    faults = {}
+    faults, bad = {}, {}
     for name in cases.CASES:
         for r in range(repeats):
             now, before = cases.quantities(name, r)
@@ -28,6 +63,9 @@ def main(out, repeats=3):
             if before:
                 maps["prev"], times["prev"] = g.map(before, g.count(before)), g.step(before, g.count(before), "normal")
                 text["prev"] = cases.launch_text(before, g.count(before))
+            text["compiler"] = material.compiler(maps["map"])
+            if why := problems(name, g, now, maps["map"]):
+                bad[f"{name} {r}"] = why
             zero = {k: min(a for a, _ in t.values()) for k, t in times.items()}
             material.save(
                 out / "maps" / name / str(r),
@@ -44,6 +82,8 @@ def main(out, repeats=3):
             for k, v in code.items()
         }
         print(name, maps["map"]["span_us"], json.dumps(faults[name]), flush=True)
+    (out / "problems.json").write_text(json.dumps(bad, indent=1))
+    print("cases without their fault:", json.dumps(bad, indent=1))
     (out / "code.json").write_text(json.dumps(faults, indent=1))
     (out / "project.log").write_text("\n".join(k.log for key, k in g.made.items() if key[0] in ("project", "blend")))
     tool.main(out / "maps", out / "tool.json")
