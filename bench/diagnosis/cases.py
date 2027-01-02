@@ -175,10 +175,6 @@ def graph(q):
     return g
 
 
-    120 << 10
-)  # bytes of shared memory: two blocks of ``blend`` do not fit on one SM. Without it a few did, and ran slower
-
-
 def launches(q, count):
     """What the host does: (launch, grid, block, stream, started early, {argument: value}). ``count``: quantity -> loop count."""
     rows = [("stats", SM // 2, 256, 2, False, {"rounds": count["stats"]})]
