@@ -2,10 +2,16 @@
 
 All notable changes are listed here. Versions follow semantic versioning; schemas are versioned separately
 (`ctamap.map/1`, `ctamap.summary/1`, `ctamap.launch/1`, `ctamap.diff/1`, `ctamap.check/1`, `ctamap.raw/1`, `ctamap.launches/1`, `ctamap.path/1`, `ctamap.ctas/1`,
-`ctamap.phases/1`, `ctamap.comm/1`, `ctamap.pair/1`).
+`ctamap.phases/1`, `ctamap.comm/1`, `ctamap.pair/1`, `ctamap.diagnose/1`).
 
 ## Unreleased (branch comm-handoff)
 
+- **`ctamap diagnose`** (#40): for each large piece of the path, where it is, work or waiting, on whom, the floor, and what kind of
+  change fits, each with its evidence, and `unknown` where the map cannot tell. `Slot(needs=...)` and a measured peak give the floor.
+  `--vs` says whether the last change only moved the time. `diff`, `diagnose` and `store` take two maps of one version as the noise limit;
+  storing the same version and key again keeps both maps. `check-kernel --build` keeps the compiler's message about serialized wgmma.
+  What a block does before its dependency wait now counts as its work, not as a slow handoff. Benchmark with known answers:
+  `bench/diagnosis`.
 - **One writer per block is the default** (#38), as in µSmith's map: start, end of wait, and the timer at the end of each
   phase. `CTAMAP_WRITERS=0,8` / `Slot(writers=(0, 8))` choose the warps, one per role; `summary` names them, and a record
   written by another warp is refused. Before, warps 0 to 3 recorded: `CTAMAP_WARPS=4` and `Slot(warps=4)` bring that back.

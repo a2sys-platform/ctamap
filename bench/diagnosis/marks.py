@@ -1,12 +1,14 @@
-"""The marks themselves, on a GPU.   python marks.py OUT
+"""The marks themselves, on a GPU.   python marks.py OUT [BUILD.py ...]
 
 1. Truth: a known delay goes into the producer, one named phase or the other GPU, in all blocks or in one. ``reader`` gets the
    map alone and names the place that grew most against maps without a delay.
 2. Cost: the kernels of ``step.cu`` in four builds, one after the other in an order that is new in every round."""
 
+import importlib.util
 import json
 import random
 import sys
+import traceback
 from pathlib import Path
 from statistics import median
 
@@ -148,6 +150,21 @@ def truth(g):
     }
 
 
+def changes(got):
+    """{form: [{name: us} per round]} -> per name the change against the first form in the same round, in percent."""
+    out, (base, *forms) = {}, list(got)
+    for name in got[base][0]:
+        out[name] = {f"{base}_us": round(median(x[name] for x in got[base]), 2)}
+        for form in forms:
+            each = sorted(100 * (x[name] / b[name] - 1) for x, b in zip(got[form], got[base]))
+            n = len(each)
+            out[name][form] = {
+                "pct": round(median(each), 2),
+                "middle_half": [round(each[n // 4], 2), round(each[n - 1 - n // 4], 2)],
+            }
+    return out
+
+
 def cost(g):
     """Kernel times and the step's time in each build, as change against the normal build of the same round."""
     q = {**cases.NORMAL, "embed": 15.0, "mix": 12.0, "work": 8.0, "update": 20.0, "project": 15.0}
@@ -161,25 +178,49 @@ def cost(g):
                 got[form].append(
                     {**row, "step": (max(b for _, b in t.values()) - min(a for a, _ in t.values())) / 1000}
                 )
-    out = {}
-    for name in got["normal"][0]:
-        out[name] = {"normal_us": round(median(x[name] for x in got["normal"]), 2)}
-        for form in device.FORMS:
-            each = sorted(100 * (x[name] / b[name] - 1) for x, b in zip(got[form], got["normal"]))
-            if form != "normal":
-                out[name][form] = {
-                    "pct": round(median(each), 2),
-                    "middle_half": [round(each[len(each) // 4], 2), round(each[-len(each) // 4 - 1], 2)],
-                }
-    return {"rounds": ROUNDS, "kernels": out}
+    return {"rounds": ROUNDS, "kernels": changes(got)}
+
+
+def cost_of(path):
+    """The same for kernels of an engine. ``path``: a Python file with forms() (the first one without marks), cases(), run(case, form) ->
+    {"kernel_us": {name: us}, "step_us"?, "out": a number over the result} and, if it likes, code(case)."""
+    sys.path.insert(0, str(Path(path).resolve().parent))
+    spec = importlib.util.spec_from_file_location("given", path)
+    given = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(given)
+    forms, pick, out = given.forms(), random.Random(3), {}
+    for case in given.cases():
+        got, prints = {f: [] for f in forms}, set()
+        for r in range(ROUNDS + 3):
+            for form in pick.sample(forms, len(forms)):
+                one = given.run(case, form)
+                prints.add(one["out"])
+                if r >= 3:
+                    got[form].append({**one["kernel_us"], **({"step": one["step_us"]} if one.get("step_us") else {})})
+        out[case] = {
+            "same results": len(prints) == 1,
+            "times": changes(got),
+            "code": given.code(case) if hasattr(given, "code") else None,
+        }
+    return out
 
 
 if __name__ == "__main__":
-    g = device.Gpu()
-    g.calibrate()
-    done = {}
-    for part in (truth, cost):
-        done[part.__name__] = part(g)
-        print(json.dumps({part.__name__: done[part.__name__]}, indent=1), flush=True)
-        Path(sys.argv[1]).mkdir(parents=True, exist_ok=True)
-        (Path(sys.argv[1]) / "marks.json").write_text(json.dumps(done, indent=1))
+    out, built = Path(sys.argv[1]), sys.argv[2:]
+    out.mkdir(parents=True, exist_ok=True)
+    done, g = {}, None
+    for name, part in (
+        ("truth", lambda: truth(g)),
+        ("cost", lambda: cost(g)),
+        *((p, lambda p=p: cost_of(p)) for p in built),
+    ):
+        try:
+            if g is None:
+                g = device.Gpu()
+                g.calibrate()
+            done[name] = part()
+        except Exception:  # the other parts still run
+            done[name] = {"broken": traceback.format_exc()[-3000:]}
+        print(json.dumps({name: done[name]}, indent=1), flush=True)
+        (out / "marks.json").write_text(json.dumps(done, indent=1))
+    sys.exit(any("broken" in v for v in done.values()))

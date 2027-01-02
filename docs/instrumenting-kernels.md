@@ -274,6 +274,14 @@ With several recorded warps the one that ended last decides. Waits of the others
 A launch whose `waited` mark comes more than 1 µs before its producer's end did not wait for all of it. What it did before
 that end is on the path as its work, and the path then goes on in a block of the producer that ran at the release. If no wait phase names that producer, `summary` lists the launch under `early_release`.
 
+## How short a kernel can get
+
+`Slot(needs={"bytes": B, "flops": F})` declares what a launch cannot avoid: bytes that must come from or go to the GPU's
+memory, and floating-point operations. With a peak rate, `ctamap diagnose` gives the floor and says when there is nothing left to
+gain. Measure the rate on the same GPU, with a long run of a plain copy or product, and give it as `--peak-gbs` / `--peak-tflops` or in
+`meta.peak` (`bytes_per_s`, `flops_per_s`, `source`). Count only what the algorithm needs: if the kernel reads something twice, the second
+read does not belong to the floor.
+
 ## Communication kernels
 
 A kernel that sends to other GPUs and waits for their data (all-reduce, all-gather, send / receive, a fused kernel
