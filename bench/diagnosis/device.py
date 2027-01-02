@@ -107,7 +107,6 @@ class Gpu:
                 (block,),
                 self.args(name, values) + stamp,
                 self.streams[stream].cuda_stream,
-                smem=cases.ONE_PER_SM if name == "blend" else 0,
                 pdl=early,
             )
         _ck(

@@ -299,3 +299,12 @@ def test_two_blocks_of_one_launch_on_an_sm_are_not_uneven_work():
         r["warps"][0]["phases"] = {names.index("mix"): r["warps"][0]["end"] - 50}
     x = first(build_map(lay, synth.ctamap1(lay, rows), Graph(["k"])))
     assert x["cause_id"] == "stacked_blocks" and x["sure"] == "likely" and x["also"] == [] and x["floor"]["us"] == 37
+
+
+def test_an_early_launch_that_did_not_start_early_is_named():
+    """Seen on an H100: a kernel with 120 KB of shared memory does not start on an SM where one without it runs."""
+    g = Graph(["a", "b"])
+    g.edge("a", "b", "programmatic")
+    for start, late in ((21000, True), (2000, False)):
+        m = make([one("a", "x"), one("b", "mix")], {(0, 0): warp(0, 0, 20000, x=19900), (1, 0): warp(start, 21100, 60000, mix=59900)}, g)
+        assert ("launched to start beside a" in " ".join(first(m)["evidence"])) == late

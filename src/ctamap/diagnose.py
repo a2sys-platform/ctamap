@@ -312,6 +312,17 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
             )
         else:
             f.evidence.append(f"{names} runs before the wait for {prod} and was still not done when {prod} had ended")
+    for src, dst, *kind in m.get("edges", []):
+        made = next((n["ctas"] for n in m["nodes"] if n["name"] == src), [])
+        if dst == name and kind == ["programmatic"] and made:
+            if median(x[2] for x in node["ctas"]) >= median(x[5] for x in made):
+                f.evidence.append(
+                    f"{name} was launched to start beside {src}, and most of its blocks started after those of {src} had ended"
+                )
+                f.unknown.append(
+                    f"why it could not start beside {src}: {src} let it go late, or the SMs had no room (registers, shared memory, or "
+                    "another division between shared memory and cache)"
+                )
     # what the compiler said
     if normal("wgmma_serialized"):
         f.add(

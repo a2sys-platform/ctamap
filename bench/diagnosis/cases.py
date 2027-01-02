@@ -175,7 +175,6 @@ def graph(q):
     return g
 
 
-ONE_PER_SM = (
     120 << 10
 )  # bytes of shared memory: two blocks of ``blend`` do not fit on one SM. Without it a few did, and ran slower
 
@@ -212,7 +211,6 @@ def launch_text(q, count):
         out.append(
             f"{name}: grid {grid}, block {block}, stream {stream}"
             + (", programmatic dependent launch" if early else "")
-            + (f", {ONE_PER_SM >> 10} KB of shared memory" if name == "blend" else "")
             + "".join(f", {k}={v}" for k, v in args.items())
         )
     return "\n".join(out) + ("\nbuild of blend: -DLIVE=%d; build of project: -DPLAIN=%d" % (q["live"], q["plain"]))
