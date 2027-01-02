@@ -111,8 +111,8 @@
 #else
 #define CTAMAP_REC_MAGIC_ (CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC)
 #endif
-#ifndef CTAMAP_LOOPS  // ACC marks: 0 none, 1 with the ordered timer (a load from memory each), 2 with the timer as it is at that point
-#define CTAMAP_LOOPS 1
+#ifndef CTAMAP_LOOPS  // ACC marks in loops: 0 none; 1 every one with the ordered timer; 2 those of waits (wait_*) with the plain timer
+#define CTAMAP_LOOPS 2
 #endif
 #ifndef CTAMAP_ENDS_ONLY  // 1: no START and no WAITED timer, for measuring what those two cost; the records are not maps
 #define CTAMAP_ENDS_ONLY 0
@@ -203,16 +203,17 @@ __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 
   return t;
 }
 __device__ __forceinline__ long long now(long long* buf) { return ordered_now(buf); }
-// the clock of the ACC marks
+// The clock of an ACC mark. The ordered timer loads from memory first, in every pass: a pipelined GEMM took 54 to 65 % longer.
+// A wait ends when a polled value has come and the branch on it is taken, so the plain timer behind it is late enough.
+__device__ constexpr bool is_wait(const char* s) { return s[0] == 'w' && s[1] == 'a' && s[2] == 'i' && s[3] == 't' && s[4] == '_'; }
+template <bool kPlain>
 __device__ __forceinline__ long long loop_now(long long* buf) {
-#if CTAMAP_LOOPS == 2
-  long long t;
-  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)::"memory");
-  return t;
-#else
-  return now(buf);
-#endif
+  if constexpr (!kPlain) return now(buf);
+  long long g;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g) :: "memory");
+  return g;
 }
+#define CTAMAP_LOOP_CLOCK_(name) ctamap::loop_now<CTAMAP_LOOPS == 2 && ctamap::is_wait(#name)>(ctamap_buf)
 __device__ __forceinline__ long long clk() {
   long long t;
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t));
@@ -476,8 +477,8 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
   } while (0)
 // ACC_BEGIN and ACC_END of a name must pair up on every pass (a BEGIN without its END leaves the sum undefined)
 #if CTAMAP_LOOPS
-#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::loop_now(ctamap_buf)))
-#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::loop_now(ctamap_buf)))
+#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), CTAMAP_LOOP_CLOCK_(name)))
+#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), CTAMAP_LOOP_CLOCK_(name)))
 #else
 #define CTAMAP_ACC_BEGIN(name) ((void)0)
 #define CTAMAP_ACC_END(name) ((void)0)

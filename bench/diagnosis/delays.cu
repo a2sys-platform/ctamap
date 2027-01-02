@@ -1,9 +1,10 @@
 // Kernels for the truth test of marks.py. One place at a time is late by a known length.
 //   make    the producer
-//   work    the kernel with marks: load, compute, sent, received, store. One named phase can be late
+//   work    the kernel with marks: load, compute, turns, sent, received, store. One named phase can be late. In turns, warp 0 waits
+//           ten times for another warp
 //   peer    plays the other GPU: sees the flag of block 0 of work, waits as long as it is told, answers. Runs on another stream
 #include <ctamap/ctamap.cuh>
-CTAMAP_PHASES(load, compute, sent, received, store);
+CTAMAP_PHASES(load, compute, wait_turn, turns, sent, received, store);
 
 __device__ __forceinline__ unsigned long long now() { unsigned long long t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); return t; }
 __device__ __forceinline__ void spin(int ns) { if (ns > 0) { const unsigned long long t = now(); while (now() - t < (unsigned long long)ns) {} } }
@@ -17,7 +18,7 @@ extern "C" __global__ void make(float* x, int n, int late) {
   asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
 }
 
-// where: 0 load, 1 compute, 2 store. only: the one block that is late, -1: all
+// where: 0 load, 1 compute, 2 store, 3 the other warp in each of its turns. only: the one block that is late, -1: all
 extern "C" __global__ void __launch_bounds__(256) work(const float* x, float* y, int n, int iters, int* sent_flag, const int* reply, int round, int where, int late, int only CTAMAP_PARAM) {
   CTAMAP_START();
   __shared__ float tile[2048];
@@ -34,6 +35,17 @@ extern "C" __global__ void __launch_bounds__(256) work(const float* x, float* y,
   if (where == 1) spin(mine);
   __syncthreads();
   CTAMAP_PHASE(compute);
+  __shared__ int turn;
+  if (threadIdx.x == 0) turn = 0;
+  __syncthreads();
+  for (int pass = 1; pass <= 10; ++pass) {
+    if (threadIdx.x == 128) { spin(where == 3 ? mine / 10 : 0); *(volatile int*)&turn = pass; }
+    CTAMAP_ACC_BEGIN(wait_turn);
+    if (threadIdx.x < 32) while (*(volatile int*)&turn < pass) {}
+    CTAMAP_ACC_END(wait_turn);
+  }
+  __syncthreads();
+  CTAMAP_PHASE(turns);
   if (blockIdx.x == 0 && threadIdx.x == 0) { __threadfence(); tell(sent_flag, round); }
   __syncthreads();
   CTAMAP_SENT();

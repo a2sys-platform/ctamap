@@ -1,8 +1,10 @@
 """Waits inside a kernel: charged to the launch that holds them, or shown as a wait, never as work."""
 import json
+import subprocess
 
 import pytest
 import synth
+from test_issue_marks import CXX, SHIM, host_header
 
 from ctamap import mapjson, summary
 from ctamap.build import build_map, build_maps
@@ -378,3 +380,19 @@ def test_loop_waits_of_two_warps_of_a_block_that_is_on_the_path_twice():
     # 4 of the 12 us of warp 1 are not on the path, so 4 of its 6 us of waiting may not be either
     assert sum(i[1] for s in m["path"] for i in s.get("inner", ())) == 1 + 2
     assert sum(i[1] for s in m["path"] for i in s.get("maybe", ())) == 4
+
+
+@pytest.mark.parametrize("name, loops, plain", [("wait_x", 2, True), ("calc", 2, False), ("wait_x", 1, False)])
+def test_a_wait_in_a_loop_takes_the_plain_timer(tmp_path, name, loops, plain):
+    """The ordered timer of this shim also counts its calls."""
+    if not CXX:
+        pytest.skip("no C++ compiler")
+    src = f"""{SHIM}static int ordered;
+{host_header().replace("return T += 100;", "++ordered; return T += 100;")}
+CTAMAP_PHASES({name});
+void k(CTAMAP_PARAM_ONLY) {{ CTAMAP_START(); for (int i = 0; i < 5; ++i) {{ CTAMAP_ACC_BEGIN({name}); CTAMAP_ACC_END({name}); }} CTAMAP_END(); }}
+int main() {{ static long long buf[256]; threadIdx.x = 4; k(buf); printf("%d", ordered); }}""".replace("CTAMAP_PARAM_ONLY", "long long* ctamap_buf")
+    (tmp_path / "k.cpp").write_text(src)
+    subprocess.run([CXX, "-std=c++17", "-w", "-DCTAMAP=1", f"-DCTAMAP_LOOPS={loops}", "-o", tmp_path / "k", tmp_path / "k.cpp"], check=True)
+    n = int(subprocess.run([tmp_path / "k"], capture_output=True, text=True, check=True).stdout)
+    assert n == (2 if plain else 12)

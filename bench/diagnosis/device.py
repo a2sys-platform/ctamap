@@ -41,7 +41,9 @@ class Gpu:
         key = (name, form, *d)
         if key not in self.made:
             src = self.closed if name in ("vendor", "other_gpu", "copy") else self.src
-            self.made[key] = Kernel.build(src, name, marks is not None, defines=d + (marks or []), arch="sm_90a")  # wgmma
+            self.made[key] = Kernel.build(
+                src, name, marks is not None, defines=d + (marks or []), arch="sm_90a"
+            )  # wgmma
         return self.made[key]
 
     def flag(self, i):
@@ -83,6 +85,8 @@ class Gpu:
         self.embeds += not q["fused"]
         self.number += 1
         self.vendor_rounds = count["vendor"]
+        for name in ["other_gpu", *(r[0] for r in cases.launches(q, count))]:  # loading a module waits for the streams
+            self.kernel(name, "normal" if name in ("other_gpu", "vendor") else form, q)
         go = self.flags.data_ptr() + 256 * 3
         for s in self.streams.values():
             _ck(
@@ -102,9 +106,7 @@ class Gpu:
                 (grid,), (block,), self.args(name, values) + stamp, self.streams[stream].cuda_stream, pdl=early
             )
         _ck(
-            cu.cuStreamWriteValue32(
-                cu.CUstream(self.starter.cuda_stream), cu.CUdeviceptr(go), self.ran, 0
-            ),
+            cu.cuStreamWriteValue32(cu.CUstream(self.starter.cuda_stream), cu.CUdeviceptr(go), self.ran, 0),
             "start",
         )
         torch.cuda.synchronize()

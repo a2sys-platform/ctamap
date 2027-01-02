@@ -21,11 +21,14 @@ from ctamap.build import build_map, strip_private
 from ctamap.nvrtc import Kernel, _ck, _cu, i32, ptr
 
 LATE, REPEATS, ROUNDS, ONE = 20000, 12, 24, 57  # ns; the block that is late when only one is
-NAMED = ("load", "compute", "sent", "received", "store")
+PHASES = ("load", "compute", "wait_turn", "turns", "sent", "received", "store")
+NAMED = tuple(p for p in PHASES if p != "wait_turn")  # that one is summed over a loop in turns
 PLACE = {
     "make": "producer",
     "load": "phase load",
     "compute": "phase compute",
+    "wait_turn": "a wait in a loop",
+    "turns": "phase turns",
     "sent": "phase sent",
     "received": "peer",
     "store": "phase store",
@@ -37,7 +40,8 @@ def lengths(m):
     """Map -> {place: us}: the producer, and the phases of the block that ended last."""
     node = {n["name"]: n for n in m["nodes"]}
     work = node["work"]
-    row = work["warps"][str(max(work["ctas"], key=lambda r: r[5])[0])][0]
+    last = str(max(work["ctas"], key=lambda r: r[5])[0])
+    row = work["warps"][last][0]
     at = dict(zip(work["phases"], row[2:]))
     found, before = (
         {"make": max(r[5] for r in node["make"]["ctas"]) - min(r[2] for r in node["make"]["ctas"])},
@@ -45,6 +49,8 @@ def lengths(m):
     )
     for name in (*NAMED, "end"):
         found[name], before = at[name] - before, at[name]
+    found["wait_turn"] = sum(us for _, phase, us, _ in work["acc"][last] if phase == "wait_turn")
+    found["turns"] -= found["wait_turn"]
     return found
 
 
@@ -59,7 +65,7 @@ def truth(g):
     src = (Path(__file__).parent / "delays.cu").read_text()
     K = {"make": Kernel.build(src, "make"), "peer": Kernel.build(src, "peer"), "work": Kernel.build(src, "work", True)}
     s = Session(
-        [Slot("make", grid=(cases.SM,), stamped=False), Slot("work", grid=(cases.SM,), phases=NAMED)], device=g.dev
+        [Slot("make", grid=(cases.SM,), stamped=False), Slot("work", grid=(cases.SM,), phases=PHASES)], device=g.dev
     )
     flags = torch.zeros(256, dtype=torch.int32, device=g.dev)
     x, y, n, number = g.x, g.y, device.N, 0
@@ -72,7 +78,7 @@ def truth(g):
         g.tracer.collect()
         s.zero()
         late = lambda k: LATE if kind == k else 0  # noqa: E731
-        where = {"phase load": 0, "phase compute": 1, "phase store": 2}.get(kind, -1)
+        where = {"phase load": 0, "phase compute": 1, "phase store": 2, "a wait in a loop": 3}.get(kind, -1)
         one, two = g.streams[1].cuda_stream, g.streams[2].cuda_stream
         for st in (one, two):
             _ck(cu.cuStreamWaitValue32(cu.CUstream(st), cu.CUdeviceptr(go), number, 0), "wait for the start")
@@ -98,9 +104,7 @@ def truth(g):
             pdl=True,
         )
         _ck(
-            cu.cuStreamWriteValue32(
-                cu.CUstream(g.starter.cuda_stream), cu.CUdeviceptr(go), number, 0
-            ),
+            cu.cuStreamWriteValue32(cu.CUstream(g.starter.cuda_stream), cu.CUdeviceptr(go), number, 0),
             "start",
         )
         torch.cuda.synchronize()
@@ -118,7 +122,7 @@ def truth(g):
         run()
     clean = [lengths(run()) for _ in range(REPEATS)]
     control = [reader(run(), clean) for _ in range(REPEATS)]
-    kinds = ("producer", "phase load", "phase compute", "phase store", "peer")
+    kinds = ("producer", "phase load", "phase compute", "phase store", "a wait in a loop", "peer")
     todo = [(k, o) for k in kinds for o in ((-1,) if k in ("producer", "peer") else (-1, ONE)) for _ in range(REPEATS)]
     random.Random(1).shuffle(todo)
     rows = []
