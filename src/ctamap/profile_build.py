@@ -336,7 +336,7 @@ def judged(pieces, what, twice=False, graphs=False):
         doubts.append(f"{p} {'different graphs' if graphs else 'pieces that are not quite equal'} take turns in a fixed order, and may be parts of one step")
     if count == 1:
         doubts.append("no other piece of the window is like this step, so nothing shows that it is whole")
-    elif len(set(kinds)) > 1 and max(len(list(g)) for k, g in itertools.groupby(kinds) if k == main) <= 8:
+    elif len(set(kinds)) > 1 and (graphs or max(len(list(g)) for k, g in itertools.groupby(kinds) if k == main) <= 8):
         doubts.append(f"{len(kinds) - count} of {len(kinds)} pieces are {'other graphs' if graphs else 'of other kernels'}; should they belong to the same step as this one, then this is a part of it")
     return doubts
 

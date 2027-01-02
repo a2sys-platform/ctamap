@@ -518,6 +518,16 @@ def test_the_graph_of_one_layer_is_not_reported_as_the_step(tmp_path, monkeypatc
     assert run("manual", step, manual=True)[0]["meta"]["kernels"] == 4 * layers + 2
 
 
+def test_a_small_graph_that_runs_many_times_beside_others_is_in_doubt(tmp_path):
+    graphs = [{"nodes": [[x, 0] for x in g], "edges": [[a, b] for a, b in zip(g, g[1:])]} for g in (range(1, 7), range(101, 343), [501], [502])]
+    draft, target, embed, head = ([n for n, _ in g["nodes"]] for g in graphs)
+    for name, events in {"draft": [e for i in range(8) for e in [*[draft] * (10 + i % 6), target]],
+                         "one layer": [*[draft] * 8, head, embed, *[draft] * 32, head, embed, *[draft] * 8]}.items():
+        (tmp_path / name).mkdir()
+        m = _window(tmp_path / name, events, known=False, graphs=graphs)[0]
+        assert m["meta"]["kernels"] == 6 and "other graphs" in m["meta"]["step_in_doubt"]
+
+
 def test_half_a_step_with_a_varying_other_half_is_in_doubt(tmp_path):
     import random
     vary = random.Random(3)
