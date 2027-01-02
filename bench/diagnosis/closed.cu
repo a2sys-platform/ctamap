@@ -13,9 +13,14 @@ struct alignas(16) Four { float v[4]; };
 extern "C" __global__ void __launch_bounds__(256) copy(const Four* a, Four* c, long long n) {
   for (long long i = blockIdx.x * 256ll + threadIdx.x; i < n; i += 256ll * gridDim.x) c[i] = a[i];
 }
-// answers number ns after it was sent
+// Block 0 answers number ns after it was sent. The others only sleep until then, one on every SM: with a block on one SM alone, the
+// scheduler left that SM out for the kernels after it and put two of their blocks on another.
 extern "C" __global__ void other_gpu(const int* sent, int* reply, int number, int ns) {
   if (threadIdx.x) return;
+  if (blockIdx.x) {
+    while (see(reply) < number) asm volatile("nanosleep.u32 1000;");
+    return;
+  }
   while (see(sent) < number) {}
   const unsigned long long t = now();
   while (now() - t < (unsigned long long)ns) {}

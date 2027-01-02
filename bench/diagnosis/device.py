@@ -95,7 +95,7 @@ class Gpu:
             )
         if not q["fused"]:
             self.kernel("other_gpu").launch(
-                (1,),
+                (cases.SM,),
                 (32,),
                 [self.flag(1), self.flag(2), i32(self.number), i32(int(q["reply"] * 1000))],
                 self.streams[3].cuda_stream,
