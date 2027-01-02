@@ -268,6 +268,14 @@ def test_a_replay_cut_by_the_window_is_not_the_step(names, want):
     assert len(got) == count == want
 
 
+def test_a_cut_replay_is_known_by_its_nodes_when_branches_changed_order():
+    steps = _steps("ced", "abcde", "acb")
+    for s in steps:
+        for r in s:
+            r["graph_node"] = (7 << 32) + ord(r["name"])
+    assert pick(steps, replay=True)[1] == 5
+
+
 def test_two_steps_without_a_gap_are_not_taken_for_one():
     assert pick(_steps("abc", "abcabc"))[1] == 3
 

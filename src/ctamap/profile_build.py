@@ -153,6 +153,9 @@ def pick(steps, sampled=(), replay=False):
     def cut(i):
         """Only the ends of the window cut a step: the first is then the tail of a whole one, the last the head."""
         mine, longer = names[i], [n for n in names if len(n) > len(names[i])]
+        ids = [{r.get("graph_node") for r in s} for s in steps]
+        if all(ids[i]):  # the nodes of the graph say it whatever order its branches ran in
+            return i in (0, len(names) - 1) and any(ids[i] < other for other in ids)
         return (i == 0 and any(n[-len(mine):] == mine for n in longer)
                 or i == len(names) - 1 and any(n[:len(mine)] == mine for n in longer))
 
@@ -409,9 +412,9 @@ def main(argv, report=None):
         meta = {"level": 0, "device": dev, "split": how,
                 "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
                 "steps_in_window": len(steps), "same_kernel_name_order": matches,
-                "selection": "most frequent kernel count without cut replays (largest in tie), "
-                             "best PM coverage if sampled, "
-                             "upper median span",
+                "selection": ("most frequent kernel count without cut replays (largest in tie), "
+                              if how == "cuda-graph replay" else "most frequent kernel count (first in tie), ")
+                + "best PM coverage if sampled, upper median span",
                 "steps_like_this": same, "steps_like_this_basis": "kernel count only",
                 "kernels": count, "edges": "chain in issue order"}
         try:
