@@ -18,15 +18,16 @@ The ordered timer loads a word from memory before it reads the clock. In a loop 
 A wait needs no such order: it ends when a polled value has come. So marks of waits (`wait_*`) in loops read the plain timer. A delay
 of 20 µs, put into ten waits of a loop, was found as 20.1 to 20.3 µs (24 of 24, `bench/diagnosis/marks.py`).
 
-The two timers do not give the same sum. `wait_full` of both products, mean over the blocks, median of 8 runs of each form in turns (job
-`752e0970`, ctamap `3463f84`):
+The two timers do not give the same sum. `wait_full` of both products, mean over the blocks, median of 8 runs of each form in turns, in brackets the
+lowest and highest run (job `752e0970`, ctamap `3463f84`):
 
 | | passes | plain timer | ordered timer |
 |---|---|---|---|
 | matrix product, 64 rows | 20 | 3.5 µs (3.3 to 3.6) | 5.3 µs (5.3 to 5.4) |
 | matrix product, 2048 rows | 120 or 160 | 7.2 µs (7.1 to 7.2) | 33.8 µs (33.6 to 34.1) |
 
-So maps made before this change, or with `CTAMAP_LOOPS=1`, show too much waiting in such a loop: 1.5 and 4.7 times here. The likely reason
+So maps made before this change, or with `CTAMAP_LOOPS=1`, show more waiting in such a loop than the plain timer: 1.5 and 4.7 times here.
+The ordered marks also make the kernel itself slower, so the share of waiting goes from 21 to 23 % (64 rows) and from 6.5 to 20 % (2048 rows). The likely reason
 is that the ordered mark's own memory read falls inside the sum. What the wait takes without any mark was not measured on these products.
 
 **Kernels of `bench/diagnosis/step.cu`** (job `c674804d`, ctamap `00f4b3f`), no marks in loops:
