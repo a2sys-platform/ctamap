@@ -100,8 +100,8 @@ def test_an_engines_edges_that_cannot_be_right_are_refused(edges, why):
 
 def test_an_engines_edges_must_be_those_cuda_recorded():
     """Without this an engine that forgot its edges gets a map without dependencies."""
-    for recorded in (FORK_JOIN, dict(FORK_JOIN, nodes=[[n + G2, t] for n, t in FORK_JOIN["nodes"]],
-                                     edges=[[a + G2, b + G2, k] for a, b, k in FORK_JOIN["edges"]])):
+    full = {"graph": 2, "nodes": [[G2 + i, 0] for i in range(3)], "edges": [[G2, G2 + 2], [G2 + 1, G2 + 2]]}
+    for recorded in (FORK_JOIN, full):
         with pytest.raises(ValueError, match="not those CUDA recorded"):
             from_cuda_graphs(NAMES, [G2, G2 + 1, G2 + 2], [recorded, _engine([])])
 
@@ -115,3 +115,14 @@ def test_an_engine_that_says_two_things_is_refused():
         node_names(ids, [_engine([], ("a", "a", "c"))])
     with pytest.raises(ValueError, match="different names"):
         node_names(ids, [one, _engine([], ("a", "b", "d"))])
+
+
+def test_the_map_says_who_vouches_for_an_engines_edges():
+    ids = [G2, G2 + 1, G2 + 2]
+    edges = [[G2, G2 + 2, COMPLETION], [G2 + 1, G2 + 2, COMPLETION]]
+    assert from_cuda_graphs(NAMES, ids, [_engine(edges)]).source.endswith("not recorded by CUDA")
+    assert from_cuda_graphs(NAMES, ids, [_engine(edges), FORK_JOIN]).source.endswith("as CUDA recorded them")
+    assert from_cuda_graphs(NAMES, ids, [FORK_JOIN]).source == ""
+    early = dict(FORK_JOIN, edges=[[a, b, PROGRAMMATIC] for a, b, *_ in FORK_JOIN["edges"]])
+    with pytest.raises(ValueError, match="not those CUDA recorded"):  # CUDA knows the kind here, and it differs
+        from_cuda_graphs(NAMES, ids, [_engine(edges), early])

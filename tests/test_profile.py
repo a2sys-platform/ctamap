@@ -393,15 +393,15 @@ def _ended_process(run, *marks):
     """A process that loaded the hook and is gone."""
     child = subprocess.Popen([sys.executable, "-c", ""])
     child.wait()
-    (run / f"seen-{child.pid}").write_text(json.dumps({"pid": child.pid}))
+    (run / f"seen-{child.pid}").write_text(json.dumps({"pid": child.pid, "pidns": P.pid_namespace()}))
     for m in marks:
         (run / f"{m}-{child.pid}").write_text("{}")
     return str(child.pid)
 
 
-def _finished(run):
+def _finished(run, records=5):
     (run / "seen-1").write_text("{}")
-    (run / "done-1").write_text("{}")
+    (run / "done-1").write_text(json.dumps({"records": records}))
 
 
 def test_a_helper_that_exited_before_the_window_is_not_waited_for(tmp_path):
@@ -430,12 +430,27 @@ def test_a_process_that_ended_after_the_window_opened_is_missed_at_once(tmp_path
     assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {pid}"]
 
 
-def test_a_capture_without_any_record_is_not_complete(tmp_path):
+@pytest.mark.parametrize("launcher", [False, True])
+def test_a_capture_without_any_record_is_not_complete(tmp_path, launcher):
+    """The GPU worker ended early; what is left is a launcher without kernels, or nobody."""
     pid = _ended_process(tmp_path)
     P.note_gone(str(tmp_path))
+    if launcher:
+        _finished(tmp_path, records=0)
     hook = P.wait_collected(str(tmp_path), 5)
     assert P.collection_errors(str(tmp_path), hook) == [
-        f"every process with a collector ended before the window opened: {pid}"]
+        f"no kernel was recorded, and these processes ended before the window opened: {pid}"]
+
+
+def test_a_pid_used_again_or_of_another_namespace_is_not_gone(tmp_path):
+    pid = _ended_process(tmp_path)
+    P.note_gone(str(tmp_path))
+    (tmp_path / f"armed-{pid}").write_text("{}")  # a new process with the number of the helper
+    (tmp_path / "seen-999999").write_text(json.dumps({"pid": 999999, "pidns": "pid:[1]"}))  # lives in a container
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    hook = P.wait_collected(str(tmp_path), 0.5)
+    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {', '.join(sorted([pid, '999999']))}"]
 
 
 @pytest.mark.parametrize("name", ["rank0", "999999"])

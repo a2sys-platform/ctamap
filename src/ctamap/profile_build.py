@@ -143,24 +143,24 @@ def steps_of(rows, gap_ns):
 
 
 
-def pick(steps, sampled=()):
+def pick(steps, sampled=(), replay=False):
     """Of the steps with the most common kernel count, the one of median length.
 
     With PM ``sampled`` intervals (sorted, disjoint), only the best covered of those steps compete: a step between two
-    PM windows has no samples to draw."""
-    # The window cuts its first and last step, never one between them.
-    whole = steps[1:-1] if len(steps) > 2 else steps
-    counts = collections.Counter(len(s) for s in whole)
-    # Among few steps a cut one is as common as a whole one: take the larger, unless it is the smaller one twice over
-    # (two steps without a gap between them).
-    count = max(counts, key=lambda n: (counts[n], n))
-    for n in sorted(counts):
-        if counts[n] == counts[count] and n < count and count % n == 0:
-            few = [[r.get("name") for r in s] for s in whole if len(s) == n]
-            if any([r.get("name") for r in s] == names * (count // n) for s in whole if len(s) == count
-                   for names in few):
-                count = n
-                break
+    PM windows has no samples to draw. ``replay``: each step is one replay of a CUDA graph, so one that looks cut is."""
+    names = [[r.get("name") for r in s] for s in steps]
+
+    def cut(i):
+        """Only the ends of the window cut a step: the first is then the tail of a whole one, the last the head."""
+        mine, longer = names[i], [n for n in names if len(n) > len(names[i])]
+        return (i == 0 and any(n[-len(mine):] == mine for n in longer)
+                or i == len(names) - 1 and any(n[:len(mine)] == mine for n in longer))
+
+    if replay:
+        counts = collections.Counter(len(n) for i, n in enumerate(names) if not cut(i))
+        count = max(counts, key=lambda n: (counts[n], n))
+    else:  # steps split at idle time: a long one may be two without a gap between them
+        count = collections.Counter(map(len, names)).most_common(1)[0][0]
     same = sorted((s for s in steps if len(s) == count), key=span_ns)
     share = [covered(s, sampled) for s in same]
     best = [s for s, c in zip(same, share) if c >= 0.99 * max(share)]
@@ -228,11 +228,9 @@ def level0_map(step, key, meta, graphs=()):
     graph = (from_cuda_graphs(layout.names, [r["graph_node"] for r in step], graphs)
              if graphs else None)
     streams = len({r["stream"] for r in step})
-    engine = any(g.get("source") == "engine" and {int(n[0]) for n in g["nodes"] if int(n[1]) == 0}
-                 == {int(r["graph_node"]) for r in step} for g in graphs)
     if graph is not None:
         meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s)"
-                                + (", given by the engine)" if engine else ")"))
+                                + (f"; {graph.source})" if graph.source else ")"))
     else:
         if any(r['graph_node'] for r in step):
             raise ValueError("CUDA graph replay has missing or ambiguous graph dependencies; "
@@ -404,14 +402,14 @@ def main(argv, report=None):
         table += window_table(dev, rows, how, steps)
         if not steps:
             continue
-        step, count, same = pick(steps, pm_intervals(run, dev))
+        step, count, same = pick(steps, pm_intervals(run, dev), how == "cuda-graph replay")
         key = f"{a.key}.gpu{dev}"
         names = [row["name"] for row in step]
         matches = sum(len(group) == count and [r["name"] for r in group] == names for group in steps)
         meta = {"level": 0, "device": dev, "split": how,
                 "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
                 "steps_in_window": len(steps), "same_kernel_name_order": matches,
-                "selection": "most frequent kernel count between the cut ends (largest in tie), "
+                "selection": "most frequent kernel count without cut replays (largest in tie), "
                              "best PM coverage if sampled, "
                              "upper median span",
                 "steps_like_this": same, "steps_like_this_basis": "kernel count only",

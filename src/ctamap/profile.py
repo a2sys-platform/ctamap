@@ -28,6 +28,7 @@ import signal
 import subprocess
 import sys
 import time
+from typing import Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INJECT = os.path.join(HERE, "inject")
@@ -53,6 +54,13 @@ def _pids(run: str, prefix: str) -> set:
     return {n.split("-", 1)[1] for n in os.listdir(run) if n.startswith(prefix + "-")}
 
 
+def pid_namespace() -> Optional[str]:
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+
+
 def _ended(run: str, pid: str) -> bool:
     """The process of seen-<pid> is gone. Only for files a hook wrote: an engine may use the same names with its own id
     (seen-rank0) for what it still has to deliver, and such an id says nothing about a process."""
@@ -60,6 +68,8 @@ def _ended(run: str, pid: str) -> bool:
         with open(os.path.join(run, f"seen-{pid}")) as f:
             doc = json.load(f)
         if not isinstance(doc, dict) or not (str(doc.get("pid")) == pid or doc.get("collector") == "native"):
+            return False
+        if doc.get("pidns") != pid_namespace():  # in a container its number means nothing here
             return False
         os.kill(int(pid), 0)
     except ProcessLookupError:
@@ -103,7 +113,15 @@ def wait_collected(run: str, timeout_s: float, proc=None) -> dict:
 def hook_state(run: str) -> dict:
     return {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
             "errors": sorted(_pids(run, "error")),
-            "gone_before_window": sorted(_pids(run, "gone") & _unfinished(run))}
+            "gone_before_window": sorted((_pids(run, "gone") & _unfinished(run)) - _pids(run, "armed"))}
+
+
+def _records(run: str, pid: str) -> int:
+    try:
+        with open(os.path.join(run, f"done-{pid}")) as f:
+            return int(json.load(f).get("records") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0
 
 
 def collection_errors(run: str, hook: dict) -> list:
@@ -112,8 +130,9 @@ def collection_errors(run: str, hook: dict) -> list:
     if not hook["seen"]:
         errors.append("no collector attached")
     gone = set(hook.get("gone_before_window", ()))
-    if gone and not hook["done"] and not hook["errors"]:
-        errors.append("every process with a collector ended before the window opened: " + ", ".join(sorted(gone)))
+    if gone and not hook["errors"] and not any(_records(run, pid) for pid in hook["done"]):
+        errors.append("no kernel was recorded, and these processes ended before the window opened: "
+                      + ", ".join(sorted(gone)))
     missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"]) - gone
     if missing:
         errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
@@ -497,6 +516,9 @@ def run_profile(cmd, out: str = "", delay_s: float = 10.0, window_ms: float = 30
         pending.write_text(json.dumps(report, indent=1))
         pending.replace(Path(run) / "profile.json")
     print(f"ctamap profile: {run} ({len(report.get('maps', []))} maps)")
+    if hook.get("gone_before_window"):
+        print("ctamap profile: ended before the window opened, so without records: "
+              + ", ".join(hook["gone_before_window"]), file=sys.stderr)
     for error in ([report["error"]] if report.get("error") else []) + report["collection_errors"]:
         print(f"ctamap profile: {error}", file=sys.stderr)
     return rc

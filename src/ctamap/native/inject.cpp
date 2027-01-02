@@ -333,10 +333,15 @@ std::string own_cupti() {
   if (!dladdr(reinterpret_cast<void*>(&cuptiGetVersion), &info) || !info.dli_fname) return "";
   return realpath(info.dli_fname, path) ? path : info.dli_fname;
 }
+// The parent may only judge this pid as ended if both count pids in the same namespace.
+std::string seen() {
+  char ns[64]; const ssize_t n = readlink("/proc/self/ns/pid", ns, sizeof ns - 1);
+  return std::string("{\"collector\":\"native\",\"pidns\":") + (n > 0 ? '"' + std::string(ns, n) + '"' : "null") + '}';
+}
 // "seen" too: profile waits for processes it has seen, and this one will not finish.
 void refuse(const std::string& text) {
   const std::string pid = std::to_string(getpid());
-  write("seen-" + pid, "{\"collector\":\"native\"}");
+  write("seen-" + pid, seen());
   write("error-" + pid, "{\"error\":" + quote(text.c_str()) + '}');
 }
 void refuse_with_errors() {
@@ -410,7 +415,7 @@ extern "C" int InitializeInjection() {
               (state->window_activity || check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "kernel activity")) &&
               check(cuptiActivityFlushPeriod(100), "flush period");
     if (!ok) { refuse(state->error); return; }
-    write("seen-" + std::to_string(getpid()), "{\"collector\":\"native\"}");
+    write("seen-" + std::to_string(getpid()), seen());
     std::thread(watch).detach();
   });
   return 1;

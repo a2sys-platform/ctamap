@@ -39,6 +39,7 @@ class Graph:
         self._idx = {n: i for i, n in enumerate(self.names)}
         self._preds: list = [[] for _ in self.names]
         self._edges: dict = {}
+        self.source = ""  # where the edges of a CUDA graph came from, when an engine gave them
 
     @property
     def n(self) -> int:
@@ -227,13 +228,19 @@ def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequ
         if len(edges) > 1:
             raise ValueError("the engine gave this graph twice with different edges")
         mine = next(iter(edges))
-        for key in (int, _low):  # without the kind: older drivers do not report it
+        checked = "not recorded by CUDA"
+        for key in (int, _low):
             want = {key(n) for n in ids}
-            seen = {frozenset((key(a), key(b)) for a, b, _ in _kernel_edges(g)) for g in recorded
-                    if len(want) == len(ids) and _kernels(g, key) == want}
-            if seen and frozenset((key(a), key(b)) for a, b, _ in mine) not in seen:
+            seen = [{(key(a), key(b)): k for a, b, k in _kernel_edges(g)} for g in recorded
+                    if len(want) == len(ids) and _kernels(g, key) == want]
+            told_kinds = {(key(a), key(b)): k for a, b, k in mine}
+            # older drivers do not report the kind and give completion for every edge
+            if seen and not any(r == told_kinds or r.keys() == told_kinds.keys() and PROGRAMMATIC not in r.values()
+                                for r in seen):
                 raise ValueError("the edges the engine gave for this graph are not those CUDA recorded")
             if seen:
+                checked = ("as CUDA recorded them" if len({frozenset(r.items()) for r in seen}) == 1
+                           else "one of several graphs CUDA recorded with these nodes")
                 break
         recorded = told
     graphs = recorded
@@ -251,6 +258,8 @@ def from_cuda_graphs(names: Sequence[str], node_ids: Sequence[int], graphs: Sequ
             g = Graph(names)
             for a, b, k in sorted(next(iter(found)), key=lambda e: (idx[e[1]], idx[e[0]])):
                 g.edge(names[idx[a]], names[idx[b]], k)
+            if told:
+                g.source = f"given by the engine, {checked}"
             return g
         if len(found) > 1:
             return None

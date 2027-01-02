@@ -247,22 +247,29 @@ def test_replay_durations_match_full_ids_across_parallel_branches():
         replay_durations(rows, {a: "same", b: "same"}, 2)
 
 
-def test_a_step_cut_by_the_window_does_not_win_a_tie():
-    """Two steps in the window, the first cut: 3 kernels of 5. The whole one has to become the map."""
-    def step(n, at):
-        return [{"start": at + 10 * i, "end": at + 10 * i + 5} for i in range(n)]
-    for steps in ([step(3, 0), step(5, 1000)], [step(5, 0), step(3, 1000)]):
-        got, count, same = pick(steps)
-        assert (len(got), count, same) == (5, 5, 1)
-    assert len(pick([step(3, 0), step(5, 1000), step(3, 2000)])[0]) == 5  # both ends cut at the same place
-    assert len(pick([step(5, 0), step(3, 1000), step(3, 2000), step(2, 3000)])[0]) == 3
+def _steps(*names):
+    return [[{"name": n, "start": 1000 * k + 10 * i, "end": 1000 * k + 10 * i + 5} for i, n in enumerate(s)]
+            for k, s in enumerate(names)]
+
+
+@pytest.mark.parametrize("names, want", [
+    (("cde", "abcde"), 5),                       # the head of the window is missing
+    (("abcde", "abc"), 5),
+    (("cde", "abcde", "abc"), 5),                # both ends cut to the same length
+    (("cd", "abcd"), 4),
+    (("ab", "abab"), 4),                         # a graph that repeats itself
+    (("abcde", "xyz", "abcde"), 5),              # a window that fits the steps: the small graph is another one
+    (("abcde", "xyz", "xyz", "abcde"), 5),
+    (("abcde", "x", "abcde", "x", "abcde"), 5),
+    (("abcde", "xyz", "xyz", "xyz"), 3),
+])
+def test_a_replay_cut_by_the_window_is_not_the_step(names, want):
+    got, count, _ = pick(_steps(*names), replay=True)
+    assert len(got) == count == want
 
 
 def test_two_steps_without_a_gap_are_not_taken_for_one():
-    def step(names, at):
-        return [{"name": n, "start": at + 10 * i, "end": at + 10 * i + 5} for i, n in enumerate(names)]
-    assert pick([step("abc", 0), step("abcabc", 1000)])[1] == 3
-    assert pick([step("abc", 0), step("abcdef", 1000)])[1] == 6
+    assert pick(_steps("abc", "abcabc"))[1] == 3
 
 
 def test_a_broken_graph_file_is_named_and_the_others_are_read(tmp_path):

@@ -79,6 +79,7 @@ def test_a_wait_helper_counts_by_its_name_only_if_its_body_is_elsewhere():
     wait = '__device__ void pdl_wait() { asm volatile("griddepcontrol.wait;" ::: "memory"); }\n'
     assert codes(check_cuda(wait + kernel)) == []
     assert codes(check_cuda("__device__ void pdl_wait() { }\n" + kernel)) == ["W102"]
+    assert codes(check_cuda("#define pdl_wait()\n" + kernel)) == ["W102"]
 
 
 def test_cute_checker():
