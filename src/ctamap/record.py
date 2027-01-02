@@ -81,9 +81,12 @@ class Slot:
     # wait phase -> what it waits for: a launch's name, "@self:<role>", "@peers", or {"on", "until", "match"}
     # (docs/instrumenting-kernels.md "Waits inside a kernel")
     waits: Optional[dict] = field(default=None, hash=False)
+    needs: Optional[dict] = field(default=None, hash=False)  # {"bytes", "flops"} the launch cannot avoid (its floor)
     writers: tuple = ()  # the warps that record, as CTAMAP_WRITERS gives them; (): warps 0..warps-1
 
     def __post_init__(self):
+        if self.needs and (set(self.needs) - {"bytes", "flops"} or any(not v > 0 for v in self.needs.values())):
+            raise ValueError(f"{self.name}: needs takes bytes and flops, got {self.needs}")
         if self.writers:
             w = tuple(int(x) for x in self.writers)
             if len(set(w)) != len(w) or min(w) < 0 or max(w) > 31:
@@ -118,6 +121,7 @@ class Slot:
                 **({"flow": self.flow} if self.flow else {}),
                 **({"waits": self.waits} if self.waits else {}),
                 **({"writers": list(self.writers)} if self.writers else {}),
+                **({"needs": self.needs} if self.needs else {}),
                 **({"worker": self.worker} if self.worker else {}),
                 **({"cta_jobs": list(self.cta_jobs)} if self.cta_jobs else {})}
 
@@ -126,7 +130,7 @@ class Slot:
         return cls(d["name"], d.get("kind", ""), tuple(d.get("grid", (1, 1, 1))), int(d.get("warps", 4)),
                    tuple(d.get("phases", ())), tuple(d.get("roles", ())), bool(d.get("stamped", True)),
                    d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())), d.get("worker", ""), d.get("flow"), d.get("waits"),
-                   tuple(d.get("writers", ())))
+                   d.get("needs"), tuple(d.get("writers", ())))
 
 
 def check_waits(s: Slot, slots: Mapping) -> None:

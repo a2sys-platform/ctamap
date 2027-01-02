@@ -10,11 +10,14 @@ backward through them, and the hardware counters sampled on the same axis. It an
 whether a kernel on the path is slow or waiting, and for what.
 
 How to use this skill:
-1. Find the question in the table of [the agent guide](../../docs/agent-guide.md) ("Question -> command") and run that
+1. Start with `ctamap diagnose MAP`. For each large piece of the path it says where it is, work or waiting, on whom, the
+   floor, and what kind of change fits. It says `unknown` where the map cannot tell: then do not choose a change yet, do
+   what its `not known` line says ([reading diagnose](../../docs/agent-guide.md#reading-diagnose)).
+2. For anything more, find the question in the table of [the agent guide](../../docs/agent-guide.md) ("Question -> command") and run that
    command; every command prints its units and what the map cannot tell, and `--json` gives a versioned schema.
-2. Open [reading a map](../../docs/reading-a-map.md) when an output term is unclear, [collecting](../../docs/collecting.md)
+3. Open [reading a map](../../docs/reading-a-map.md) when an output term is unclear, [collecting](../../docs/collecting.md)
    to take a map, [instrumenting kernels](../../docs/instrumenting-kernels.md) to see inside your own kernel.
-3. If the question is why one kernel is slow on the same input, go to ncu with the launch the map named.
+4. If the question is why one kernel is slow on the same input, go to ncu with the launch the map named.
 
 ## What the split means
 

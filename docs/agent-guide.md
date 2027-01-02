@@ -18,7 +18,8 @@ unstamped step time (`summary` prints it as `decision:`).
 ## Commands
 
 ```bash
-ctamap summary MAP.json.gz                 # read this first: compact text, stable keys
+ctamap diagnose MAP.json.gz [--vs PREV.json.gz] [--same MAP2.json.gz]   # read this first: short answers (below)
+ctamap summary MAP.json.gz                 # the path in full: compact text, stable keys
 ctamap summary MAP.json.gz --json          # the same as ctamap.summary/1 JSON
 ctamap summary MAP.json.gz --launch KERNEL[:N]   # one launch: row groups, phases per lane, counters (ctamap.launch/1)
 ctamap view MAP.json.gz -o map.html [--launch KERNEL]     # for a human; --launch opens on one launch
@@ -51,6 +52,8 @@ layer index replaced by `*` (`l*.wo_a`, `layers.*.ffn.moe.w13`, `mtp*.wo_a`), to
 
 | Question | Command |
 |---|---|
+| Where is the time, is it work or waiting, on whom, how short can it get, what kind of change fits | `diagnose MAP` |
+| Did the last change only move the time to another kernel | `diagnose MAP --vs PREV --same MAP2` |
 | Where does the step's time go, what kind of fix does each piece need | `summary MAP` |
 | Path time / top segments / counters of kernel X only | `summary MAP --kernel RE` |
 | How often are DRAM reads low (per segment / kind too) | `summary MAP`: `dram_low`, column `rd<10%` |
@@ -86,6 +89,26 @@ one sample per 2 µs; a map is one rank (`launches` shows the skew the build mea
 
 Humans look at maps in the viewer (`ctamap view`) or in Perfetto (`ctamap export --perfetto`, ui.perfetto.dev);
 agents use the text commands above (and their `--json`), not screenshots.
+
+## Reading `diagnose`
+
+One block per piece of the critical path, the largest first. Take its lines in this order:
+
+1. **work or wait.** A piece is named after the launch that holds the path: if `b` waits for `a`, the piece is `a`'s. Waiting is never cured in the kernel that waits. Go to whom the line names.
+2. **cause.** Without a word before it, the times in the map show it. `likely:` something real was seen, but how much time it costs
+   was not measured (a message of the compiler, blocks that share an SM). `possible:` it depends on a question that only the
+   source answers, and the line names the question. Better shown causes come first. `unknown` is an answer too: the map shows where the time is, and not why.
+   Read the source of that phase, or do what `not known` says, before you choose a change. `also:` names further causes.
+3. **floor.** At the floor there is nothing to gain from faster code. Without `Slot(needs={"bytes": ...})` and a peak rate
+   (`--peak-gbs`, measured on that GPU, or `meta.peak`) the floor is unknown, which is not the same as far away.
+4. **change.** Each line says what kind of change fits and, if the map shows it, how much it can save at most. A condition in it
+   ("if `table` does not need the data") is for you to check in the source.
+5. **against the version before** (`--vs`). If the saved time came back elsewhere, the next change belongs there. Differences
+   below the noise of one version are not listed. The noise needs the same version mapped twice (`--same`); `ctamap store` keeps
+   both maps and `diagnose --root --key` uses them. Map both versions twice: with two maps of one version only, a step that did not
+   change looks changed in about 1 of 5 comparisons; with two of each in 1 of 10; with three of each in 1 of 25.
+
+Call a cause certain only if it has no `likely:` or `possible:`, or after you have settled the open question yourself. The unmarked step time decides whether a change is kept.
 
 ## Reading `summary`
 
