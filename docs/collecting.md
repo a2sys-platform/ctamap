@@ -161,7 +161,7 @@ error says why:
 Take a longer window then. A window of `--manual` is not judged: it holds what you put into it, and only graphs and idle gaps split it.
 
 **When the step is in doubt.** There is a map, and `meta.step_in_doubt` (also in `window.txt`) says what is open: no other piece of the
-window is like this one; few like it stand in a row and others run other kernels; nearly equal pieces take turns in a fixed order; launches outside the graphs were left out.
+window is like this one; few like it stand in a row and others run other kernels; nearly equal pieces, or whole graphs of different kinds, take turns in a fixed order; launches outside the graphs were left out.
 
 **What is not seen.** Equal copies at equal places of equal halves of a step, or the same graph replayed twice per step without a copy and
 without plain launches, look like more and shorter steps. Compare `step_period_us` with the engine's own step time once per setup. Copies

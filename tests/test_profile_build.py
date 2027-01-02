@@ -449,7 +449,6 @@ def _two_gpus(step, at, times=8):
     ([*STEP[:3], C, *STEP[3:5], C, *STEP[5:7], C, *STEP[7:], C], {}, "no part of any of them"),
     (["prepare", [1, 2], "sample"] * 5, {"known": False, "graphs": PAIR}, "only a part of the step"),
     (["prepare", [1, 2], "sample"] * 5, {"known": False, "graphs": PAIR, "lead": 5, "tail": 0}, "only a part of the step"),
-    ([[3], [3], [3], [1, 2]] * 5, {"known": False, "graphs": [*PAIR, {"nodes": [[3, 0]], "edges": []}]}, "fixed order of 4"),
     (STEP * 6, {}, "6 times the same 9"),  # a rank without copies, a pause on both sides
     (_two_gpus(STEP, 3), {"device": False}, "6 times the same 9|8 times the same 9"),
 ])
@@ -494,6 +493,9 @@ def test_good_steps_are_still_found(tmp_path):
     n, doubt = kernels("tail", [*STEP[5:], GAP, *STEP[:4]], known=False, lead=100_000, tail=0)
     assert n == 4 and "nothing shows that it is whole" in doubt
     n, doubt = kernels("halves", ["embed", *LAYERS * 7, C, *LAYERS * 7, "head", C] * 6)
-    assert n == 29 and "2 nearly equal pieces take turns" in doubt
+    assert n == 29 and "2 pieces that are not quite equal take turns" in doubt
+    draft = {"nodes": [[3, 0]], "edges": []}
+    n, doubt = kernels("draft graph", [[3], [3], [3], [1, 2]] * 5, known=False, graphs=[*PAIR, draft])
+    assert "4 pieces that are not quite equal take turns" in doubt
     n, doubt = kernels("helpers", [[1, 2], [1, 2], "write", *[[1, 2]] * 300], known=False, graphs=PAIR)
     assert n == 2 and "1 launches of the window are in no graph" in doubt

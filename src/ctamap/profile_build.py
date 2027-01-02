@@ -242,7 +242,7 @@ def replays_judged(rows, steps):
         raise ValueError(f"CUDA graph replays are only a part of the step here: launches outside them take {100 * share:.0f} % of the kernels' time. {ADVICE}")
     nodes = [{r["graph_node"] for r in s} for s in steps]
     whole = [s for i, s in enumerate(steps) if i not in (0, len(steps) - 1) or not any(nodes[i] < n for n in nodes)]  # else cut by the window
-    doubts = judged(whole, "the replays of CUDA graphs", repeats=False)
+    doubts = judged(whole, "the replays of CUDA graphs", graphs=True)
     plain = collections.Counter(short(r["name"]) for r in rows if not r["graph_node"])
     if plain:
         doubts.append(f"{sum(plain.values())} launches of the window are in no graph and not in this step ({100 * share:.2g} % of the kernels' "
@@ -291,13 +291,14 @@ def turn(kinds):
     return 0
 
 
-def judged(pieces, what, twice=False, repeats=True):
+def judged(pieces, what, twice=False, graphs=False):
     """Refuse pieces that are likely parts of steps, or several steps in one; return what stays in doubt. ``twice``: at least two
-    pieces have to be alike."""
+    pieces have to be alike. ``graphs``: each piece is a whole graph, which most engines make one step, so less is refused."""
     if not pieces:
         return []
     kinds = alike(pieces)
-    if p := turn(kinds):
+    p = turn(kinds)
+    if p and not graphs:
         raise ValueError(f"{what} take turns in a fixed order of {p} different or unequal pieces: it is not known whether those {p} together are one step. {ADVICE}")
     main, count = collections.Counter(kinds).most_common(1)[0]
     chosen = [s for s, k in zip(pieces, kinds) if k == main]
@@ -312,11 +313,11 @@ def judged(pieces, what, twice=False, repeats=True):
     if twice and size == 1 and not chosen[0][0]["graph_node"]:
         raise ValueError(f"{what} are one kernel: a step of one kernel is not believed without a mark around it. {ADVICE}")
     names = collections.Counter(tuple(r["name"] for r in s) for s in chosen).most_common(1)[0][0]
-    if repeats and (k := unit(names)):
+    if not graphs and (k := unit(names)):
         raise ValueError(f"{what} are {len(names) // k} times the same {k}: there may be several steps in one piece. {ADVICE}")
     doubts = []
-    if p := turn([tuple(r["name"] for r in s) for s in pieces]):
-        doubts.append(f"{p} nearly equal pieces take turns in a fixed order, and may be parts of one step")
+    if p := p or turn([tuple(r["name"] for r in s) for s in pieces]):
+        doubts.append(f"{p} pieces that are not quite equal take turns in a fixed order, and may be parts of one step")
     if count == 1:
         doubts.append("no other piece of the window is like this step, so nothing shows that it is whole")
     elif len(set(kinds)) > 1 and max(len(list(g)) for k, g in itertools.groupby(kinds) if k == main) <= 8:
