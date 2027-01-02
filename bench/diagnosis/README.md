@@ -75,6 +75,7 @@ Part 2, all runs in order, 39 maps each. Tool and cases changed between them, se
 | 4 | 35 | 0 | exact sleeps, `table` as a chain |
 | 5 | 39 | 0 | the stand-in on every SM |
 | 6 | 38 | 0 | only the guide for readers |
+| 7 | 39 | 0 | the floor and the unevenness beside stacked blocks; the plain timer named in the map |
 
 Run 6 missed c09 once: eight stacked blocks beside the uneven ones. `problems.json` names that map as not clean. The tool now names both.
 
@@ -90,8 +91,8 @@ Part 3, 39 answers per arm:
 The wrong certain answer came from a sentence of `docs/agent-guide.md`, which was corrected before run 6. The arm without ctamap is over
 80 % as well. So on these kernels the source, the compiler's messages and the kernel times already say most of it, and the map adds 0 to 15 points.
 
-Part 1, five runs of 120 measurements: a delay of 20 µs was found in the right place every time. Its length was within 25 % in 119, 110,
-120, 119 and 115 of them. All misses are of one kind: a delay in the phase `compute` of one block, where about 15.0 of the 20 µs show in
+Part 1, six runs of 120 measurements: a delay of 20 µs was found in the right place every time. Its length was within 25 % in 119, 110,
+120, 119, 115 and 108 of them. All misses are of one kind: a delay in the phase `compute` of one block, where 14.8 to 15.2 of the 20 µs show in
 every run. That is the edge of the rule, so it passes or fails by chance: read it as a steady shortfall of 25 %. The likely reason, not
 checked: without the delay another block is the last one. A wait in a loop was right in 24 of 24 in every run (about 20.2 µs).
 The cost of the marks is in docs/overhead.md.
