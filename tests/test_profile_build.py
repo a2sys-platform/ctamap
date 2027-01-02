@@ -241,3 +241,14 @@ def test_replay_durations_match_full_ids_across_parallel_branches():
             replay_durations([dict(rows[0], **change), *rows[1:]], nodes, 2)
     with pytest.raises(ValueError):
         replay_durations(rows, {a: "same", b: "same"}, 2)
+
+
+def test_a_step_cut_by_the_window_does_not_win_a_tie():
+    """Two steps in the window, the first cut: 3 kernels of 5. The whole one has to become the map."""
+    def step(n, at):
+        return [{"start": at + 10 * i, "end": at + 10 * i + 5} for i in range(n)]
+    for steps in ([step(3, 0), step(5, 1000)], [step(5, 0), step(3, 1000)]):
+        got, count, same = pick(steps)
+        assert (len(got), count, same) == (5, 5, 1)
+    assert len(pick([step(5, 0), step(3, 1000), step(3, 2000)])[0]) == 3
+

@@ -387,3 +387,26 @@ for i in range(2):
         assert 'map_build' not in stages
         t = counters.load_capture(run/'counters-device-0.json', 0)
         assert t.strips(1000, 6000)['samples'] == [[0, 1, 0], [5, 6, 1]]
+
+
+def test_a_helper_that_exited_before_the_window_is_not_waited_for(tmp_path):
+    """An engine may run a short Python process while it starts. It loads the hook and is gone before the window."""
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    (tmp_path / f"seen-{child.pid}").write_text("{}")
+    (tmp_path / "seen-1").write_text("{}")
+    (tmp_path / "done-1").write_text("{}")
+    began = time.monotonic()
+    hook = P.wait_collected(str(tmp_path), 30)
+    assert time.monotonic() - began < 5
+    assert P.collection_errors(str(tmp_path), hook) == []
+
+
+def test_a_process_that_died_inside_the_window_is_still_missed(tmp_path):
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    for name in (f"seen-{child.pid}", f"armed-{child.pid}", "seen-1", "done-1"):
+        (tmp_path / name).write_text("{}")
+    hook = P.wait_collected(str(tmp_path), 0.5)
+    assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {child.pid}"]
+

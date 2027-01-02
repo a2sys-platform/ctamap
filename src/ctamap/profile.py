@@ -53,11 +53,36 @@ def _pids(run: str, prefix: str) -> set:
     return {n.split("-", 1)[1] for n in os.listdir(run) if n.startswith(prefix + "-")}
 
 
+def _alive(pid: str) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, ValueError):
+        return False
+    except PermissionError:
+        pass
+    try:                                    # a zombie still has its pid
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+def _note_gone(run: str) -> set:
+    """Mark (gone-<pid>) the processes that loaded the hook and exited before the window began: helpers the command
+    ran while starting. They have no records of the window, and nobody is left to write done-<pid>. One that had begun
+    (armed-<pid>) and died is not among them: its records are lost. Called while the command runs; later all are gone."""
+    for pid in _pids(run, "seen") - _pids(run, "done") - _pids(run, "error") - _pids(run, "armed") - _pids(run, "gone"):
+        if not _alive(pid) and not any(os.path.exists(os.path.join(run, f"{k}-{pid}")) for k in ("armed", "done", "error")):
+            open(os.path.join(run, f"gone-{pid}"), "w").close()
+    return _pids(run, "gone")
+
+
 def wait_collected(run: str, timeout_s: float, proc=None) -> dict:
-    """Until every process that loaded the hook wrote done-<pid> (or error-<pid>), the command exited, or timeout."""
+    """Until every process that loaded the hook and lived to see the window wrote done-<pid> (or error-<pid>), the
+    command exited, or timeout."""
     end = time.time() + timeout_s
     while time.time() < end:
-        seen = _pids(run, "seen")
+        seen = _pids(run, "seen") - _note_gone(run)
         done = _pids(run, "done") | _pids(run, "error")
         if seen and seen <= done:
             break
@@ -73,7 +98,7 @@ def collection_errors(run: str, hook: dict) -> list:
     errors = []
     if not hook["seen"]:
         errors.append("no collector attached")
-    missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"])
+    missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"]) - _pids(run, "gone")
     if missing:
         errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
     for pid in hook["errors"]:

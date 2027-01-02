@@ -148,7 +148,9 @@ def pick(steps, sampled=()):
 
     With PM ``sampled`` intervals (sorted, disjoint), only the best covered of those steps compete: a step between two
     PM windows has no samples to draw."""
-    count = collections.Counter(len(s) for s in steps).most_common(1)[0][0]
+    counts = collections.Counter(len(s) for s in steps)
+    # The window cuts its first and last step. Among few steps a cut one is as common as a whole one: take the larger.
+    count = max(counts, key=lambda n: (counts[n], n))
     same = sorted((s for s in steps if len(s) == count), key=span_ns)
     share = [covered(s, sampled) for s in same]
     best = [s for s, c in zip(same, share) if c >= 0.99 * max(share)]
@@ -383,7 +385,7 @@ def main(argv, report=None):
         meta = {"level": 0, "device": dev, "split": how,
                 "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
                 "steps_in_window": len(steps), "same_kernel_name_order": matches,
-                "selection": "most frequent kernel count (first in tie), best PM coverage if sampled, upper median span",
+                "selection": "most frequent kernel count (largest in tie), best PM coverage if sampled, upper median span",
                 "steps_like_this": same, "steps_like_this_basis": "kernel count only",
                 "kernels": count, "edges": "chain in issue order"}
         try:
