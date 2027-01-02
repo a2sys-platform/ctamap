@@ -262,10 +262,10 @@ def test_a_wait_without_an_edge_asks_for_the_edge():
     assert "missing edge" in first(m)["unknown"][0] and "Slot(waits" not in first(m)["unknown"][0]
 
 
-@pytest.mark.parametrize("beside", [1.7, 2.0, 2.5])
+@pytest.mark.parametrize("beside", [1.7, 2.5, 4.4])
 @pytest.mark.parametrize("repeat", range(3))
 def test_a_neighbour_is_not_uneven_work(beside, repeat):
-    """How much slower a shared block runs is assumed here, not measured."""
+    """On an H100 it took 4.4 times as long (job 3b6e60c9)."""
     x = first(simulate.simulate(cases.quantities("c04", repeat)[0], repeat, beside)[0])
     assert x["cause_id"] == "shared_sms" and x["sure"] == "likely" and x["also"] == []
 
@@ -284,3 +284,50 @@ def test_loop_waits_before_the_release_are_not_work_that_started_late():
     wait, work = diagnose(m)["items"][:2]
     assert (wait["cause_id"], wait["us"]) == ("slow_peer", 14) and work["us"] == pytest.approx(9.8)
     assert work["cause_id"] is None and work["where"]["phase"] is None and any("loop waits lie" in u for u in work["unknown"])
+
+
+def test_two_blocks_of_one_launch_on_an_sm_are_not_uneven_work():
+    """Seen on an H100: blocks 0 and 70 of 132 on one SM took 60 us, the others 37."""
+    def put(c, us, sm):
+        return {**{"sm": sm, "warps": {0: warp(0, 0, us, mix=us - 50)}}}
+    lay = Layout((Slot("k", grid=(12,), phases=("mix",)),))
+    rows = {(0, c): put(c, 60000 if c in (0, 7) else 37000, 0 if c == 7 else c) for c in range(12)}
+    import synth
+    from ctamap.build import build_map
+    names = lay.slots[0].all_phases
+    for r in rows.values():
+        r["warps"][0]["phases"] = {names.index("mix"): r["warps"][0]["end"] - 50}
+    x = first(build_map(lay, synth.ctamap1(lay, rows), Graph(["k"])))
+    assert x["cause_id"] == "stacked_blocks" and x["sure"] == "likely" and x["also"] == [] and x["floor"]["us"] == 37
+
+
+def test_an_early_launch_that_did_not_start_early_is_named():
+    """Seen on an H100: a kernel with 120 KB of shared memory does not start on an SM where one without it runs."""
+    g = Graph(["a", "b"])
+    g.edge("a", "b", "programmatic")
+    for start, late in ((21000, True), (2000, False)):
+        m = make([one("a", "x"), one("b", "mix")], {(0, 0): warp(0, 0, 20000, x=19900), (1, 0): warp(start, 21100, 60000, mix=59900)}, g)
+        assert ("launched to start beside a" in " ".join(first(m)["evidence"])) == late
+
+
+def _launch(n, block):
+    """One launch of n blocks; block(c) -> (us it works, SM)."""
+    import synth
+    from ctamap.build import build_map
+    lay = Layout((Slot("k", grid=(n,), phases=("mix",)),))
+    mix = lay.slots[0].all_phases.index("mix")
+    rows = {(0, c): {"sm": sm, "warps": {0: {"start": 0, "waited": 0, "end": us * 1000 + c, "phases": {mix: us * 1000 - 50}}}}
+            for c in range(n) for us, sm in [block(c)]}
+    return first(build_map(lay, synth.ctamap1(lay, rows), Graph(["k"])))
+
+
+def test_stacked_blocks_do_not_hide_uneven_ones():
+    x = _launch(24, lambda c: (60 if c in (0, 7) else 20 + c, 0 if c == 7 else c))
+    assert x["cause_id"] == "stacked_blocks" and x["also"] == ["uneven work between blocks"]
+    assert x["floor"]["us"] == pytest.approx(43, abs=0.1)  # the longest of the others, not their median
+    assert any("also have more work" in u for u in x["unknown"])
+
+
+def test_more_blocks_than_sms_have_to_share():
+    x = _launch(24, lambda c: (30 if c % 16 < 8 else 16, c % 16))
+    assert x["cause_id"] != "stacked_blocks" and any("more blocks than the map shows SMs" in u for u in x["unknown"])

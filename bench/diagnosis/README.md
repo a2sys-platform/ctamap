@@ -8,7 +8,7 @@ the map is not told what. The cases and their answers are in `cases.py`.
 | c01 | the compiler serialized the wgmma instructions of `project` | let them overlap |
 | c02 | registers of `blend` are in memory | fewer live values |
 | c03 | `blend` builds a table after its wait that does not need the data | build it before the wait |
-| c04 | blocks of `stats`, started early, share SMs with `blend` | move `stats` |
+| c04 | blocks of `stats`, started early, share SMs with `embed` | move `stats` |
 | c05 | `embed` works long, `blend` waits for it | a faster `embed` |
 | c06 | `blend` sleeps between two looks at the flag | another signal |
 | c07 | the other GPU answers late | look at the other GPU |
@@ -17,9 +17,9 @@ the map is not told what. The cases and their answers are in `cases.py`.
 | c10 | `embed` and `blend` became one faster kernel; the preparation of `scale`, hidden before, is now on the path | start it earlier |
 | c11 | `vendor` has no marks and no source | cannot tell: look inside first |
 | c12 | as c05; the wgmma instructions are serialized too, where it does not matter | a faster `embed` |
-| c13 | as c03; registers are in memory too, where it does not matter | the table before the wait |
+| c13 | as c03; registers are in memory too, which costs less than the table | the table before the wait |
 
-Every case also has some of eight harmless oddities, drawn anew for each repeat: many live values in a short loop, serialized
+Every case also has some of six harmless oddities, drawn anew for each repeat: serialized
 wgmma in a short kernel, a short sleep between two looks, a little uneven work, and so on. Otherwise a reader of the launches
 alone would see which value is odd.
 
@@ -49,8 +49,53 @@ alone would see which value is odd.
 - Changed after a review, also before any run on a GPU: `update` runs four blocks per SM, because one has too few loads under way to
   reach the bandwidth; `run.py` also checks that `update` is at the limit (c08), how long `blend` slept (c06) and that the
   preparation was hidden before (c10); both versions of c10 are mapped twice.
+- Changed after the first run on an H100, in the tool and in the cases, until both fitted. So the numbers of part 2 below are fitted
+  and prove little about other kernels:
+  - In the tool: the cause `stacked_blocks` is new and `uneven_blocks` is only `likely`. The two wrong directions called certain
+    were in c03: the tool called two blocks on one SM uneven work. That was a fault of the tool, not of the case.
+  - In c04: `stats` slowed `embed` 4.4 times and `blend` only 1.05 times. The case asked for `blend`; it now asks for `embed`, which is
+    what the tool had answered. `stats` is no longer a harmless oddity.
+  - The stand-in for the other GPU has a block on every SM. With one block the scheduler put two blocks of `blend` on one SM and left
+    another SM out.
+  - `table` is one chain of dependent operations instead of parallel ones, so that a second block on the SM does not slow it. `blend` sleeps exactly
+    as long as told. A short loop with 320 live values is no longer a harmless oddity: `fetch` then takes 12 to 15 µs instead of 1.2.
+  - In c13 the registers in memory do cost that time in `fetch`. The table is still the largest part.
 - A case whose fault did not appear on the GPU (for example, the compiler did not serialize) is repaired and run again, and the
   report says so. It is not dropped.
+
+## Results on an H100
+
+Part 2, all runs in order, 39 maps each. Tool and cases changed between them, see above.
+
+| Run | Right | Wrong directions called certain | What changed before it |
+|---|---|---|---|
+| 1 | 31 | 2 (c03) | |
+| 2 | 21 | 0 | the new c04 and oddities, `stacked_blocks`, and 120 KB of shared memory to keep blocks apart |
+| 3 | 35 | 1 (c06) | the 120 KB taken back |
+| 4 | 35 | 0 | exact sleeps, `table` as a chain |
+| 5 | 39 | 0 | the stand-in on every SM |
+| 6 | 38 | 0 | only the guide for readers |
+| 7 | 39 | 0 | the floor and the unevenness beside stacked blocks; the plain timer named in the map |
+
+Run 6 missed c09 once: eight stacked blocks beside the uneven ones. `problems.json` names that map as not clean. The tool now names both.
+
+Part 3, 39 answers per arm:
+
+| Maps | Reader | Right with ctamap | Right without | Wrong directions called certain, with / without | Passed |
+|---|---|---|---|---|---|
+| run 5 | Haiku | 94.9 % | 94.9 % | 1 / 0 | **no** |
+| run 5 | Sonnet | 100 % | 87.2 % | 0 / 0 | yes |
+| run 6 | Haiku | 100 % | 87.2 % | 0 / 0 | yes |
+| run 6 | Sonnet | 100 % | 84.6 % | 0 / 0 | yes |
+
+The wrong certain answer came from a sentence of `docs/agent-guide.md`, which was corrected before run 6. The arm without ctamap is over
+80 % as well. So on these kernels the source, the compiler's messages and the kernel times already say most of it, and the map adds 0 to 15 points.
+
+Part 1, six runs of 120 measurements: a delay of 20 µs was found in the right place every time. Its length was within 25 % in 119, 110,
+120, 119, 115 and 108 of them. All misses are of one kind: a delay in the phase `compute` of one block, where 14.8 to 15.2 of the 20 µs show in
+every run. That is the edge of the rule, so it passes or fails by chance: read it as a steady shortfall of 25 %. The likely reason, not
+checked: without the delay another block is the last one. A wait in a loop was right in 24 of 24 in every run (about 20.2 µs).
+The cost of the marks is in docs/overhead.md.
 
 ## Run
 
@@ -62,6 +107,5 @@ python simulate.py SIM        # without a GPU: made-up stamps of the same cases,
 ```
 
 `simulate.py` follows a timeline written by hand. Right answers on it show that the questions and the tool fit together, and
-nothing about real kernels. How much a block slows down beside another one (c04) is an assumption there: 1.7 times, and the tests
-also take 2.0 and 2.5. The GPU run measures it. The list of causes in the question uses the words of the tool, which helps the arm with the map. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
+nothing about real kernels. How much a block slows down beside another one (c04) is taken from the H100: 4.4 times. The list of causes in the question uses the words of the tool, which helps the arm with the map. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
 a proof that it is right on kernels it has not seen.

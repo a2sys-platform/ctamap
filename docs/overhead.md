@@ -1,5 +1,49 @@
 # Measured overhead
 
+## The default form (one writer per block, all phases)
+
+H100 SXM 80GB, driver 580, 2027-01-02. Every form ran once per round in a new order, 24 rounds; median change against the normal
+build of the same round, and the middle half of the rounds. Same results in every form.
+
+**Kernels of an inference engine** (job `3b6e60c9`, ctamap `33fb289`). Both products are wgmma pipelines with a wait for memory marked in
+their loop (`CTAMAP_ACC_*(wait_full)`).
+
+| | normal | `CTAMAP_LEVEL=1` | default | default, every loop mark with the ordered timer (`CTAMAP_LOOPS=1`, the default before) |
+|---|---|---|---|---|
+| matrix product, 64 rows | 15.3 µs | +3.6 % (3.3 to 3.9) | +9.5 % (9.3 to 9.7) | +54.0 % (53.6 to 54.3) |
+| matrix product, 2048 rows | 106.4 µs | +1.0 % (0.7 to 1.4) | +5.5 % (4.8 to 6.0) | +65.1 % (63.3 to 66.3) |
+| decode step of a 4B model, 36 layers, 64 rows | 8312 µs | +1.5 % (1.3 to 1.8) | +2.1 % (1.8 to 2.5) | +17.5 % (17.3 to 17.8) |
+
+The ordered timer loads a word from memory before it reads the clock. In a loop that runs in step with its loads this stalls every pass.
+A wait needs no such order: it ends when a polled value has come. So marks of waits (`wait_*`) in loops read the plain timer. A delay
+of 20 µs, put into ten waits of a loop, was found as 20.1 to 20.3 µs (24 of 24, `bench/diagnosis/marks.py`).
+
+The two timers do not give the same sum. `wait_full` of both products, mean over the blocks, median of 8 runs of each form in turns, in brackets the
+lowest and highest run (job `752e0970`, ctamap `3463f84`):
+
+| | passes | plain timer | ordered timer |
+|---|---|---|---|
+| matrix product, 64 rows | 20 | 3.5 µs (3.3 to 3.6) | 5.3 µs (5.3 to 5.4) |
+| matrix product, 2048 rows | 120 or 160 | 7.2 µs (7.1 to 7.2) | 33.8 µs (33.6 to 34.1) |
+
+So maps made before this change, or with `CTAMAP_LOOPS=1`, show more waiting in such a loop than the plain timer: 1.5 and 4.7 times here.
+The ordered marks also make the kernel itself slower, so the share of waiting goes from 21 to 23 % (64 rows) and from 6.5 to 20 % (2048 rows). The likely reason
+is that the ordered mark's own memory read falls inside the sum. What the wait takes without any mark was not measured on these products.
+
+**Kernels of `bench/diagnosis/step.cu`** (job `c674804d`, ctamap `00f4b3f`), no marks in loops:
+
+| | normal | `CTAMAP_LEVEL=1` | default | phase ends only |
+|---|---|---|---|---|
+| embed | 19.4 µs | +4.5 % | +8.5 % | +5.4 % |
+| blend (waits for embed) | 34.9 µs | +9.0 % | +8.0 % | +6.8 % |
+| scale (waits for blend) | 43.6 µs | +7.6 % | +6.6 % | +5.7 % |
+| update | 19.2 µs | +4.6 % | +5.4 % | +3.2 % |
+| project (wgmma) | 21.5 µs | +3.1 % | +5.6 % | +4.5 % |
+| the step | 93.5 µs | +5.5 % | +6.0 % (5.1 to 6.5) | +4.9 % |
+
+`stats` takes 3 µs and gains about 1 µs (+33 %, 23 to 58). All marks of a
+kernel without loop marks together add 1 to 3 µs here, which is too much for kernels of a few µs.
+
 ## Ordered against ISSUE marks on two short kernels
 
 H100, 2026-12-29, job `fe524987`, ctamap `794b868`. Two 512-thread DSV indexer kernels, each launched alone (12-27 µs, one

@@ -94,7 +94,9 @@ agents use the text commands above (and their `--json`), not screenshots.
 
 One block per piece of the critical path, the largest first. Take its lines in this order:
 
-1. **work or wait.** A piece is named after the launch that holds the path: if `b` waits for `a`, the piece is `a`'s. Waiting is never cured in the kernel that waits. Go to whom the line names.
+1. **work or wait.** A piece is named after the launch that holds the path. If `b` waits while `a` still works, the piece is `a`'s work: make
+   `a` faster. If `a` had already ended or published, the piece is `b`'s, a slow handoff: the time lies in how `b` learns that `a` is
+   done, and the code of neither is slow. If `b` waits for another GPU or for other warps, go to whom the line names.
 2. **cause.** Without a word before it, the times in the map show it. `likely:` something real was seen, but how much time it costs
    was not measured (a message of the compiler, blocks that share an SM). `possible:` it depends on a question that only the
    source answers, and the line names the question. Better shown causes come first. `unknown` is an answer too: the map shows where the time is, and not why.

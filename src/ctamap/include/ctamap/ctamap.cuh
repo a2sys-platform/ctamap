@@ -36,7 +36,7 @@
 //                  48..63 CTAMAP_WARP_MAGIC (the record was written by this version)
 //           1,2,4 %clock64 at start / waited / end (frequency diagnostics only).
 //           3,5..28 %globaltimer at main / named phases (at most 24); no average-frequency conversion.
-//                  Bit 63 set: accumulated phase (CTAMAP_ACC_*), bits 0..47 = summed ns,
+//                  Bit 63 set: accumulated phase (CTAMAP_ACC_*), bits 0..46 = summed ns, bit 47 = by the plain timer,
 //                  bits 48..62 = count mod 2^15. Legacy magic 0xC7A2 used clock cycles here.
 //                  Builds with CTAMAP_ISSUE=1 write the next magics (CTAMAP_ISSUE_MAGIC_STEP) and may hold ISSUE stamps:
 //                  bits 32..63 == CTAMAP_ISSUE_TAG, bits 0..31 = the timer's low half. In a packed half bit 31 is set
@@ -110,6 +110,9 @@
 #define CTAMAP_REC_MAGIC_ ((CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC) + CTAMAP_ISSUE_MAGIC_STEP)
 #else
 #define CTAMAP_REC_MAGIC_ (CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC)
+#endif
+#ifndef CTAMAP_LOOPS  // ACC marks in loops: 0 none; 1 every one with the ordered timer; 2 those of waits (wait_*) with the plain timer
+#define CTAMAP_LOOPS 2
 #endif
 #ifndef CTAMAP_ENDS_ONLY  // 1: no START and no WAITED timer, for measuring what those two cost; the records are not maps
 #define CTAMAP_ENDS_ONLY 0
@@ -200,6 +203,19 @@ __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 
   return t;
 }
 __device__ __forceinline__ long long now(long long* buf) { return ordered_now(buf); }
+// The clock of an ACC mark. The ordered timer loads from memory first, in every pass: a pipelined GEMM took 54 to 65 % longer.
+// A wait that polls ends when the value has come and the branch on it is taken, so the plain timer behind it is late enough. Behind a
+// barrier (bar.sync, __syncthreads, a wgmma wait) it is not: use the _ORDERED marks there. At the begin of a wait, work that was issued
+// before and has not finished counts as waiting.
+__device__ constexpr bool is_wait(const char* s) { return s[0] == 'w' && s[1] == 'a' && s[2] == 'i' && s[3] == 't' && s[4] == '_'; }
+template <bool kPlain>
+__device__ __forceinline__ long long loop_now(long long* buf) {
+  if constexpr (!kPlain) return now(buf);
+  long long g;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g) :: "memory");
+  return g;
+}
+#define CTAMAP_LOOP_CLOCK_(name) ctamap::loop_now<CTAMAP_LOOPS == 2 && ctamap::is_wait(#name)>(ctamap_buf)
 __device__ __forceinline__ long long clk() {
   long long t;
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t));
@@ -348,6 +364,11 @@ __device__ __forceinline__ void acc_end(long long* buf, St& s, unsigned L, long 
   s.r = sel(s.r, s.ln, L, (long long)(((unsigned long long)s.r + (unsigned long long)v + (1ull << 48)) | (1ull << 63)));
   direct(buf, s, L, v);
 }
+// the same with the plain timer: bit 47 says so to the host
+__device__ __forceinline__ void acc_end_plain(long long* buf, St& s, unsigned L, long long v) {
+  acc_end(buf, s, L, v);
+  s.r = sel(s.r, s.ln, L, (long long)((unsigned long long)s.r | (1ull << 47)));
+}
 __device__ __forceinline__ void place(St& s) {  // record address + identity word
   const unsigned id = cta();
   s.o = slot(id, s.ln);
@@ -462,8 +483,21 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
     if (cond) CTAMAP_ACC_END(name);   \
   } while (0)
 // ACC_BEGIN and ACC_END of a name must pair up on every pass (a BEGIN without its END leaves the sum undefined)
-#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
-#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+#if CTAMAP_LOOPS
+#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), CTAMAP_LOOP_CLOCK_(name)))
+#define CTAMAP_ACC_END(name)                                                                                     \
+  CTAMAP_ON_(if constexpr (CTAMAP_LOOPS == 2 && ctamap::is_wait(#name))                                          \
+                 ctamap::acc_end_plain(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), CTAMAP_LOOP_CLOCK_(name));  \
+             else ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+// for a wait that is no poll (a barrier): always the ordered timer
+#define CTAMAP_ACC_BEGIN_ORDERED(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+#define CTAMAP_ACC_END_ORDERED(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+#else
+#define CTAMAP_ACC_BEGIN_ORDERED(name) ((void)0)
+#define CTAMAP_ACC_END_ORDERED(name) ((void)0)
+#define CTAMAP_ACC_BEGIN(name) ((void)0)
+#define CTAMAP_ACC_END(name) ((void)0)
+#endif
 #define CTAMAP_END() CTAMAP_ON_(ctamap::finish(ctamap_buf, ctamap_s))
 // communication marks (docs/instrumenting-kernels.md "Communication kernels"): phases sent / wait / received, declared
 // in CTAMAP_PHASES; never inside a spin / poll loop. Level 1 marks (the cross-GPU clock fit and the wait split need
@@ -497,6 +531,10 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #undef CTAMAP_PHASE_AT
 #undef CTAMAP_ACC_BEGIN
 #undef CTAMAP_ACC_END
+#undef CTAMAP_ACC_BEGIN_ORDERED
+#undef CTAMAP_ACC_END_ORDERED
+#define CTAMAP_ACC_BEGIN_ORDERED(name) ((void)0)
+#define CTAMAP_ACC_END_ORDERED(name) ((void)0)
 #define CTAMAP_PHASE(name) ((void)0)
 #define CTAMAP_PHASE_ISSUE(name) ((void)0)
 #define CTAMAP_PHASE_FIRST(name) ((void)0)
@@ -527,6 +565,8 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #define CTAMAP_PHASE_IF(name, cond) ((void)0)
 #define CTAMAP_ACC_BEGIN(name) ((void)0)
 #define CTAMAP_ACC_END(name) ((void)0)
+#define CTAMAP_ACC_BEGIN_ORDERED(name) ((void)0)
+#define CTAMAP_ACC_END_ORDERED(name) ((void)0)
 #define CTAMAP_ACC_BEGIN_IF(name, cond) ((void)0)
 #define CTAMAP_ACC_END_IF(name, cond) ((void)0)
 #define CTAMAP_END() ((void)0)
@@ -559,6 +599,10 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
 #if defined(CTAMAP) && CTAMAP && CTAMAP_PACKED && CTAMAP_LEVEL >= 3
 #undef CTAMAP_ACC_BEGIN
 #undef CTAMAP_ACC_END
+#undef CTAMAP_ACC_BEGIN_ORDERED
+#undef CTAMAP_ACC_END_ORDERED
+#define CTAMAP_ACC_BEGIN_ORDERED(...) CTAMAP_ACC_BEGIN()
+#define CTAMAP_ACC_END_ORDERED(...) CTAMAP_ACC_BEGIN()
 #undef CTAMAP_ACC_BEGIN_FIRST
 #undef CTAMAP_ACC_END_FIRST
 #define CTAMAP_ACC_BEGIN(...) static_assert(false, "packed phases do not support ACC")

@@ -49,6 +49,7 @@ Node:
 | `needs` | `bytes` and / or `flops` that the launch cannot avoid, as its slot says: the base of its floor |
 | `cta_wait_us` | `{cta: µs}`: marked waits of the CTA's last-ending writer after its release, for every CTA that has some |
 | `acc` | `{cta: [[warp, phase, total_us, count], ...]}`: accumulated phases (loop mode ACC) |
+| `plain_timer_acc` | the accumulated phases whose sums came from the plain timer (`CTAMAP_LOOPS=2`, waits that poll). Absent: all ordered |
 | `warp_summary` | role -> `warps` and the median µs after the warp's start of each phase (`<phase>.acc_us`, `<phase>.count`) |
 
 Path segment: `kind` (`work`, `handoff`, `slot`, `launch`, `skew`, `wait`), `node`, `cta`, `start`, `end`, optional `producer`
@@ -221,7 +222,7 @@ the other), 1 of 10 (two and two), 1 of 25 (three and three).
 | `us`, `pct`, `launches` | length on the path, share of the step, number of launches |
 | `what` | `work`, `waiting`, or `unknown: work or waiting` (a launch without marks) |
 | `on_whom` | for a wait: the launch, role, GPU or SM it waits for; `unknown` if nothing says it |
-| `cause_id`, `cause`, `also` | the cause by rule, in words, and further ones that were seen. null: unknown. Ids: `hardware_limit`, `shared_sms`, `uneven_blocks`, `work_behind_a_wait`, `started_late`, `wgmma_serialized`, `registers_spilled`, `slow_producer`, `exposed_by_the_last_change`, `slow_handoff`, `slow_transfer`, `slow_peer`, `slow_role`, `no_free_slot`, `cannot_tell` |
+| `cause_id`, `cause`, `also` | the cause by rule, in words, and further ones that were seen. null: unknown. Ids: `hardware_limit`, `stacked_blocks`, `shared_sms`, `uneven_blocks`, `work_behind_a_wait`, `started_late`, `wgmma_serialized`, `registers_spilled`, `slow_producer`, `exposed_by_the_last_change`, `slow_handoff`, `slow_transfer`, `slow_peer`, `slow_role`, `no_free_slot`, `cannot_tell` |
 | `sure` | `shown` (by times in the map), `likely` (seen, its cost not measured), `possible` (the source has to decide); null without a cause |
 | `floor` | `us`, `why`, optional `limit`, `times_floor`; null: unknown |
 | `evidence`, `fits`, `unknown` | sentences: what shows it, which changes fit, what the map cannot tell |

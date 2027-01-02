@@ -274,3 +274,20 @@ def test_counted_loop_and_schema_drift(n):
     raw[b+5] ^= ((synth.BASE + 2) & 0x7fffffff | 0x80000000)
     with pytest.raises(ValueError, match="conflicting"):
         parse(raw, lay)
+
+
+def test_a_sum_by_the_plain_timer_says_so():
+    """Bit 47 of an accumulated phase (ctamap.cuh acc_end_plain): the label, not a part of the sum."""
+    from ctamap.build import build_map
+    from ctamap.graph import Graph
+    lay = Layout((Slot("k", grid=(1,), phases=("wait_a", "wait_b")),))
+    k = lay.slots[0].all_phases.index("wait_a")
+    warp = {"start": 0, "waited": 0, "end": 9000, "acc": {k: (1500 | R.ACC_PLAIN_BIT, 3), k + 1: (700, 2)}}
+    raw = synth.ctamap1(lay, {(0, 0): {"sm": 0, "warps": {0: warp}}}, header=False)
+    raw[R.HDR_WORDS] = synth._s64((raw[R.HDR_WORDS] & ((1 << 48) - 1)) | R.WARP_MAGIC << 48)  # the current writer
+    st = parse(raw, lay)
+    assert st.plain_acc == [["wait_a"]]
+    node = build_map(lay, raw, Graph(["k"]))["nodes"][0]
+    assert node["plain_timer_acc"] == ["wait_a"]
+    assert [r[1:] for r in node["acc"]["0"]] == [["wait_a", 1.5, 3], ["wait_b", 0.7, 2]]
+    assert "s.r | (1ull << 47)" in open(HDR).read() and R.ACC_PLAIN_BIT == 1 << 47

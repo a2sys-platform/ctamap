@@ -45,9 +45,22 @@ def problems(name, g, q, m, prev=None):
             out.append(f"not spilled, or it costs little: {slower:.2f} times the time per value of the good build")
     if name == "c04":
         beside = {c[1] for c in ctas["stats"]}
-        n = sum(c[1] in beside for c in ctas["blend"])
-        if not 8 <= n <= cases.SM - 8:
-            out.append(f"{n} of {cases.SM} blocks of blend sit beside stats")
+        took = {True: [], False: []}
+        for c in ctas["embed"]:
+            took[c[1] in beside].append(c[5] - c[3])
+        if min(map(len, took.values())) < 8 or median(took[True]) < 1.3 * median(took[False]):
+            out.append(
+                f"{len(took[True])} of {cases.SM} blocks of embed sit beside stats, or they are not slower there"
+            )
+    if want in (
+        "embed",
+        "blend",
+        "scale",
+    ):  # the scheduler sometimes puts two blocks of one launch on an SM and leaves another SM out
+        sms = [c[1] for c in ctas[want]]
+        took = {k: [c[5] - c[2] for c in ctas[want] if (sms.count(c[1]) > 1) == k] for k in (True, False)}
+        if took[True] and median(took[True]) > 1.15 * median(took[False]):
+            out.append(f"{len(took[True])} blocks of {want} share an SM with another one of it and are slower")
     if name == "c06":
         asleep = sum(
             s["end"] - s["start"] for s in m["path"] if s["node"] == "blend" and s.get("phase") == "wait_ready"

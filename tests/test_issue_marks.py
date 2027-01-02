@@ -50,7 +50,7 @@ def host_header():
     body("smid", "return 7;")
     body("sel", "return ln == L ? v : r;")
     s, n = re.subn(r'asm volatile\("mov\.u64 %0, %%globaltimer;" : "=l"\(g\) :: "memory"\);', "g = T += 100;", s)
-    assert n == 2 and "asm" not in re.sub(r"//.*", "", s)  # ENTRY_CLOCK and ISSUE; nothing else reads hardware
+    assert n == 3 and "asm" not in re.sub(r"//.*", "", s)  # ENTRY_CLOCK, ISSUE and waits in loops; nothing else reads hardware
     return s
 
 

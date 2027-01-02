@@ -12,7 +12,7 @@ CTAMAP_PHASES(table, wait_ready, fetch, mix, sent, received, store, out, tail, p
 __device__ __forceinline__ unsigned long long now() { unsigned long long t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); return t; }
 __device__ __forceinline__ int see(const int* p) { int v; asm volatile("ld.volatile.global.s32 %0, [%1];" : "=r"(v) : "l"(p) : "memory"); return v; }
 __device__ __forceinline__ void tell(int* p, int v) { asm volatile("st.volatile.global.s32 [%0], %1;" ::"l"(p), "r"(v) : "memory"); }
-__device__ __forceinline__ void rest(int ns) { asm volatile("nanosleep.u32 %0;" ::"r"(ns)); }
+__device__ __forceinline__ void rest(int ns) { const unsigned long long t = now(); while (now() - t < (unsigned long long)ns) asm volatile("nanosleep.u32 32;"); }
 __device__ __forceinline__ void let_next_start() { asm volatile("griddepcontrol.launch_dependents;" ::: "memory"); }
 __device__ __forceinline__ void wait_for_the_one_before() { asm volatile("griddepcontrol.wait;" ::: "memory"); }
 // four values that do not depend on each other, n rounds
@@ -59,7 +59,7 @@ extern "C" __global__ void __launch_bounds__(128) blend(const float* x, float* y
     while (see(ready) < goal) rest(nap);
   __syncthreads();
   CTAMAP_PHASE(wait_ready);
-  angle[threadIdx.x] = turn(threadIdx.x * 1e-4f, entries);
+  angle[threadIdx.x] = chain(threadIdx.x * 1e-4f, entries);
   __syncthreads();
   CTAMAP_PHASE(table);
   float v[LIVE];

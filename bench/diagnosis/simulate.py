@@ -19,8 +19,8 @@ from ctamap.record import Layout  # noqa: E402
 PEAK = 2.6e12
 
 
-def simulate(q, seed=0, beside=1.7):
-    """(map, {launch: (start, end) us}) of one step. ``beside``: how much slower a block runs beside ``stats``; assumed, not measured."""
+def simulate(q, seed=0, beside=4.4):
+    """(map, {launch: (start, end) us}) of one step. ``beside``: how much slower a block runs beside ``stats``; measured on an H100: 4.4 times (c04)."""
     rng = random.Random(seed)
     j = lambda v, r=0.03: v * (1 + rng.uniform(-r, r))  # noqa: E731
     elements = (
@@ -63,7 +63,7 @@ def simulate(q, seed=0, beside=1.7):
         outs = []
         for c in range(cases.SM):
             s = 0.5 + 0.008 * c
-            outs.append(o := s + j(q["embed"]))
+            outs.append(o := s + j(q["embed"]) * slow(c, s))
             put("embed", c, s, s + 0.05, o + q["after"] + 0.1, out=o, tail=o + q["after"])
         ready, begin = max(outs), 2.0
         nap = q["nap_ns"] / 1000
@@ -73,7 +73,7 @@ def simulate(q, seed=0, beside=1.7):
             w = s + (int((ready - s) / nap) + 1) * nap + 0.5 if nap > 1 else ready + 0.5 + rng.uniform(0, 0.1)
             t = w + j(q["table"])
             f = t + j(0.8)
-            mixed[c] = f + j(q["mix"] + q["slope"] * c / cases.SM) * slow(c, f)
+            mixed[c] = f + j(q["mix"] + q["slope"] * c / cases.SM)
             rest[c] = (s, w, t, f)
         reply, ends = mixed[0] + 0.1 + q["reply"] + 0.5, []
         for c, (s, w, t, f) in rest.items():
