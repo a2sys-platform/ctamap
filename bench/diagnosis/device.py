@@ -30,6 +30,7 @@ class Gpu:
             256, dtype=torch.int32, device=self.dev
         )  # ready, sent, reply, go: a cache line or more apart
         self.streams = {1: torch.cuda.Stream(), 2: torch.cuda.Stream(), 3: torch.cuda.Stream()}
+        self.starter = torch.cuda.Stream()  # not the default stream: that one waits for all others
         self.src, self.closed = (HERE / "step.cu").read_text(), (HERE / "closed.cu").read_text()
         self.made, self.tracer, self.ran, self.number, self.embeds = {}, cupti.KernelTracer(), 0, 0, 0
         self.rate, self.peak = {}, None
@@ -102,7 +103,7 @@ class Gpu:
             )
         _ck(
             cu.cuStreamWriteValue32(
-                cu.CUstream(torch.cuda.current_stream().cuda_stream), cu.CUdeviceptr(go), self.ran, 0
+                cu.CUstream(self.starter.cuda_stream), cu.CUdeviceptr(go), self.ran, 0
             ),
             "start",
         )

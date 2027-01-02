@@ -99,7 +99,7 @@ def truth(g):
         )
         _ck(
             cu.cuStreamWriteValue32(
-                cu.CUstream(torch.cuda.current_stream().cuda_stream), cu.CUdeviceptr(go), number, 0
+                cu.CUstream(g.starter.cuda_stream), cu.CUdeviceptr(go), number, 0
             ),
             "start",
         )

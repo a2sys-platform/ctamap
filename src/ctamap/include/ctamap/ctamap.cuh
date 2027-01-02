@@ -111,6 +111,9 @@
 #else
 #define CTAMAP_REC_MAGIC_ (CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC)
 #endif
+#ifndef CTAMAP_LOOPS  // ACC marks: 0 none, 1 with the ordered timer (a load from memory each), 2 with the timer as it is at that point
+#define CTAMAP_LOOPS 1
+#endif
 #ifndef CTAMAP_ENDS_ONLY  // 1: no START and no WAITED timer, for measuring what those two cost; the records are not maps
 #define CTAMAP_ENDS_ONLY 0
 #endif
@@ -200,6 +203,16 @@ __device__ __forceinline__ long long ordered_now(long long* buf, unsigned dep = 
   return t;
 }
 __device__ __forceinline__ long long now(long long* buf) { return ordered_now(buf); }
+// the clock of the ACC marks
+__device__ __forceinline__ long long loop_now(long long* buf) {
+#if CTAMAP_LOOPS == 2
+  long long t;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)::"memory");
+  return t;
+#else
+  return now(buf);
+#endif
+}
 __device__ __forceinline__ long long clk() {
   long long t;
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t));
@@ -462,8 +475,13 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
     if (cond) CTAMAP_ACC_END(name);   \
   } while (0)
 // ACC_BEGIN and ACC_END of a name must pair up on every pass (a BEGIN without its END leaves the sum undefined)
-#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
-#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))
+#if CTAMAP_LOOPS
+#define CTAMAP_ACC_BEGIN(name) CTAMAP_ON_(ctamap::acc_begin(ctamap_s, 1 + (ctamap_ph_##name), ctamap::loop_now(ctamap_buf)))
+#define CTAMAP_ACC_END(name) CTAMAP_ON_(ctamap::acc_end(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::loop_now(ctamap_buf)))
+#else
+#define CTAMAP_ACC_BEGIN(name) ((void)0)
+#define CTAMAP_ACC_END(name) ((void)0)
+#endif
 #define CTAMAP_END() CTAMAP_ON_(ctamap::finish(ctamap_buf, ctamap_s))
 // communication marks (docs/instrumenting-kernels.md "Communication kernels"): phases sent / wait / received, declared
 // in CTAMAP_PHASES; never inside a spin / poll loop. Level 1 marks (the cross-GPU clock fit and the wait split need
