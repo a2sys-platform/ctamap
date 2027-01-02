@@ -268,6 +268,14 @@ def summarize(m: Mapping, top: int = 10, hbm_low: float = overlay.HBM_LOW_PCT, k
     if early:
         out["early_release"] = [{"node": k, "producers": sorted(v)} for k, v in early.items()
                                 if not krx or krx.search(k) or krx.search(str(byname[k].get("kind", k)))]
+    wrote: dict = {}
+    for n in nodes:
+        if n.get("writers") and (not krx or krx.search(n["name"]) or krx.search(str(n.get("kind", "")))):
+            roles = {r[0]: r[1] for rows_ in (n.get("warps") or {}).values() for r in rows_ if n.get("roles")}
+            wrote.setdefault(str(n.get("kind", n["name"])), ", ".join(
+                f"warp {w}" + (f" ({roles[w]})" if w in roles else "") for w in n["writers"]))
+    if wrote:
+        out["writers"] = wrote
     flows = {n["name"]: n["phase_flow"] for n in nodes if n.get("phase_flow")
              and (not krx or krx.search(n.get("kind", n["name"])) or krx.search(n["name"]))}
     if flows:
@@ -376,6 +384,12 @@ def render_text(s: Mapping) -> str:
             else:
                 hist = ", ".join(f"{n} × {warps}" for n, warps in row["warps_by_count"].items())
             L.append(f"  {row['phase']} [{row['source']}]: {hist}")
+    if s.get("writers"):
+        groups: dict = {}
+        for k, who in s["writers"].items():
+            groups.setdefault(who, []).append(k)
+        L.append("written by (per CTA; its end is the last of these): " + "; ".join(
+            f"{who}: {', '.join(ks[:8])}{' ...' if len(ks) > 8 else ''}" for who, ks in groups.items()))
     L.append(f"decision: {s['decision_rule']}")
     comm = s.get("communication", {})
     if "boundary_cost_us" in comm:

@@ -930,7 +930,7 @@ def occupancy_sm90(regs: int, smem: int, threads: int) -> int:
     return max(0, min(32, by_regs, by_warps, by_smem))
 
 
-def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, arch: Optional[str] = None,
+def build_check(src: str, kernels, warps: Optional[int] = None, block: Optional[int] = None, arch: Optional[str] = None,
                 sass: bool = True) -> dict:
     """Compile normal and stamped builds of each kernel (NVRTC) and compare registers / spills / shared memory /
     occupancy; with ``sass`` also the off-build identity. Works without a GPU (occupancy from the ptxas report)."""
@@ -942,7 +942,7 @@ def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, 
     s = _blank(src)
     res = {"kernels": {}, "ok": True, "arch": arch}
     a, la = compile_cubin(src, [], arch)
-    b, lb = compile_cubin(src, ["CTAMAP=1", f"CTAMAP_WARPS={int(warps)}"], arch)
+    b, lb = compile_cubin(src, ["CTAMAP=1", *([f"CTAMAP_WARPS={int(warps)}"] if warps else [])], arch)
     for k in kernels:
         bt = block
         m = re.search(r"__launch_bounds__\s*\(\s*(\d+)[^)]*\)\s*\w*\s*" + re.escape(k) + r"\s*\(", s)
@@ -963,7 +963,7 @@ def build_check(src: str, kernels, warps: int = 4, block: Optional[int] = None, 
     return res
 
 
-def check_file(path: str, build: bool = False, sass: bool = False, warps: int = 4, block: Optional[int] = None,
+def check_file(path: str, build: bool = False, sass: bool = False, warps: Optional[int] = None, block: Optional[int] = None,
                arch: Optional[str] = None) -> Report:
     src = open(path).read()
     rep = check_cute(src, path) if path.endswith(".py") else check_cuda(src, path)

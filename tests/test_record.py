@@ -25,7 +25,7 @@ def test_header_constants_match_parser():
 
 
 def test_layout_offsets_alignment_and_json():
-    lay = Layout((Slot("a", grid=(3,), warps=2), Slot("b", grid=(1,), stamped=False), Slot("c", grid=(2,), fmt="cta1")))
+    lay = Layout((Slot("a", grid=(3,), warps=2), Slot("b", grid=(1,), warps=4, stamped=False), Slot("c", grid=(2,), fmt="cta1")))
     assert [s.rec_words for s in lay.slots] == [16 + 64, 16 + 4 * 32, 16] and lay.slots[1].ctas == 0
     assert lay.offsets == [0, 240, 240] and lay.words == 240 + 32
     assert all(o % 16 == 0 for o in lay.offsets)

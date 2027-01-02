@@ -73,6 +73,9 @@ def build_map(layout: Layout, raw: Sequence[int], graph: Optional[Graph] = None,
     return m
 
 
+WARP_KEYS = 4096  # an event is (CTA, warp): more than any block has warps
+
+
 def comm_slots(layout: Layout) -> list:
     """Indices of the launches that stamp both ``sent`` and ``received``."""
     return [j for j, sl in enumerate(layout.slots) if "sent" in sl.phases and "received" in sl.phases]
@@ -96,7 +99,7 @@ def comm_events(sets: Mapping[int, object]) -> list:
                 for w in x.warps:
                     if w.t[ks] is None or w.t[kr] is None:
                         continue
-                    keys.append(x.cta * (sl.warps + 1) + w.warp)
+                    keys.append(x.cta * WARP_KEYS + w.warp)
                     S.append(w.t[ks])
                     G.append(w.t[kr])
                     Wt.append(w.t[kw] if kw is not None and w.t[kw] is not None else w.t[ks])
@@ -104,7 +107,7 @@ def comm_events(sets: Mapping[int, object]) -> list:
             cols[r] = (np.asarray(keys, dtype=np.int64), np.asarray(S, dtype=float), np.asarray(Wt, dtype=float),
                        np.asarray(G, dtype=float), np.asarray(E, dtype=float))
         ev = CC.events(sl.name, cols, {r: sets[r].origin_ns for r in ranks}, ref=ranks[0])
-        ev.warps = sl.warps
+        ev.warps = WARP_KEYS - 1
         if len(ev):
             out.append(ev)
     return out

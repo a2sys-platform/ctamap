@@ -500,7 +500,7 @@ def main(argv=None) -> int:
     p.add_argument("sources", nargs="+")
     p.add_argument("--build", action="store_true", help="compile both builds (NVRTC): regs / spills / smem / occupancy")
     p.add_argument("--sass", action="store_true", help="off build == stripped source, byte for byte (NVRTC)")
-    p.add_argument("--warps", type=int, default=4)
+    p.add_argument("--warps", type=int, default=None, help="check the build that records warps 0..N-1 (default: one writer)")
     p.add_argument("--block", type=int)
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_check)

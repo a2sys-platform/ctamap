@@ -132,6 +132,7 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
                 nd["issue_phases"] = st.issue_phases[j]
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
+            nd["writers"] = sorted({w.warp for x in cs for w in x.warps})
             if sl.waits:
                 nd["waits"] = dict(sl.waits)
             nd["warp_summary"] = warp_summary(st, j)

@@ -263,7 +263,7 @@ def check_light(capture: Capture, found: list) -> None:
                 continue
             marked = {slot.all_phases[k] for w in warps for k in range(4, len(w.t)) if w.t[k] is not None} - set(COMM)
             marked |= {slot.all_phases[k] for w in warps for k, *_ in w.acc}
-            if slot.warps != 1 or marked:
+            if (slot.warps != 1 and not slot.writers) or marked:
                 raise Mismatch(
                     f"{capture}: {slot.name} ({name}) records "
                     + (f"the phases {', '.join(sorted(marked))}" if marked else f"{slot.warps} warps per CTA")

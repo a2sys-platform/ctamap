@@ -4,7 +4,7 @@ launcher works as long as it appends the stamp pointer as the last kernel argume
 
     src = open("kernels.cu").read()
     k = Kernel.build(src, "my_kernel", stamped=False)                   # normal build: CTAMAP macros are empty
-    ks = Kernel.build(src, "my_kernel", stamped=True, warps=8)          # -DCTAMAP=1 -DCTAMAP_WARPS=8
+    ks = Kernel.build(src, "my_kernel", stamped=True)                   # -DCTAMAP=1 -DCTAMAP_WRITERS=0
     k.launch(grid, block, [ptr(x), i32(n)], stream=torch.cuda.current_stream().cuda_stream)
     ks.launch(grid, block, [ptr(x), i32(n), ptr(stamp_slice)], ...)
     k.attrs()   # registers, local memory, static shared memory, ptxas log
@@ -127,12 +127,15 @@ class Kernel:
     drop_stamp: bool = False  # asked for stamped, built normal (`ctamap pair`): launch without the stamp pointer
 
     @classmethod
-    def build(cls, src: str, name: str, stamped: bool = False, warps: int = 4, defines: Sequence[str] = (),
-              arch: Optional[str] = None, include_dirs: Sequence[str] = (), load: bool = True) -> "Kernel":
-        marks = passes.macros(warps) if stamped else {}
+    def build(cls, src: str, name: str, stamped: bool = False, warps: Optional[int] = None, defines: Sequence[str] = (),
+              arch: Optional[str] = None, include_dirs: Sequence[str] = (), load: bool = True,
+              writers: Sequence[int] = ()) -> "Kernel":
+        """``stamped``: one writer per CTA (warp 0), or the warps in ``writers``, or warps 0..``warps``-1."""
+        marks = passes.macros(warps, writers) if stamped else {}
         d = list(defines)
         if stamped and passes.current() in ("normal", "light"):  # this pass decides the level and the warps
-            d = [x for x in d if x.partition("=")[0] not in ("CTAMAP", "CTAMAP_LEVEL", "CTAMAP_WARPS", "CTAMAP_GUARD")]
+            d = [x for x in d if x.partition("=")[0] not in ("CTAMAP", "CTAMAP_LEVEL", "CTAMAP_WARPS", "CTAMAP_WRITERS",
+                                                          "CTAMAP_GUARD")]
         d += [f"{key}={value}" for key, value in marks.items()]
         cub, log = compile_cubin(src, d, arch, include_dirs)
         k = cls(name, bool(marks), cub, log, defines=d, drop_stamp=stamped and not marks)
@@ -198,7 +201,7 @@ class Kernel:
         _ck(cu.cuLaunchKernelEx(cfg, self.func, params, 0), f"launch(pdl) {self.name}")
 
 
-def kernel_pair(src: str, name: str, warps: int = 4, **kw) -> tuple:
+def kernel_pair(src: str, name: str, warps: Optional[int] = None, **kw) -> tuple:
     """(normal, stamped) builds of one kernel."""
     return Kernel.build(src, name, False, **kw), Kernel.build(src, name, True, warps=warps, **kw)
 
