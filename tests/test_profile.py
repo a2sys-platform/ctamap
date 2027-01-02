@@ -460,3 +460,25 @@ def test_an_engines_own_ids_are_waited_for(tmp_path, name):
     _finished(tmp_path)
     hook = P.wait_collected(str(tmp_path), 0.5)
     assert P.collection_errors(str(tmp_path), hook) == [f"collectors did not finish: {name}"]
+
+
+def test_a_helper_whose_collector_failed_before_the_window_does_not_spoil_the_capture(tmp_path):
+    """Seen with stock vLLM: CUPTI did not start in a short process that the command ran first."""
+    pid = _ended_process(tmp_path)
+    (tmp_path / f"error-{pid}").write_text('{"error": "activity callbacks: CUPTI_ERROR_UNKNOWN"}')
+    alive = str(os.getpid())
+    (tmp_path / f"seen-{alive}").write_text(json.dumps({"pid": int(alive), "pidns": P.pid_namespace()}))
+    (tmp_path / f"error-{alive}").write_text('{"error": "x"}')
+    P.note_gone(str(tmp_path))
+    _finished(tmp_path)
+    hook = P.hook_state(str(tmp_path))
+    assert hook["gone_before_window"] == [pid] and hook["errors"] == sorted([pid, alive])  # said, not hidden
+    assert P.collection_errors(str(tmp_path), hook) == [f"collector {alive} failed: x"]
+
+
+def test_a_hook_that_failed_before_it_was_seen_and_is_gone_does_not_spoil_the_capture(tmp_path):
+    """The Python hook writes seen-<pid> last, so a failure leaves only error-<pid>."""
+    pid = _ended_process(tmp_path)
+    (tmp_path / f"seen-{pid}").rename(tmp_path / f"error-{pid}")
+    P.note_gone(str(tmp_path))
+    assert (tmp_path / f"gone-{pid}").exists()

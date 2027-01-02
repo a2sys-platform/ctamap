@@ -568,7 +568,7 @@ def main(argv=None) -> int:
     p.add_argument("--join", metavar="DIR", help="only join the captures of an earlier run")
     p.add_argument("--rounds", type=int, default=2, help="runs of every capture (default 2: shows how much an overhead moves)")
     p.add_argument("--no-normal", action="store_true", help="two captures per round; the overhead of the light one stays unknown")
-    p.add_argument("--gap-us", type=float, default=20.0, help="idle time that separates steps without a CUDA graph")
+    p.add_argument("--gap-us", type=float, default=20.0, help="idle time that separates steps without a CUDA graph or a copy of a result to the host")
     p.add_argument("--top", type=int, default=30, help="kernels shown in the text")
     p.add_argument("--json", action="store_true", help="print the JSON document instead of the text")
     for flag, kw in (("--delay-s", dict(type=float, default=10.0)), ("--window-ms", dict(type=float, default=300.0)),

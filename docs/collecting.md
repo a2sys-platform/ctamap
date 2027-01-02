@@ -131,6 +131,48 @@ a stamped kernel becomes a completion edge, the step changes, and `pair` refuses
 Stamp only the kernels you study: give the others `Slot(stamped=False)` and launch their normal build. Their bars come
 from CUPTI (Level 0), so the walk still crosses them, and the rest of the step is not perturbed.
 
+### How a window is split into steps
+
+Without marks the map shows one step of the window. `ctamap profile` finds the steps in this order:
+
+1. **Copies of a result to the host.** A server hands the tokens of each step to the host, so the kernels between two such copies are one
+   step. Both collectors note these copies, each with its GPU. This also works when kernels never pause, as in vLLM with async scheduling,
+   and when a step is a CUDA graph with plain launches around it, or many small graphs. All of them have to run on one stream; else the
+   edges between the parts are not known and there is no map.
+2. **Replays of a CUDA graph**, when the whole step is one graph: launches outside the graphs take less than 0.5 % of the kernels' time.
+3. **Idle gaps** of `--gap-us`, when there is neither.
+
+If one way fails the checks below, the next one is tried. `meta` says which one it was (`split`), how many whole steps the window had, how
+many pieces it cut, and `step_period_us`, the time from the start of a step to the start of the next. That is the step time the engine
+sees; the span of one step leaves out the gap behind it.
+
+**When there is no map.** A piece of a step looks like a step, so pieces are compared with each other. The status is then `failed`, and the
+error says why:
+
+- fewer than two whole pieces between copies, or kernels up to the edge of the window without a gap and without copies;
+- different pieces in a fixed order that repeats (up to 12 of them): an engine that copies more than once per step, a draft model that
+  runs three times before the target, but also prompt and decode steps that strictly take turns;
+- pieces between copies that are nearly all different (the most frequent kind is less than a quarter), are one kernel, or, with fewer
+  than five, do not fit the cut pieces at the window's edges;
+- pieces with less than half the kernels of the pieces that most kernels are in: single kernels between short gaps;
+- a piece that is an exact repetition of a shorter one: more steps than copies, or a rank that runs nothing but equal layers;
+- a graph with plain launches beside it that take 0.5 % or more, when no copies show the whole step;
+- different graphs between two copies, when the copies do not show whole steps: one graph is then only a part.
+
+Take a longer window then. A window of `--manual` is not judged: it holds what you put into it. Replays of one graph and idle gaps
+split it; with several graphs, or launches beside a graph, all of it is one step.
+
+**When the step is in doubt.** There is a map, and `meta.step_in_doubt` (also in `window.txt`) says what is open: no other piece of the
+window is like this one; few like it stand in a row and others run other kernels; the window has other graphs and no copies to go by; nearly equal pieces, or whole graphs of different kinds, take turns in a fixed order; launches outside the graphs were left out.
+
+**What is not seen.** A draft model that runs 12 times or more before its target, each time with a copy, looks like steps of the draft. Equal copies at equal places of equal halves of a step, or the same graph replayed twice per step without a copy and
+without plain launches, look like more and shorter steps. Compare `step_period_us` with the engine's own step time once per setup. Copies
+made with 2D calls or with a direction that CUDA has to find out itself (`cudaMemcpyDefault`, `cuMemcpyAsync`) are not noted by the
+native collector. When several processes use one GPU, copies are not used for it. The Python
+collector reads records under the engine's interpreter lock and can stop the engine for most of a second: a window that falls into such a stop
+is nearly empty and refused. Prefer the native collector for a server. In files of an older collector without the GPU of a
+copy, they are not used for a process with several GPUs.
+
 `ctamap profile` retains raw records even when collection or map construction fails. Read `profile.json.status`
 before interpreting maps: a missing collector, unfinished collector, collector error, dropped activity records,
 failed command in `--wait` mode, or failed build makes the run fail. A cancelled run exits 130. Partial maps remain

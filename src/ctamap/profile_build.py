@@ -1,10 +1,11 @@
 """Maps from a `ctamap profile` run directory (`ctamap profile` calls it after the command; also
 `python -m ctamap.profile_build <run dir> [--key KEY]`).
 
-Level 0 (every engine): the CUPTI kernel records of each GPU (kernels-<pid>.json) are split into steps: the
-kernels one CUDA graph replay launched (they share the replay's correlation id), else runs of kernels separated by
-an idle gap of at least --gap-us. Of the steps with the most common kernel count, the one of median length becomes
-a map: one node per kernel, in issue order, with its CUPTI interval (ctamap fills unstamped launches from CUPTI);
+Level 0 (every engine): the CUPTI kernel records of each GPU (kernels-<pid>.json) are split into steps (split_steps):
+the kernels between two copies of a result to the host, as a server makes one per step; else the kernels one CUDA graph
+replay launched (they share the replay's correlation id); else runs of kernels separated by an idle gap of at least
+--gap-us. A window that none of them splits safely is refused. Of the steps with the most common kernel count, the one of
+median length becomes a map: one node per kernel, in issue order, with its CUPTI interval (ctamap fills unstamped launches from CUPTI);
 its edges are the CUDA graph's own (graphs-<pid>.json: branches on several streams walk as they ran), or an
 observed single-stream issue order. Missing graph or multi-stream dependencies are refused.
 Levels 1-3: every `*.raw.json` in the run directory (ctamap Session.save_raw of the engine's own stamped step, with
@@ -18,6 +19,7 @@ window's kernels by kind (time, count, share of the window) and its step lengths
 import argparse
 import bisect
 import collections
+import itertools
 import json
 from pathlib import Path
 import re
@@ -83,6 +85,16 @@ def records(run):
     return per_dev
 
 
+def collected(run):
+    """pid -> {"copies": its copies to the host (``copies_of`` reads them) or None (not known), "window": [begin, end] or None}."""
+    out = {}
+    for path in sorted(run.glob("kernels-*.json")):
+        doc = json.loads(path.read_text())
+        window = doc.get("window_cupti_ns")
+        out[doc["pid"]] = {"copies": doc.get("copies_to_host"), "window": window if window and all(window) else None}
+    return out
+
+
 def replay_durations(rows, nodes, repeats):
     """Selected Activity rows for one trial; full graph node ID -> unique map name.
 
@@ -143,11 +155,207 @@ def steps_of(rows, gap_ns):
 
 
 
+RESULT_COPIES = "copies of results to the host"
+ADVICE = "Take a longer window, or mark the window around one step (--manual)"
+PLAIN_SHARE = 0.005  # of the kernels' time: what runs beside the replays of a graph and may be left out of its step
+LONGEST_TURN = 12    # pieces of one step that are looked for
+
+
+def copies_of(told, pid, device, devices):
+    """Correlation numbers of the copies to the host of this GPU, or None when they are not known. An entry is [correlation, device], or
+    a bare correlation in older files: good only when the process used one GPU."""
+    noted = told.get(pid, {}).get("copies")
+    if noted is None:
+        return None
+    pairs = [c if isinstance(c, (list, tuple)) else (c, None) for c in noted]
+    if len(devices.get(pid, ())) > 1 and any(d is None for _, d in pairs):
+        return None
+    mine = [c for c, d in pairs if d is None or d == device]
+    # CUPTI might number a GPU differently in a context and in a record: with one GPU there is nothing to tell apart
+    return mine if mine or len(devices.get(pid, ())) > 1 else [c for c, _ in pairs]
+
+
+def between_copies(rows, copies):
+    """The kernels of one process between its copies to the host, in issue order. The first and the last piece are cut by
+    the window. Correlation numbers grow with every call, so they order copies and launches whatever streams they use."""
+    rows = sorted(rows, key=lambda r: (r["correlation"], r["start"]))
+    copies = sorted(set(copies))
+    pieces = collections.defaultdict(list)
+    for r in rows:
+        pieces[bisect.bisect_left(copies, r["correlation"])].append(r)
+    return [pieces[i] for i in sorted(pieces)]
+
+
+def split_steps(rows, gap_ns, told=None, copies=None, manual=False):
+    """(how, whole steps, pieces that the window cut, doubts) of one GPU. ValueError when the records do not show where a step
+    begins: a wrong step is worse than none. ``copies``: of this GPU, if known. ``manual``: the window was put around the work, so its
+    edges cut nothing and what is in it is not judged."""
+    told = told or {}
+    if manual:
+        how, steps = steps_of(rows, gap_ns)
+        if how == "cuda-graph replay" and plain_share(rows, steps) > PLAIN_SHARE:
+            return "the marked window", [rows], 0, []
+        if how == "cuda-graph replay" and len({frozenset(r["graph_node"] for r in s) for s in steps}) > 1:  # a graph per layer, say
+            return "the marked window", [rows], 0, []
+        return how, steps, 0, []
+    why = None
+    if copies and len({r["pid"] for r in rows}) == 1:
+        pieces = between_copies(rows, copies)
+        whole = pieces[1:-1]
+        try:
+            if len(whole) < 2:
+                raise ValueError(f"the window holds {len(whole)} whole step{'s' * (len(whole) != 1)} (from one copy of a result to the host to "
+                                 f"the next), and at least 2 are needed to know a step: use a longer window than {span_ns(rows) / 1e6:.0f} ms")
+            doubts = judged(whole, "the kernels between two copies to the host", twice=True)
+            edges_fit(pieces)
+            return RESULT_COPIES, whole, 2, doubts
+        except ValueError as exc:
+            why = exc  # the graph or the gaps may still show the steps
+            if any(len({r["correlation"] for r in p if r["graph_node"]}) > 1 and len({r["graph_node"] for r in p if r["graph_node"]})
+                   > max(collections.Counter(r["correlation"] for r in p if r["graph_node"]).values()) for p in pieces):
+                raise  # different graphs between two copies: one of them is no step
+    try:
+        how, steps = steps_of(rows, gap_ns)
+        if how == "cuda-graph replay":
+            return how, steps, 0, replays_judged(rows, steps)
+        return (how, *gaps_judged(steps, gap_ns, told, twice=why is not None))
+    except ValueError as exc:
+        raise (why or exc) from None
+
+
+def edges_fit(pieces):
+    """The window cuts the first and the last piece, so each is a part of a step. With few whole pieces, refuse when one is not a part
+    of any of them: then the pieces may be parts of steps themselves."""
+    names = [collections.Counter(r["name"] for r in p) for p in pieces]
+    if len(pieces) < 7:
+        for edge in (names[0], names[-1]):
+            if not any(10 * (edge & n).total() >= 9 * edge.total() for n in names[1:-1]):
+                raise ValueError(f"the window holds {len(pieces) - 2} pieces between copies to the host, and the kernels at its edge are no part of "
+                                 f"any of them: too few to know a step. {ADVICE}")
+
+
+def plain_share(rows, replays):
+    """Share of the kernels' time that launches outside any graph take between the first and the last replay."""
+    lo, hi = min(r["start"] for s in replays for r in s), max(r["start"] for s in replays for r in s)
+    alone = len(replays) == 1
+    inside = [r for r in rows if alone or lo <= r["start"] <= hi]
+    time = lambda some: sum(r["end"] - r["start"] for r in some)  # noqa: E731
+    return time(r for r in inside if not r["graph_node"]) / max(1, time(inside))
+
+
+def replays_judged(rows, steps):
+    share = plain_share(rows, steps)
+    if share > PLAIN_SHARE:
+        raise ValueError(f"CUDA graph replays are only a part of the step here: launches outside them take {100 * share:.0f} % of the kernels' time. {ADVICE}")
+    nodes = [{r["graph_node"] for r in s} for s in steps]
+    whole = [s for i, s in enumerate(steps) if i not in (0, len(steps) - 1) or not any(nodes[i] < n for n in nodes)]  # else cut by the window
+    doubts = judged(whole, "the replays of CUDA graphs", graphs=True)
+    plain = collections.Counter(short(r["name"]) for r in rows if not r["graph_node"])
+    if plain:
+        doubts.append(f"{sum(plain.values())} launches of the window are in no graph and not in this step ({100 * share:.2g} % of the kernels' "
+                      f"time): {', '.join(k for k, _ in plain.most_common(3))}")
+    return doubts
+
+
+def gaps_judged(steps, gap_ns, told, twice):
+    cut = [s for s in steps if (w := told.get(s[0]["pid"], {}).get("window"))
+           and (min(r["start"] for r in s) - w[0] < gap_ns or w[1] - max(r["end"] for r in s) < gap_ns)]
+    whole = [s for s in steps if not any(s is c for c in cut)]
+    if steps and not whole:
+        raise ValueError(f"the kernels run without a gap of {gap_ns / 1000:g} us up to the edge of the window, so no whole step is known, and no "
+                         f"copies of results to the host show one. {ADVICE}")
+    return whole, len(cut), judged(whole, "the kernels between two idle gaps", twice=twice)
+
+
+def alike(pieces):
+    """A number per piece; pieces with the same number run the same kernels, up to one in ten."""
+    kinds, out, exact = [], [], {}
+    for p in pieces:
+        names = tuple(r["name"] for r in p)
+        if names not in exact:
+            mine = collections.Counter(names)
+            exact[names] = next((i for i, k in enumerate(kinds) if 10 * (k & mine).total() >= 9 * (k | mine).total()), len(kinds))
+            if exact[names] == len(kinds):
+                kinds.append(mine)
+        out.append(exact[names])
+    return out
+
+
+def turn(kinds, longest=LONGEST_TURN):
+    """(pieces after which the kinds come again in the same order, whether that is well shown), when it is no plain repetition: then these
+    pieces together may be one step. (0, False) when there is none. A few pieces may be out of order."""
+    n = len(kinds)
+    if n < 3:
+        return 0, False
+    main = collections.Counter(kinds).most_common(1)[0][0]
+    rare = [i for i, k in enumerate(kinds) if k != main]
+    off = lambda p: sum(a != b for a, b in zip(kinds, kinds[p:])) / (n - p)  # noqa: E731
+    single = off(1)
+    for p in range(2, min(longest, n - 1) + 1):
+        if not rare or n - p < p - 1:
+            break
+        again = [kinds[i] == kinds[i + p] for i in rare if i + p < n]
+        before = [kinds[i] == kinds[i - p] for i in rare if i >= p]
+        if 3 * sum(again + before) >= 2 * len(again + before) > 0 and (wrong := off(p)) <= 0.25 and wrong <= 0.5 * single:
+            return p, sum(again) >= 2 or p <= 4
+    return 0, False
+
+
+def judged(pieces, what, twice=False, graphs=False):
+    """Refuse pieces that are likely parts of steps, or several steps in one; return what stays in doubt. ``twice``: at least two
+    pieces have to be alike. ``graphs``: each piece is a whole graph, which most engines make one step, so less is refused."""
+    if not pieces:
+        return []
+    if graphs:  # graphs of equal layers have equal names, but each has nodes of its own
+        kinds = [frozenset(r["graph_node"] for r in s) for s in pieces]
+        p, _ = turn(kinds, longest=256)
+    else:
+        kinds = alike(pieces)
+        p, shown = turn(kinds)
+    if p and not graphs and shown:
+        raise ValueError(f"{what} take turns in a fixed order of {p} different or unequal pieces: it is not known whether those {p} together are one step. {ADVICE}")
+    main, count = collections.Counter(kinds).most_common(1)[0]
+    chosen = [s for s, k in zip(pieces, kinds) if k == main]
+    size = collections.Counter(map(len, chosen)).most_common(1)[0][0]
+    if twice and (count < 2 or 4 * count < len(kinds)):
+        raise ValueError(f"{what} are nearly all different: the most frequent piece comes {count} time{'s' * (count != 1)} in {len(kinds)}. {ADVICE}")
+    weighted = sorted(len(s) for s in pieces for _ in s)
+    usual = weighted[len(weighted) // 2]
+    if 2 * size < usual and not graphs:
+        raise ValueError(f"{what} are no steps: the most frequent piece has {size} kernel{'s' * (size != 1)}, but half of all kernels are in pieces "
+                         f"of {usual} or more. {ADVICE}")
+    if twice and size == 1 and not chosen[0][0]["graph_node"]:
+        raise ValueError(f"{what} are one kernel: a step of one kernel is not believed without a mark around it. {ADVICE}")
+    names = collections.Counter(tuple(r["name"] for r in s) for s in chosen).most_common(1)[0][0]
+    if not graphs and (k := unit(names)):
+        raise ValueError(f"{what} are {len(names) // k} times the same {k}: there may be several steps in one piece. {ADVICE}")
+    doubts = []
+    for look in (lambda s: tuple(r["name"] for r in s), lambda s: s[0]["name"], lambda s: s[-1]["name"]):  # noqa: E731
+        p = p or turn([look(s) for s in pieces])[0]
+    if p:
+        doubts.append(f"{p} {'different graphs' if graphs else 'pieces that are not quite equal'} take turns in a fixed order, and may be parts of one step")
+    if count == 1:
+        doubts.append("no other piece of the window is like this step, so nothing shows that it is whole")
+    elif len(set(kinds)) > 1 and (graphs or max(len(list(g)) for k, g in itertools.groupby(kinds) if k == main) <= 8):
+        doubts.append(f"{len(kinds) - count} of {len(kinds)} pieces are {'other graphs' if graphs else 'of other kernels'}; should they belong to the same step as this one, then this is a part of it")
+    return doubts
+
+
+def unit(names):
+    """k > 1 when the names are the same k names again and again, else 0."""
+    return next((k for k in range(2, len(names) // 2 + 1) if len(names) % k == 0 and len(set(names)) > 1
+                 and names == names[:k] * (len(names) // k)), 0)
+
+
 def pick(steps, sampled=(), replay=False):
     """Of the steps with the most common kernel count, the one of median length.
 
     With PM ``sampled`` intervals (sorted, disjoint), only the best covered of those steps compete: a step between two
     PM windows has no samples to draw. ``replay``: each step is one replay of a CUDA graph, so one that looks cut is."""
+    if not replay:  # one kind of piece: lengths alone may mix two
+        kinds = alike(steps)
+        main = collections.Counter(kinds).most_common(1)[0][0]
+        steps = [s for s, k in zip(steps, kinds) if k == main]
     names = [[r.get("name") for r in s] for s in steps]
 
     def cut(i):
@@ -192,6 +400,13 @@ def pm_intervals(run, device):
     return list(zip(timeline.t0, timeline.t1))
 
 
+def step_period_us(steps):
+    """Median time from the start of a step to the start of the next, or None. With work queued ahead it is the step time that the
+    engine sees."""
+    starts = sorted(min(r["start"] for r in s) for s in steps)
+    return statistics.median(b - a for a, b in zip(starts, starts[1:])) / 1e3 if len(starts) > 1 else None
+
+
 def span_ns(rows):
     return max(r['end'] for r in rows) - min(r['start'] for r in rows) if rows else 0
 
@@ -220,7 +435,9 @@ def graph_edges(run, errors=None):
 def level0_map(step, key, meta, graphs=()):
     if len({r.get("pid") for r in step}) > 1:
         raise ValueError("a step spans multiple processes without inter-process dependency evidence")
-    names = (node_names([r["graph_node"] for r in step], graphs)
+    replays = [list(g) for _, g in itertools.groupby(step, key=lambda r: r["correlation"] if r["graph_node"] else None)]
+    mixed = any(r["graph_node"] for r in step) and not (len(replays) == 1)
+    names = ((not mixed and node_names([r["graph_node"] for r in step], graphs))
              or [f"{i:03d}.{short(r['name'])}" for i, r in enumerate(step)])
     layout = Layout(tuple(Slot(n, kind=short(r["name"]), grid=tuple(r["grid"]) if any(r["grid"]) else (1, 1, 1),
                                stamped=False) for n, r in zip(names, step)))
@@ -228,9 +445,12 @@ def level0_map(step, key, meta, graphs=()):
     st.origin_ns = int(step[0]["start"])
     fill_unstamped(st, {i: (r["start"], r["end"]) for i, r in enumerate(step)}, 0)
     rebase(st)
-    graph = (from_cuda_graphs(layout.names, [r["graph_node"] for r in step], graphs)
-             if graphs else None)
     streams = len({r["stream"] for r in step})
+    if mixed:
+        graph = replays_on_a_stream(layout.names, replays, graphs, streams)
+    else:
+        graph = (from_cuda_graphs(layout.names, [r["graph_node"] for r in step], graphs)
+                 if graphs else None)
     if graph is not None:
         meta = dict(meta, edges=f"CUDA graph ({len(graph.to_json())} edges, {streams} stream(s)"
                                 + (f"; {graph.source})" if graph.source else ")"))
@@ -251,6 +471,35 @@ def level0_map(step, key, meta, graphs=()):
     return doc
 
 
+def replays_on_a_stream(names, replays, graphs, streams):
+    """Edges of a step made of CUDA graph replays and plain launches on one stream: inside a replay its own, and every part waits
+    for all of the part before it. None when a replay's edges are not known or the parts did not run one after another."""
+    if streams != 1:
+        return None
+    out, at, ends, last, count = Graph(names), 0, [], 0, 0
+    for part in replays:
+        mine = names[at:at + len(part)]
+        at += len(part)
+        if part[0]["graph_node"]:
+            inner = from_cuda_graphs(mine, [r["graph_node"] for r in part], graphs)
+            count += 1
+        else:
+            inner = Graph.chain(mine)
+        if inner is None or min(r["start"] for r in part) < last:
+            return None
+        for a, b, kind in inner.to_json():
+            out.edge(a, b, kind)
+        begun, left = {b for _, b, _ in inner.to_json()}, {a for a, _, _ in inner.to_json()}
+        for a in ends:
+            for b in mine:
+                if b not in begun:
+                    out.edge(a, b)
+        ends = [n for n in mine if n not in left]
+        last = max(r["end"] for r in part)
+    out.source = f"{count} replay{'s' * (count != 1)} and the launches around on one stream"
+    return out
+
+
 def window_table(dev, rows, how, steps):
     span = span_ns(rows) / 1e3
     busy = collections.defaultdict(lambda: [0.0, 0])
@@ -263,6 +512,8 @@ def window_table(dev, rows, how, steps):
         lens = sorted(span_ns(s) / 1e3 for s in steps)
         lines.append(f"  step length us: p50 {statistics.median(lens):.1f}, min {lens[0]:.1f}, max {lens[-1]:.1f}; "
                      f"kernels per step: {collections.Counter(len(s) for s in steps).most_common(3)}")
+        if period := step_period_us(steps):
+            lines.append(f"  from the start of a step to the start of the next, us: p50 {period:.1f}")
     lines.append(f"  {'kind':60s} {'us':>10s} {'count':>7s} {'% window':>8s}")
     for kind, (us, n) in sorted(busy.items(), key=lambda kv: -kv[1][0])[:30]:
         lines.append(f"  {kind:60s} {us:10.1f} {n:7d} {100 * us / span if span else 0:8.1f}")
@@ -395,13 +646,25 @@ def main(argv, report=None):
             errors.append(warning)
 
     edges_by_pid = graph_edges(run, errors)
-    activity = records(run)
+    activity, told = records(run), collected(run)
+    devices = collections.defaultdict(set)
+    for dev, rows in activity.items():
+        for r in rows:
+            devices[r["pid"]].add(dev)
     for dev, raw in sorted(activity.items()):
         # Keep calibration launches for clock matching and the raw timeline only.
         rows = [r for r in raw if not re.fullmatch(r"ctamap_clock_probe(?:_w[0-9]+)?", r["name"])]
         if len(raw) != len(rows):
             table.append(f"GPU {dev}: excluded {len(raw) - len(rows)} clock probes from step statistics")
-        how, steps = steps_of(rows, a.gap_us * 1000)
+        pids = {r["pid"] for r in rows}
+        copies = copies_of(told, next(iter(pids)), dev, devices) if len(pids) == 1 else None
+        try:
+            how, steps, cut, doubts = split_steps(rows, a.gap_us * 1000, told, copies, bool(report.get("manual")))
+        except ValueError as exc:
+            table += window_table(dev, rows, "nothing", [])
+            failed += 1
+            errors.append(f"GPU {dev}: no map: {exc}")
+            continue
         table += window_table(dev, rows, how, steps)
         if not steps:
             continue
@@ -411,12 +674,15 @@ def main(argv, report=None):
         matches = sum(len(group) == count and [r["name"] for r in group] == names for group in steps)
         meta = {"level": 0, "device": dev, "split": how,
                 "selected_group_1based": next(i for i, group in enumerate(steps, 1) if group is step),
-                "steps_in_window": len(steps), "same_kernel_name_order": matches,
+                "steps_in_window": len(steps), "cut_by_window": cut, "same_kernel_name_order": matches,
                 "selection": ("most frequent kernel count without cut replays (largest in tie), "
                               if how == "cuda-graph replay" else "most frequent kernel count (first in tie), ")
                 + "best PM coverage if sampled, upper median span",
                 "steps_like_this": same, "steps_like_this_basis": "kernel count only",
-                "kernels": count, "edges": "chain in issue order"}
+                "step_period_us": step_period_us(steps), "kernels": count, "edges": "chain in issue order"}
+        if doubts:
+            meta["step_in_doubt"] = "; ".join(doubts)
+            table.append(f"GPU {dev}: the step is in doubt: {meta['step_in_doubt']}")
         try:
             doc = level0_map(step, key, meta, edges_by_pid.get(step[0]["pid"], []))
         except ValueError as exc:

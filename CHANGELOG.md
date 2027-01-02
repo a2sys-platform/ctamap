@@ -6,6 +6,13 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 
 ## Unreleased (branch comm-handoff)
 
+- **Steps of stock vLLM** (#43): a step is what runs between two copies of a result to the host. Before, `profile` could map one kernel, one
+  CUDA graph without the sampling after it, or the whole window, and call that complete. Pieces are now compared with each other, and a
+  window that cannot be split safely gives no map and says why. **Refused now, mapped before**: kinds of steps that strictly take turns,
+  graphs with plain launches beside them that take 0.5 % of the time or more and no copies to go by, a window without any gap, one piece
+  that is an exact repetition (docs/collecting.md lists all). `--manual` windows are not judged. New in `meta`: `step_period_us`,
+  `cut_by_window`, `step_in_doubt`; `steps_like_this` counts only steps with the same kernels; in `kernels-<pid>.json`: `copies_to_host`
+  ([correlation, device]). A helper process whose collector failed and that ended before the window no longer fails the capture.
 - **Waits in loops cost less** (#42): `CTAMAP_ACC_*` of a phase named `wait_*` reads the plain timer. Two pipelined products went from
   +54 and +65 % to +9.5 and +5.5 %, a decode step from +17.5 to +2.1 % (docs/overhead.md). `CTAMAP_LOOPS=1` brings the ordered timer
   back. Sums of the two are not comparable (in the two products the ordered timer showed 1.5 and 4.7 times as much waiting), so the map names the plain ones (`plain_timer_acc`, bit 47 of the record word: an older

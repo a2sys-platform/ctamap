@@ -1,6 +1,7 @@
 """Level-0 maps must not invent dependencies between independent CUDA streams."""
 import gzip
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -200,7 +201,7 @@ def test_equal_counts_do_not_imply_same_launch_sequence(tmp_path, monkeypatch):
     monkeypatch.setattr(builder, 'outputs', lambda run, key, doc: saved.append(doc))
     assert builder.main(['profile_build', str(tmp_path)]) == 0
     meta = summary.summarize(saved[0])['map']['meta']
-    assert meta['steps_like_this'] == 3 and meta['same_kernel_name_order'] == 2
+    assert meta['steps_like_this'] == 2 and meta['same_kernel_name_order'] == 2  # y is another kind of piece
     assert meta['selected_group_1based'] == 3 and 'idle gap' in meta['split']
     assert view.view_model(saved[0])['meta']['selection'] == meta['selection']
 
@@ -300,3 +301,262 @@ def test_a_real_window_with_a_cut_and_a_whole_step_gives_the_whole_one(tmp_path)
     assert main(["profile_build", str(tmp_path)]) == 0
     m = json.loads(gzip.decompress(next(tmp_path.glob("*.json.gz")).read_bytes()))
     assert len(m["nodes"]) == 265 and m["meta"]["kernels"] == 265
+
+
+# ---- steps of an engine whose launches are not one CUDA graph
+
+
+def _served(tmp_path, steps, copies=True, window=None, gap=1000, stream=13, graphs=(), **more):
+    """``steps``: kernel names per step, with a copy to the host after each. A name "g3" is node 3 of a CUDA graph. The launches run
+    back to back. Returns what main() did: the map, or the refusal."""
+    rows, call, t, told = [], 100, 10_000_000, []
+    for s in steps:
+        replay = None
+        for name in s:
+            node = int(name[1:]) if name[0] == "g" and name[1:].isdigit() else 0
+            replay = (replay or call) if node else None
+            call += 1
+            rows.append([name, t, t + 5000, replay or call, stream, 0, node, [1, 1, 1], [32, 1, 1]])
+            t += 5000 + gap
+        call += 1
+        told.append(call)
+    doc = {"pid": 7, "records": rows, "copies_to_host": told[:-1] if copies else None, "window_cupti_ns": window or [10_000_000 - 5, t - gap], **more}
+    (tmp_path / "kernels-7.json").write_text(json.dumps(doc))
+    (tmp_path / "graphs-7.json").write_text(json.dumps({"pid": 7, "graphs": list(graphs)}))
+    try:
+        assert main(["profile_build", str(tmp_path)]) == 0
+    except ValueError as e:
+        assert not list(tmp_path.glob("*.map.json.gz"))
+        return str(e)
+    return json.loads(gzip.decompress(next(tmp_path.glob("*.map.json.gz")).read_bytes()))
+
+
+STEP = ["embed", *["attention", "mlp"] * 3, "head", "sample"]
+
+
+def test_steps_without_gaps_are_split_where_results_go_to_the_host(tmp_path):
+    """Stock vLLM with async scheduling: the next step is queued before the last one ends, and kernels never pause."""
+    m = _served(tmp_path, [STEP[4:], STEP, STEP, [*STEP, "admit"], STEP, STEP[:3]])
+    assert [n["kind"] for n in m["nodes"]] == STEP
+    assert m["meta"]["steps_in_window"] == 4 and m["meta"]["steps_like_this"] == 3 and m["meta"]["cut_by_window"] == 2
+    assert m["meta"]["step_period_us"] == pytest.approx(54) and "copies" in m["meta"]["split"]
+
+
+def test_a_graph_that_is_only_a_part_of_the_step_is_not_the_step(tmp_path):
+    step = ["prepare", "g1", "g2", "g3", "head", "g4", "sample"]
+    graphs = [{"nodes": [[1, 0], [2, 0], [3, 0]], "edges": [[1, 2], [1, 3]]}, {"nodes": [[4, 0]], "edges": []}]
+    m = _served(tmp_path, [step] * 5, graphs=graphs)
+    assert len(m["nodes"]) == 7
+    got = {(a[4:], b[4:]) for a, b, _ in m["edges"]}
+    assert got == {("prepare", "g1"), ("g1", "g2"), ("g1", "g3"), ("g2", "head"), ("g3", "head"), ("head", "g4"), ("g4", "sample")}
+    (tmp_path / "b").mkdir()
+    assert "ambiguous graph dependencies" in _served(tmp_path / "b", [step] * 5, graphs=graphs[1:])
+
+
+@pytest.mark.parametrize("steps, more, why", [
+    ([STEP, STEP, STEP], {}, "holds 1 whole step "),
+    ([STEP, STEP], {}, "holds 0 whole steps"),
+    ([STEP] * 5, {"copies": False}, "no whole step is known"),  # the whole window as one step
+    ([STEP * 3] * 5, {}, "3 times the same 9"),
+    ([STEP, ["a", "b", "c"]] * 4, {}, "take turns in a fixed order of 2"),
+])
+def test_a_window_that_cannot_be_split_says_so(tmp_path, steps, more, why):
+    assert why in _served(tmp_path, steps, **more)
+
+
+def test_small_gaps_inside_steps_are_not_steps(tmp_path):
+    """One kernel between two gaps is the most frequent piece, and no step."""
+    from ctamap.profile_build import split_steps
+    rows, t = [], 0
+    for step in range(6):
+        for n in (1, 1, 40, 1):
+            for _ in range(n):
+                rows.append(dict(kernel("k", 1, t, t + 1000), pid=1))
+                t += 1100
+            t += 50_000
+    with pytest.raises(ValueError, match="take turns in a fixed order of 4"):
+        split_steps(rows, 20_000)
+
+
+def test_replays_stay_the_steps_of_an_engine_that_copies_less_often(tmp_path):
+    graphs = [{"nodes": [[1, 0], [2, 0]], "edges": [[1, 2]]}]
+    rows = [[f"g{n}", t := 1000 * (10 * r + n), t + 500, r + 1, 1, 0, n, [1, 1, 1], [32, 1, 1]] for r in range(9) for n in (1, 2)]
+    (tmp_path / "kernels-7.json").write_text(json.dumps({"pid": 7, "records": rows, "copies_to_host": [4, 7], "window_cupti_ns": [1, 200_000]}))
+    (tmp_path / "graphs-7.json").write_text(json.dumps({"pid": 7, "graphs": graphs}))
+    assert main(["profile_build", str(tmp_path)]) == 0
+    m = json.loads(gzip.decompress(next(tmp_path.glob("*.map.json.gz")).read_bytes()))
+    assert len(m["nodes"]) == 2 and m["meta"]["split"] == "cuda-graph replay" and m["meta"]["steps_in_window"] == 9
+
+
+# ---- windows in which a part of a step could pass for a step (review of #43)
+
+
+C, GAP = "copy", "gap"
+LAYERS = ["attention", "norm", "mlp", "add"]
+DRAFT = ["embed", "attention", "mlp", "head"]
+PAIR = [{"nodes": [[1, 0], [2, 0]], "edges": [[1, 2]]}]
+
+
+def _window(tmp_path, events, known=True, graphs=(), lead=500_000, tail=500_000, manual=False, device=True):
+    """``events``: a kernel name, (name, GPU), a list of graph nodes that one call replays, C (a copy from GPU 0), (C, GPU), GAP.
+    Returns {GPU: map}, or the refusal."""
+    rows, copies, t, call = [], [], 10_000_000, 100
+    begin = t - lead
+    for e in events:
+        call += 1
+        name, gpu = e if isinstance(e, tuple) else (e, 0)
+        if name == C:
+            copies.append([call, gpu] if device else call)
+        elif name == GAP:
+            t += 100_000
+        else:
+            for node in name if isinstance(name, list) else [0]:
+                rows.append([f"g{node}" if node else name, t, t + 5000, call, 13, gpu, node, [1, 1, 1], [32, 1, 1]])
+                t += 6000
+    (tmp_path / "kernels-7.json").write_text(json.dumps({"pid": 7, "records": rows, "copies_to_host": copies if known else None,
+                                                         "window_cupti_ns": [begin, t + tail]}))
+    (tmp_path / "graphs-7.json").write_text(json.dumps({"pid": 7, "graphs": list(graphs)}))
+    (tmp_path / "profile.json").write_text(json.dumps({"manual": manual}))
+    try:
+        assert main(["profile_build", str(tmp_path)]) == 0
+    except ValueError as e:
+        return str(e)
+    return {m["meta"]["device"]: m for m in (json.loads(gzip.decompress(f.read_bytes())) for f in tmp_path.glob("*.map.json.gz"))}
+
+
+def _random_copies():
+    import random
+    pick, out = random.Random(1), []
+    for _ in range(20):
+        at = pick.randrange(1, 9)
+        out += [*STEP[:at], C, *STEP[at:], C]
+    return out
+
+
+def _two_gpus(step, at, times=8):
+    return [e for _ in range(times) for j, n in enumerate(step) for e in ((n, 0), (n, 1), *(((C, 1),) if j == at else ()), *(((C, 0),) if j == len(step) - 1 else ()))]
+
+
+@pytest.mark.parametrize("events, more, why", [
+    ([*STEP[:-1], C, "sample", C] * 2, {}, "nearly all different"),
+    ([*STEP, C, "isfinite", C, "isfinite", C] * 5, {}, "fixed order of 3"),
+    ([*STEP[:5], C, *STEP[5:], C] * 5, {}, "fixed order of 2"),
+    (["embed", *LAYERS * 3, C, *LAYERS * 3, "head", C] * 6, {}, "fixed order of 2"),
+    ([*[*DRAFT, C] * 3, *STEP, C] * 5, {}, "fixed order of 4"),
+    (_random_copies(), {}, "nearly all different"),
+    ([e for i, n in enumerate(STEP * 30) for e in ([n, C] if i % 7 == 6 else [n])], {}, "fixed order of 9"),
+    (["argmax", C] * 8, {}, "one kernel"),
+    ([*STEP[:3], C, *STEP[3:5], C, *STEP[5:7], C, *STEP[7:], C], {}, "no part of any of them"),
+    (["prepare", [1, 2], "sample"] * 5, {"known": False, "graphs": PAIR}, "only a part of the step"),
+    (["prepare", [1, 2], "sample"] * 5, {"known": False, "graphs": PAIR, "lead": 5, "tail": 0}, "only a part of the step"),
+    (STEP * 6, {}, "6 times the same 9"),  # a rank without copies, a pause on both sides
+    (_two_gpus(STEP, 3), {"device": False}, "6 times the same 9|8 times the same 9"),
+])
+def test_a_part_of_a_step_is_not_reported_as_the_step(tmp_path, events, more, why):
+    said = _window(tmp_path, events, **more)
+    assert isinstance(said, str) and re.search(why, said), said
+
+
+@pytest.mark.parametrize("step", [STEP, ["embed", *LAYERS * 4, "head"]])
+def test_copies_of_one_gpu_do_not_cut_the_steps_of_another(tmp_path, step):
+    got = _window(tmp_path, _two_gpus(step, 3))
+    assert {d: m["meta"]["kernels"] for d, m in got.items()} == {0: len(step), 1: len(step)}
+
+
+def test_a_gpu_with_another_number_in_its_copies(tmp_path):
+    """One GPU: the number does not matter."""
+    assert _window(tmp_path, [*STEP, (C, 5)] * 6)[0]["meta"]["kernels"] == 9
+
+
+def test_a_graph_twice_in_a_step_with_launches_around(tmp_path):
+    m = _window(tmp_path, ["prepare", [1, 2], [1, 2], "sample", C] * 6, graphs=PAIR)[0]
+    assert [n["kind"] for n in m["nodes"]] == ["prepare", "g1", "g2", "g1", "g2", "sample"] and "step_in_doubt" not in m["meta"]
+
+
+@pytest.mark.parametrize("events", [
+    [*STEP[:5], C, *STEP[5:], C],
+    [*STEP[:3], C, *STEP[3:5], C, *STEP[5:7], C, *STEP[7:], C],
+    [*STEP, C],
+    ["prepare", [1, 2], "a", [1, 2], "b", [1, 2], "c", "d", C],
+])
+@pytest.mark.parametrize("edge", [5, 500_000])
+def test_a_window_marked_around_one_step_is_that_step(tmp_path, events, edge):
+    m = _window(tmp_path, events, manual=True, lead=edge, tail=edge, graphs=PAIR)[0]
+    assert m["meta"]["kernels"] == sum(len(e) if isinstance(e, list) else e != C for e in events)
+
+
+def _layers(n, nodes=4):
+    """A graph for the embedding, one for each of n equal layers, one for the head."""
+    graphs = [list(range(1 + nodes * i, 1 + nodes * (i + 1))) for i in range(n)]
+    ends = [[1001], [1002]]
+    return [ends[0], *graphs, ends[1]], [{"nodes": [[x, 0] for x in g], "edges": [[a, b] for a, b in zip(g, g[1:])]} for g in [*graphs, *ends]]
+
+
+def _same_names(tmp_path, monkeypatch):
+    """The kernels of all graphs of layers have the names of one layer."""
+    import ctamap.profile_build as builder
+    read = builder.records
+
+    def records(run):
+        out = read(run)
+        for r in (r for rows in out.values() for r in rows):
+            if 0 < r["graph_node"] < 1000:
+                r["name"] = LAYERS[(r["graph_node"] - 1) % 4]
+        return out
+    monkeypatch.setattr(builder, "records", records)
+
+
+@pytest.mark.parametrize("layers", [4, 32])
+def test_the_graph_of_one_layer_is_not_reported_as_the_step(tmp_path, monkeypatch, layers):
+    _same_names(tmp_path, monkeypatch)
+    step, graphs = _layers(layers)
+    run = lambda name, *a, **k: ((tmp_path / name).mkdir(), _window(tmp_path / name, *a, graphs=graphs, **k))[1]  # noqa: E731
+    assert f"{layers + 2} different graphs take turns" in run("no copies", step * 6, known=False)[0]["meta"]["step_in_doubt"]
+    assert "holds 1 whole step" in run("one whole", [*step[3:], C, *step, C, *step[:3]])
+    assert "times the same 4" in run("only layers", [*step[1:-1], C] * 6)
+    assert run("copies", [*step, C] * 6)[0]["meta"]["kernels"] == 4 * layers + 2
+    assert run("manual", step, manual=True)[0]["meta"]["kernels"] == 4 * layers + 2
+
+
+def test_a_small_graph_that_runs_many_times_beside_others_is_in_doubt(tmp_path):
+    graphs = [{"nodes": [[x, 0] for x in g], "edges": [[a, b] for a, b in zip(g, g[1:])]} for g in (range(1, 7), range(101, 343), [501], [502])]
+    draft, target, embed, head = ([n for n, _ in g["nodes"]] for g in graphs)
+    for name, events in {"draft": [e for i in range(8) for e in [*[draft] * (10 + i % 6), target]],
+                         "one layer": [*[draft] * 8, head, embed, *[draft] * 32, head, embed, *[draft] * 8]}.items():
+        (tmp_path / name).mkdir()
+        m = _window(tmp_path / name, events, known=False, graphs=graphs)[0]
+        assert m["meta"]["kernels"] == 6 and "other graphs" in m["meta"]["step_in_doubt"]
+
+
+def test_half_a_step_with_a_varying_other_half_is_in_doubt(tmp_path):
+    import random
+    vary = random.Random(3)
+    events = [e for _ in range(12) for e in ["embed", *LAYERS * 30, C, *LAYERS * 30, *["sample"] * vary.randrange(5), "head", C]]
+    m = _window(tmp_path, events)
+    assert isinstance(m, str) or "take turns" in m[0]["meta"]["step_in_doubt"]
+
+
+def test_good_steps_are_still_found(tmp_path):
+    def kernels(name, events, **more):
+        (tmp_path / name).mkdir()
+        m = _window(tmp_path / name, events, **more)
+        return (m[0]["meta"]["kernels"], m[0]["meta"].get("step_in_doubt")) if isinstance(m, dict) else m
+    good = [*STEP, C]
+    assert kernels("odd piece", [*good * 3, "fill", "fill", C, *good * 3])[0] == 9
+    assert kernels("two equal kernels", ["gemm", "gemm", C] * 6) == (2, None)
+    assert kernels("three with pauses", [*good, GAP] * 3) == (9, None)
+    assert kernels("growing", [e for n in (0, 1, 2, 3, 0) for e in [*STEP, *["x"] * n, GAP]], known=False)[0] == 9
+    n, doubt = kernels("tail", [*STEP[5:], GAP, *STEP[:4]], known=False, lead=100_000, tail=0)
+    assert n == 4 and "nothing shows that it is whole" in doubt
+    n, doubt = kernels("halves", ["embed", *LAYERS * 7, C, *LAYERS * 7, "head", C] * 6)
+    assert n == 29 and "2 pieces that are not quite equal take turns" in doubt
+    draft = {"nodes": [[3, 0]], "edges": []}
+    n, doubt = kernels("draft graph", [[3], [3], [3], [1, 2]] * 5, known=False, graphs=[*PAIR, draft])
+    assert "4 different graphs take turns" in doubt
+    steady = [*STEP, C]
+    prompt = [*DRAFT, "pad", C]
+    assert kernels("two prompts", [*steady * 40, *prompt, *steady * 7, *prompt, *steady * 50])[0] == 9
+    n, doubt = kernels("two prompts, short", [*steady * 5, *prompt, *steady * 7, *prompt, *steady * 7])
+    assert n == 9 and "8 pieces that are not quite equal take turns" in doubt
+    n, doubt = kernels("helpers", [[1, 2], [1, 2], "write", *[[1, 2]] * 300], known=False, graphs=PAIR)
+    assert n == 2 and "1 launches of the window are in no graph" in doubt

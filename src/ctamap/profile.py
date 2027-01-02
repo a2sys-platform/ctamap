@@ -62,10 +62,11 @@ def pid_namespace() -> Optional[str]:
 
 
 def _ended(run: str, pid: str) -> bool:
-    """The process of seen-<pid> is gone. Only for files a hook wrote: an engine may use the same names with its own id
+    """The process of seen-<pid> or error-<pid> is gone. Only for files a hook wrote: an engine may use the same names with its own id
     (seen-rank0) for what it still has to deliver, and such an id says nothing about a process."""
     try:
-        with open(os.path.join(run, f"seen-{pid}")) as f:
+        name = next((n for n in (f"seen-{pid}", f"error-{pid}") if os.path.exists(os.path.join(run, n))), f"seen-{pid}")
+        with open(os.path.join(run, name)) as f:  # a hook that could not start wrote only the second
             doc = json.load(f)
         if not isinstance(doc, dict) or not (str(doc.get("pid")) == pid or doc.get("collector") == "native"):
             return False
@@ -90,8 +91,9 @@ def _unfinished(run: str) -> set:
 def note_gone(run: str) -> None:
     """Mark (gone-<pid>) the processes that loaded the hook and ended before the window opened: helpers the command ran
     while starting. They have no records of the window. ``arm`` is looked at last, so a process is marked only if it was
-    gone before the window; one that ends later is missed, whether it had begun to record or not."""
-    ended = [pid for pid in _unfinished(run) - _pids(run, "armed") - _pids(run, "gone") if _ended(run, pid)]
+    gone before the window; one that ends later is missed, whether it had begun to record or not. One whose collector could
+    not start counts too: it has nothing to say about the window either."""
+    ended = [pid for pid in (_unfinished(run) | _pids(run, "error")) - _pids(run, "armed") - _pids(run, "gone") if _ended(run, pid)]
     if not os.path.exists(os.path.join(run, "arm")):
         for pid in ended:
             open(os.path.join(run, f"gone-{pid}"), "w").close()
@@ -113,7 +115,7 @@ def wait_collected(run: str, timeout_s: float, proc=None) -> dict:
 def hook_state(run: str) -> dict:
     return {"seen": sorted(_pids(run, "seen")), "done": sorted(_pids(run, "done")),
             "errors": sorted(_pids(run, "error")),
-            "gone_before_window": sorted((_pids(run, "gone") & _unfinished(run)) - _pids(run, "armed"))}
+            "gone_before_window": sorted((_pids(run, "gone") & (_unfinished(run) | _pids(run, "error"))) - _pids(run, "armed"))}
 
 
 def _records(run: str, pid: str) -> int:
@@ -130,13 +132,15 @@ def collection_errors(run: str, hook: dict) -> list:
     if not hook["seen"]:
         errors.append("no collector attached")
     gone = set(hook.get("gone_before_window", ()))
-    if gone and not hook["errors"] and not any(_records(run, pid) for pid in hook["done"]):
+    if gone and not set(hook["errors"]) - gone and not any(_records(run, pid) for pid in hook["done"]):
         errors.append("no kernel was recorded, and these processes ended before the window opened: "
                       + ", ".join(sorted(gone)))
     missing = set(hook["seen"]) - set(hook["done"]) - set(hook["errors"]) - gone
     if missing:
         errors.append("collectors did not finish: " + ", ".join(sorted(missing)))
     for pid in hook["errors"]:
+        if pid in gone:
+            continue
         try:
             with open(os.path.join(run, f"error-{pid}")) as f:
                 why = json.load(f).get("error")

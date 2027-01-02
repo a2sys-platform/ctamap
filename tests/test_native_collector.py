@@ -232,3 +232,14 @@ def test_a_failed_write_is_reported_next_to_other_errors(program, tmp_path, name
 def test_a_failed_start_says_why(program, tmp_path):
     start(program, tmp_path, [], ["noclock"])
     assert json.loads(next(tmp_path.glob("error-*")).read_text())["error"] == "begin timestamp: CUPTI_ERROR_UNKNOWN"
+
+
+def test_copies_to_the_host_are_kept_by_their_launch_number(program, tmp_path):
+    """A server's step ends with one. Host to device (1) is another thing; the driver call inside a runtime call is the same copy."""
+    def kept(run, *extra):
+        run.mkdir()
+        start(program, run, [("final", [INSIDE])], extra)
+        return json.loads(next(run.glob("kernels-*.json")).read_text())["copies_to_host"]
+    assert kept(tmp_path / "a", "copy 5 2 2 0", "copy 5 2 1 0", "copy 6 1 2 0", "copy 9 0 1 1", "copy 10 2 2 -1") == [[5, 0], [9, 1], [10, None]]
+    assert kept(tmp_path / "b") == []
+    assert kept(tmp_path / "c", "nocopies", "copy 5 2 2 0") is None
