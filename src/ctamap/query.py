@@ -33,7 +33,7 @@ from . import overlay as OV
 
 LAYER_TOKEN = re.compile(r"^(?:l|layer|layers|blk|block)?(\d+)$")  # main model layers: l10, layers.10, 10
 MTP_TOKEN = re.compile(r"^mtp(\d+)$")  # draft (MTP) stages: mtp0, mtp.0 -> "mtp0", never a main layer index
-SEG_KINDS = ("work", "handoff", "slot", "launch", "skew")  # skew: comm wait for a late GPU (comm.split_path)
+SEG_KINDS = ("work", "handoff", "slot", "launch", "skew", "wait")  # skew: comm wait for a late GPU (comm.split_path); wait: walk.WAIT
 COUNTER_TEXT = ("dram_read_pct", "dram_write_pct", "sm_active_pct", "sm_throughput_pct", "tensor_pct",
                 "fma_pct", "fmalite_pct", "alu_pct", "fp64_pct")
 SLOT_GAP_US = 2.0  # same threshold as the walk's slot_gap_ns default
@@ -213,7 +213,8 @@ def path_by_node(m: Mapping) -> dict:
     out: dict = {}
     for s in m.get("path", []):
         d = out.setdefault(s["node"], {k: 0.0 for k in SEG_KINDS} | {"producer_working": 0.0, "ctas": set()})
-        d[s["kind"]] = d.get(s["kind"], 0.0) + (s["end"] or 0.0) - (s["start"] or 0.0)
+        for k, us in _parts({**s, "us": (s["end"] or 0.0) - (s["start"] or 0.0)}).items():
+            d[k] = d.get(k, 0.0) + us
         d["producer_working"] += float(s.get("wait_producer") or 0.0)
         d["ctas"].add(s["cta"])
     return out
@@ -423,7 +424,7 @@ def _group_launches(rows: Sequence[Mapping], by: str, ov, nodes) -> list:
              "us_med": pct(us, 50), "us_p90": pct(us, 90), "us_max": _r(max(us)),
              "released_med": pct([r["released_us"] for r in rs if r["released_us"] is not None], 50),
              "on_path_us": _r(sum(r["on_path_us"] for r in rs)), "on_path_launches": sum(1 for r in rs if r["path"]),
-             "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch", "skew"))
+             "path_wait_us": _r(sum(sum((r["path"] or {}).get(x) or 0 for x in ("handoff", "slot", "launch", "skew", "wait"))
                                     for r in rs)),
              "producer_working_us": _r(sum((r["path"] or {}).get("producer_working") or 0 for r in rs)),
              "after_prev_med": pct([r["after_prev_us"] for r in rs if r["after_prev_us"] is not None], 50)}
@@ -500,7 +501,7 @@ def render_launches(d: Mapping) -> str:
     for r in rows:
         g = "x".join(str(x) for x in (r["grid"] or []))
         p = r["path"] or {}
-        wait = sum(p.get(x) or 0 for x in ("handoff", "slot", "launch", "skew"))
+        wait = sum(p.get(x) or 0 for x in ("handoff", "slot", "launch", "skew", "wait"))
         s = r.get("skew") or {}
         o = r.get("overlap") or {}
         mark = "*" if r.get("perturbed") else ("c" if r["source"] == "cupti" else " ")
@@ -577,7 +578,7 @@ def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, arou
     coverage = comm["path_coverage"]
     rows = path_rows(m, flt, seg, around, coverage=coverage)
     span = float(m.get("span_us") or 0.0)
-    tot = {k: _r(sum(r["us"] for r in rows if r["kind"] == k)) for k in SEG_KINDS}
+    tot = {k: _r(sum(_parts(r).get(k, 0.0) for r in rows)) for k in SEG_KINDS}
     out = {"schema": "ctamap.path/1", "map": map_head(m), "filter": flt.to_json(), "segment_kinds": list(seg or []),
            "around": around, "units": "us", "note": caveat(m, flt.window, "segments"), "by": by,
            "totals": {**tot, "on_span_us": _r(sum(r["us"] for r in rows)),
@@ -619,6 +620,12 @@ def path_query(m: Mapping, flt: Filter, by: Optional[str] = None, seg=None, arou
     return out
 
 
+def _parts(r: Mapping) -> dict:
+    """µs of one row by segment kind: a work segment may hold waits that were summed over a loop."""
+    waited = sum(i[1] for i in r.get("inner") or ())
+    return {r["kind"]: r["us"] - waited, "wait": waited} if waited else {r["kind"]: r["us"]}
+
+
 def _pair_key(r: Mapping) -> str:
     if r["kind"] == "work":
         return f"work {op_of(r['node'])}"
@@ -642,7 +649,8 @@ def group_path(rows: Sequence[Mapping], by: str) -> list:
             d["inverted_us"] = d.get("inverted_us", 0.0) + r["us"]
         d["segments"] += 1
         d["launches"].add(r["node"])
-        d[r["kind"]] += r["us"]
+        for k, us in _parts(r).items():
+            d[k] += us
         d["producer_working"] += r["producer_working_us"]
     out = []
     for d in g.values():
@@ -665,10 +673,10 @@ def render_path(d: Mapping) -> str:
          + (f"; around {d['around']}" if d["around"] else ""),
          f"note: {d['note']}",
          "units: µs on the map's axis; path segments are contiguous and sum to the span; work = the launch's own "
-         "CTA work, handoff = release delay or transit + poll, skew = waiting for the last sender, slot = previous CTA end to release (includes resident time), launch = before "
+         "CTA work, handoff = release delay or transit + poll, skew = waiting for the last sender, wait = a marked wait inside the launch that no other launch explains, slot = previous CTA end to release (includes resident time), launch = before "
          "the first kernel; prodw = consumer resident while its producer still worked (overlapped, not on the span)",
          f"matched: {t['segments']} segments, {t['on_span_us']} µs ({t['pct_of_span']}% of the span) = work "
-         f"{t['work']} + handoff {t['handoff']} + skew {t['skew']} + slot {t['slot']} + launch {t['launch']}; prodw "
+         f"{t['work']} + handoff {t['handoff']} + skew {t['skew']} + wait {t['wait']} + slot {t['slot']} + launch {t['launch']}; prodw "
          f"{t['producer_working_us']}"]
     if d.get("groups") is not None:
         gs = d["groups"]
@@ -677,10 +685,10 @@ def render_path(d: Mapping) -> str:
             L.append("incomplete = launches without a complete communication breakdown (included in raw path time)")
         L.append(f"by {d['by']} ({d['n_groups']} groups):")
         L.append(f"  {d['by']:<{W}} {'segs':>5} {'launch':>6} {'on_span':>9} {'%span':>6} {'work':>9} {'handoff':>8} "
-                 f"{'skew':>7} {'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
+                 f"{'skew':>7} {'wait':>7} {'slot':>7} {'launch':>7} {'prodw':>8} {'per_l':>8}")
         for g in gs:
             L.append(f"  {_cut(g['key'], W):<{W}} {g['segments']:>5} {g['launches']:>6} {g['on_span_us']:>9.1f} "
-                     f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['skew']:>7.1f} {g['slot']:>7.1f} "
+                     f"{_f(g['pct_of_span'], '6.2f', 6)} {g['work']:>9.1f} {g['handoff']:>8.1f} {g['skew']:>7.1f} {g['wait']:>7.1f} {g['slot']:>7.1f} "
                      f"{g['launch']:>7.1f} {g['producer_working']:>8.1f} {_f(g['per_launch_us'], '8.2f', 8)}")
             if g.get("inverted_segments"):
                 L[-1] += f"  reversed={g['inverted_segments']} ({g['inverted_us']} µs)"

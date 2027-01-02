@@ -30,6 +30,7 @@ from typing import Mapping, Optional
 
 from . import info as MI
 from . import overlay as OV
+from .diff import wait_name
 
 NAMES = {"dram_read_pct": "DRAM read", "dram_write_pct": "DRAM write", "sm_active_pct": "SM active",
          "tensor_pct": "tensor pipe", "warps_active_pct": "warps active", "l2_pct": "L2", "nvlink_rx_pct": "NVLink rx",
@@ -128,10 +129,14 @@ def to_trace(m: Mapping, warps: bool = False, window: Optional[tuple] = None) ->
             args["producer"] = f"{s['producer'][0]} cta {s['producer'][1]}"
         if s.get("wait_producer"):
             args["producer_working_us"] = s["wait_producer"]
+        if s.get("inner"):
+            args["of_it_waiting"] = [f"{p} {w} us in {n} passes on {on or '?'}" for p, w, n, on in s["inner"]]
         if b < a:  # the walk's inverted segment (CTA ended before its producer's last CTA): a point, flagged
             args["inverted"] = True
         if s["kind"] == "handoff" and s.get("producer"):  # named as the CLI names it: handoff producer -> consumer
             label = f"handoff {s['producer'][0]} -> {s['node']}"
+        elif s["kind"] == "wait":
+            label = wait_name(s["node"], s.get("phase"), s.get("on"))
         else:
             label = f"{s['kind']} {s['node']}"
         if s["cta"] is None or s["cta"] < 0:

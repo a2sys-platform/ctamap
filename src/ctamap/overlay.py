@@ -33,6 +33,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 import numpy as np
 
 from . import info as MI
+from .diff import wait_name
 
 HBM_LOW_PCT = 10.0  # DRAM read below this % of peak counts as "HBM idle"
 SHORT = {"dram_read_pct": "dram_rd", "dram_write_pct": "dram_wr", "sm_active_pct": "sm_act", "sm_throughput_pct": "sm_tput", "tensor_pct": "tensor",
@@ -285,6 +286,8 @@ def segment_intervals(m: Mapping) -> dict:
             name = f"work {node}"
         elif s["kind"] == "handoff":
             name = f"handoff {prod} -> {node}"
+        elif s["kind"] == "wait":
+            name = wait_name(node, s.get("phase"), s.get("on"))
         else:
             name = f"{s['kind']} {node}"
         out.setdefault(name, []).append((min(a, b), max(a, b)))
@@ -469,7 +472,7 @@ def hbm_idle(m: Mapping, ov: Overlay, thr: float = HBM_LOW_PCT, top: int = 5) ->
         low = _intersect(low, low_intervals(ov.me, "dram_write_pct", thr))
     nc = _union(tuple(g) for g in MI.compute_gaps(m)["gaps"])
     waits_by = [(float(s["start"]), float(s["end"]), s) for s in m.get("path", [])
-                if s["kind"] in ("handoff", "slot", "launch", "skew") and s["end"] > s["start"]]
+                if s["kind"] in ("handoff", "slot", "launch", "skew", "wait") and s["end"] > s["start"]]
     waits = _union((a, b) for a, b, _ in waits_by)
     eligible = _union(nc + waits)
     covered = _intersect(eligible, _union(zip(ov.me.t0[valid], ov.me.t1[valid])))

@@ -69,7 +69,7 @@ def kind_colors(m: Mapping, whole: Optional[Mapping] = None) -> dict:
 
     def path_us(k):
         v = bk.get(k) or {}
-        return sum(float(v.get(x) or 0.0) for x in ("work", "handoff", "slot", "launch", "skew"))
+        return sum(float(v.get(x) or 0.0) for x in ("work", "handoff", "slot", "launch", "skew", "wait"))
 
     order = sorted(kt, key=lambda k: (-path_us(k), -kt[k], k))
     return {k: KIND_PALETTE[i % len(KIND_PALETTE)] for i, k in enumerate(order)}
@@ -371,7 +371,7 @@ def view_model(m: Mapping, whole: Optional[Mapping] = None, max_jobs: Optional[i
         v = bk.get(k) or {}
         kinds.append({"kind": k, "color": colors.get(k, _color(k)), "launches": agg.get(k, [0, 0.0])[0],
                       "kernel_us": round(agg.get(k, [0, 0.0])[1], 3),
-                      **{c: round(float(v.get(c) or 0.0), 3) for c in ("work", "handoff", "skew", "slot", "launch",
+                      **{c: round(float(v.get(c) or 0.0), 3) for c in ("work", "handoff", "skew", "wait", "slot", "launch",
                                                                         "wait_producer")}})
     gaps = MI.compute_gaps(m)
     comparisons = (pert or {}).get("kernel_comparisons") or {}
@@ -581,12 +581,12 @@ const THEMES={
  light:{bg:"#ffffff",fg:"#1f2328",muted:"#59636e",faint:"#8c959f",grid:"#eef1f4",rule:"#d8dee4",lane:"#fbfcfd",
   strip:"#f3f5f7",stripMid:"#e3e7eb",stripBox:"#d0d7de",wait:"#d5d9de",res:"#c4c9cf",grp:"#f1f3f5",grpFg:"#1f2328",
   hatchBg:"rgba(255,255,255,.4)",selFill:"rgba(9,105,218,.10)",sel:"#0969da",outline:"#1f2328",amber:"#ffbf00",
-  amberA:.30,red:"#d62728",skew:"#007e92",prod:"#8c959f",slot:"#8e44ad",launch:"#4b535d",shade:"rgba(240,242,245,.78)",
+  amberA:.30,red:"#d62728",wait:"#b8860b",skew:"#007e92",prod:"#8c959f",slot:"#8e44ad",launch:"#4b535d",shade:"rgba(240,242,245,.78)",
   dimText:"#b8bec5",perturb:"#8e44ad",loader:"#3b434c"},
  dark:{bg:"#0f1115",fg:"#e6edf3",muted:"#9aa4af",faint:"#6e7681",grid:"#1a1f26",rule:"#30363d",lane:"#12151a",
   strip:"#161a21",stripMid:"#242a33",stripBox:"#30363d",wait:"#3a414b",res:"#4a525d",grp:"#181c23",grpFg:"#e6edf3",
   hatchBg:"rgba(0,0,0,.25)",selFill:"rgba(56,139,253,.16)",sel:"#58a6ff",outline:"#e6edf3",amber:"#d29922",
-  amberA:.22,red:"#ff5c5c",skew:"#48d5e7",prod:"#9aa4af",slot:"#b77fe0",launch:"#c9d1d9",shade:"rgba(15,17,21,.72)",
+  amberA:.22,red:"#ff5c5c",wait:"#e0b040",skew:"#48d5e7",prod:"#9aa4af",slot:"#b77fe0",launch:"#c9d1d9",shade:"rgba(15,17,21,.72)",
   dimText:"#484f58",perturb:"#c48df0",loader:"#c9d1d9"}};
 let T=THEMES.light,theme="light",RED,WAITC,P={};
 const $=id=>document.getElementById(id);
@@ -600,17 +600,17 @@ function pat(col){const c=document.createElement("canvas");c.width=c.height=6;co
  g.fillStyle=T.hatchBg;g.fillRect(0,0,6,6);g.strokeStyle=col;g.lineWidth=2;g.beginPath();
  g.moveTo(-1,7);g.lineTo(7,-1);g.moveTo(-1,1);g.lineTo(1,-1);g.moveTo(5,7);g.lineTo(7,5);g.stroke();
  return ctx.createPattern(c,"repeat");}
-const WNAME={producer:"producer still working",handoff:"handoff (producer done)",skew:"skew (late GPU)",slot:"SM slot",launch:"launch"};
+const WNAME={producer:"producer still working",handoff:"handoff (producer done)",skew:"skew (late GPU)",wait:"wait in the kernel",slot:"SM slot",launch:"launch"};
 function setTheme(t,store){theme=THEMES[t]?t:"light";T=THEMES[theme];RED=T.red;
- WAITC={producer:T.prod,handoff:"#f28e2b",skew:T.skew,slot:T.slot,launch:T.launch};
- P={unmeasured:pat(T.faint),producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew)};
+ WAITC={producer:T.prod,handoff:"#f28e2b",skew:T.skew,wait:T.wait,slot:T.slot,launch:T.launch};
+ P={unmeasured:pat(T.faint),producer:pat(WAITC.producer),handoff:pat(WAITC.handoff),slot:pat(WAITC.slot),launch:pat(WAITC.launch),skew:pat(WAITC.skew),wait:pat(WAITC.wait)};
  document.documentElement.setAttribute("data-theme",theme);miniCache=null;
  if(store)try{localStorage.setItem("ctamap-theme",theme);}catch(e){}
  if(ready){summary();legendBar();if($("pop").style.display==="block")info(true);drawAll();}}
 // ---------------------------------------------------------------- summary bar, notes, tables
-const pathKinds=["work","handoff","skew","slot","launch"];
+const pathKinds=["work","handoff","skew","wait","slot","launch"];
 const pathTime=row=>pathKinds.reduce((sum,k)=>sum+(+row[k]||0),0);
-const SEGC=()=>({work:RED,handoff:WAITC.handoff,slot:WAITC.slot,launch:WAITC.launch,skew:WAITC.skew});
+const SEGC=()=>({work:RED,handoff:WAITC.handoff,slot:WAITC.slot,launch:WAITC.launch,skew:WAITC.skew,wait:WAITC.wait});
 function summary(){
  $("title").textContent=D.title;document.title=D.title;
  const me=Object.entries(D.meta);$("meta").textContent=me.map(([k,v])=>k+": "+v).join("  ·  ");
@@ -618,7 +618,7 @@ function summary(){
  const t=D.totals,ks=pathKinds,tot=pathTime(t)||1,C=SEGC();
  let h="<div class='kpi'><span class='k'>critical path"+(D.window?" (whole step)":"")+"</span><span class='v'>"+f1(D.whole_span)+
   "<small>µs</small></span></div>";
- h+="<div class='split'><div class='sbar' title='walked path split: work / handoff / skew / slot / launch'>"+
+ h+="<div class='split'><div class='sbar' title='walked path split: work / handoff / skew / wait / slot / launch'>"+
   ks.map(k=>t[k]?"<i style='width:"+(100*(+t[k]||0)/tot).toFixed(2)+"%;background:"+C[k]+"'></i>":"").join("")+
   "</div><div class='slbl'>"+ks.filter(k=>t[k]!=null).map(k=>"<span class='sw' style='background:"+C[k]+"'></span>"+
   k+" <b>"+f1(t[k])+"</b> <span>("+pc(+t[k],tot)+")</span>").join(" &nbsp;")+"</div></div>";
@@ -705,7 +705,7 @@ function tables(){
   " launches unseen)</i>":"")+"</td><td>"+f1(r.span)+"</td><td>"+f1(r.nc)+"</td><td>"+f1(r.pct)+"%</td><td>"+
   (r.counters?"yes":"no")+"</td><td>"+esc(r.opaque.join(", "))+"</td></tr>").join("")+"</table></div>";}
  if(D.kinds.length){const cols=[["kind","kind"],["launches","launches"],["kernel_us","kernel µs"],["path","path µs"],["work","work"],
-  ["handoff","handoff"],["skew",WNAME.skew],["slot","slot"],["launch","launch"],["wait_producer","producer working"]];
+  ["handoff","handoff"],["skew",WNAME.skew],["wait",WNAME.wait],["slot","slot"],["launch","launch"],["wait_producer","producer working"]];
   const val=(k,c)=>c==="path"?pathTime(k):k[c];
   const rows=D.kinds.map((k,i)=>[k,i]).sort((a,b)=>{const x=val(a[0],sortK.col),y=val(b[0],sortK.col);
    return (typeof x==="string"?String(x).localeCompare(y):x-y)*sortK.dir||a[1]-b[1];});
@@ -713,7 +713,7 @@ function tables(){
    cols.map(([c,l])=>"<th class='s' data-col='"+c+"'>"+l+(sortK.col===c?(sortK.dir>0?" ▲":" ▼"):"")+"</th>").join("")+"</tr>"+
    rows.map(([k,i])=>"<tr class='k"+(hl&&hl.kind===k.kind?" on":"")+"' data-kind='"+i+"'><td><span class='sw' style='background:"+
    k.color+"'></span>"+esc(k.kind)+"</td><td>"+k.launches+"</td><td>"+f1(k.kernel_us)+"</td><td>"+f1(val(k,"path"))+"</td>"+
-   ["work","handoff","skew","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
+   ["work","handoff","skew","wait","slot","launch","wait_producer"].map(c=>"<td>"+f1(k[c]||0)+"</td>").join("")+"</tr>").join("")+"</table></div>";}
  const p=D.pert;
  if(p&&p.kernels){const ks=Object.entries(p.kernels);if(ks.length)tb+="<div class='card'><h3>Kernel overhead<span class='sub'>CUPTI, median</span></h3>"+
   "<table class='ptbl'><tr><th>kernel</th><th>stamped build</th><th>samples (before → after)</th><th>unstamped µs</th><th>stamped µs</th><th>Δ µs</th><th>Δ %</th>"+
@@ -1317,7 +1317,7 @@ function panel(i,k){const n=D.nodes[i];if(!n)return;const C=SEGC();
   met("CTAs",esc(n.nt))+met("grid",n.grid?esc(JSON.stringify(n.grid)):"-")+met("jobs",n.jobs.length)+"</div>");
  h+=sec("Critical path time",segs.length?fu(onp)+" µs · "+pc(onp,D.whole_span)+" of path":"",segs.length?
   "<div class='sbar' style='width:100%;margin:2px 0 6px 0'>"+pathKinds.map(q=>sp[q]?"<i style='width:"+(100*sp[q]/onp).toFixed(2)+"%;background:"+C[q]+"'></i>":"").join("")+"</div>"+
-  barRows([["work",sp.work,C.work],["handoff",sp.handoff,C.handoff,"producer done, consumer not yet released"],[WNAME.skew,sp.skew,C.skew],["SM slot",sp.slot,C.slot],
+  barRows([["work",sp.work,C.work],["handoff",sp.handoff,C.handoff,"producer done, consumer not yet released"],[WNAME.skew,sp.skew,C.skew],[WNAME.wait,sp.wait,C.wait,"marked as a wait, charged to no other launch"],["SM slot",sp.slot,C.slot],
    ["launch",sp.launch,C.launch],["producer working",wp,WAITC.producer,"overlapped, not added: the CTA was resident while its producer worked"]],Math.max(onp,wp)," µs")+
   "<p class='muted' style='margin:5px 0 0 0'>"+segs.length+" segment"+(segs.length===1?"":"s")+
   (prods.size?" · producers: "+[...prods.keys()].slice(0,6).map(nlink).join(", "):"")+(cons.size?" · feeds: "+[...cons].slice(0,6).map(nlink).join(", "):"")+"</p>":
@@ -1404,7 +1404,7 @@ function setHL(h){hl=h;document.querySelectorAll("[data-kind]").forEach(e=>{cons
 function hlKind(ki){const k=D.kinds[ki];if(!k)return;if(hl&&hl.kind===k.kind){setHL(null);$("sel").textContent="";req();return;}
  const set=new Set();D.nodes.forEach((n,i)=>{if(n.kind===k.kind)set.add(i);});setHL({kind:k.kind,set});chain=null;
  $("sel").innerHTML="<b>kind "+esc(k.kind)+"</b>: "+set.size+" launches highlighted · on the path work "+f1(k.work)+" µs, handoff "+
-  f1(k.handoff)+" µs, skew "+f1(k.skew)+" µs, slot "+f1(k.slot)+", launch "+f1(k.launch)+", producer working "+f1(k.wait_producer)+" µs."+clr();bindClr();req();}
+  f1(k.handoff)+" µs, skew "+f1(k.skew)+" µs, wait "+f1(k.wait)+" µs, slot "+f1(k.slot)+", launch "+f1(k.launch)+", producer working "+f1(k.wait_producer)+" µs."+clr();bindClr();req();}
 let qm=[],qi=-1;
 function search(){const q=$("q").value.trim().toLowerCase();qm=[];qi=-1;
  if(!q){$("qn").textContent="";if(hl&&hl.q!=null)setHL(null);req();return;}

@@ -44,7 +44,7 @@ def kernel_of(node: Mapping) -> str:
 
 def path_detail(segment: Mapping, excluded: Mapping) -> dict:
     """Keep the raw path kind for totals, and the measured communication phase for inspection."""
-    detail = {k: segment[k] for k in ("part", "transit", "producer_rank") if k in segment}
+    detail = {k: segment[k] for k in ("part", "transit", "producer_rank", "phase", "on", "doing", "inner", "early") if k in segment}
     reason = excluded.get(segment["node"])
     if reason:
         return {**detail, "comm_excluded": reason, "phase_label": f"{segment['kind']} (comm split unknown: {reason})"}
@@ -53,6 +53,15 @@ def path_detail(segment: Mapping, excluded: Mapping) -> dict:
         phase = "transit + poll"
     elif segment["kind"] == "skew":
         phase = "rank skew"
+    elif segment["kind"] == "wait":
+        phase = f"{segment.get('phase')} on {segment.get('on') or '?'}"
+        if segment.get("doing"):
+            phase += f", which was in {segment['doing']}"
+    elif segment.get("phase"):  # a handoff seen by a wait inside the consumer
+        phase = f"in {segment['phase']}"
+    elif segment.get("inner"):
+        phase = "of it waiting: " + ", ".join(f"{p} {us:g} µs in {n} passes on {on or '?'}"
+                                              for p, us, n, on in segment["inner"])
     if phase:
         rank = segment.get("producer_rank")
         detail["phase_label"] = phase + (f" (last sender: rank {rank})" if rank is not None else "")

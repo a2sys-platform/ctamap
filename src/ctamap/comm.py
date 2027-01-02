@@ -310,9 +310,17 @@ def split_path(doc: dict, node: str, ctas: Mapping[int, Mapping]) -> int:
                 dict(base, kind="handoff", start=round(w0 + sk, 3), end=round(recv, 3), producer=prod,
                      producer_rank=c["late_rank"], transit=True),
                 dict(base, kind="work", start=round(recv, 3), end=round(e, 3), part="after_receive")]
-        for k in ("wait_producer",):
+        for k in ("wait_producer", "early"):
             if k in s:
                 segs[0][k] = s[k]
+        if s.get("inner"):  # never more than the part has: the rest is in the skew and the handoff
+            part = max((segs[0], segs[3]), key=lambda x: x["end"] - x["start"])
+            room, part["inner"] = part["end"] - part["start"], []
+            for phase, us, passes, on in s["inner"]:
+                us = min(us, room)
+                room -= us
+                if us > 0:
+                    part["inner"].append([phase, round(us, 3), passes, on])
         out.extend(x for x in segs if x["end"] > x["start"] or x["kind"] == "work")
         n += 1
     doc["path"] = out
@@ -324,10 +332,12 @@ def retotal(doc: dict) -> None:
     kinds = {nd["name"]: nd.get("kind", nd["name"]) for nd in doc.get("nodes", [])}
     tot, by = {}, {}
     for s in doc.get("path", []):
-        dur = float(s["end"]) - float(s["start"])
-        tot[s["kind"]] = tot.get(s["kind"], 0.0) + dur
         d = by.setdefault(kinds.get(s["node"], s["node"]), {})
-        d[s["kind"]] = d.get(s["kind"], 0.0) + dur
+        waited = sum(float(i[1]) for i in s.get("inner", ()))  # waits summed over a loop: inside a work segment
+        for k, dur in ((s["kind"], float(s["end"]) - float(s["start"]) - waited), ("wait", waited)):
+            if k != "wait" or dur or s["kind"] == "wait":
+                tot[k] = tot.get(k, 0.0) + dur
+                d[k] = d.get(k, 0.0) + dur
         if s.get("wait_producer"):
             tot["wait_producer"] = tot.get("wait_producer", 0.0) + float(s["wait_producer"])
             d["wait_producer"] = d.get("wait_producer", 0.0) + float(s["wait_producer"])

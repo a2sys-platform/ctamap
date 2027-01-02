@@ -45,17 +45,20 @@ def _cupti_fill(st, layout: Layout, cupti: Optional[Mapping]) -> Optional[dict]:
 def build_map(layout: Layout, raw: Sequence[int], graph: Optional[Graph] = None, kinds: Optional[Sequence] = None,
               meta: Optional[Mapping] = None, cupti: Optional[Mapping] = None, counters: Optional[Mapping] = None,
               perturbation: Optional[Mapping] = None, comm: Sequence[str] = (), offset_ns: float = 0.0,
-              slot_gap_ns: float = 2000.0, warp_ctas: str = "path", extra: Optional[Mapping] = None) -> dict:
+              slot_gap_ns: float = 2000.0, warp_ctas: str = "path", extra: Optional[Mapping] = None,
+              comm_split: Sequence[str] = ()) -> dict:
     """``raw``: the stamp buffer words of one replay. ``cupti``: node -> (start, end) ns of the SAME replay on CUPTI's
     clock (places unstamped launches; Level 0). ``counters``: ``counters.Timeline.strips(...)`` output or
     ``align.strips_on_map`` output. ``perturbation``: ``perturb.compare`` output. ``comm``: names of communication
-    launches (not compute for the no-compute bands)."""
+    launches (not compute for the no-compute bands). ``comm_split``: launches whose peer waits are split later, from the
+    records of every GPU (``build_maps``)."""
     st = parse(raw, layout, offset_ns=offset_ns)
     cinfo = _cupti_fill(st, layout, cupti)
     g = graph if graph is not None else infer(layout.names)
     if list(g.names) != list(layout.names):
         raise ValueError("graph nodes must match the stamp layout in order")
-    p = walk(g, st.ctas, slot_gap_ns=slot_gap_ns)
+    p = walk(g, st.ctas, slot_gap_ns=slot_gap_ns, slots=layout.slots,
+             comm=[layout.index(n) for n in comm_split])
     ext = dict(extra or {})
     if perturbation:
         ext["perturbation"] = dict(perturbation)
@@ -172,7 +175,8 @@ def build_maps(per_rank: Mapping[int, tuple], graph: Optional[Graph] = None, sen
             mt = {**dict(meta or {}), "rank": r}
             maps[r] = build_map(lay, raw, graph, meta=mt, cupti=(cupti or {}).get(r),
                                 counters=(counters or {}).get(r), perturbation=(perturbation or {}).get(r),
-                                comm=sorted(names), extra={"clock": clock})
+                                comm=sorted(names), extra={"clock": clock},
+                                comm_split=[n for n in docs[r]["rows"]] if aligned and r in docs else ())
             if aligned and r in docs:
                 apply_comm(maps[r], docs[r], fit)
         if aligned:
