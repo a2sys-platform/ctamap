@@ -463,7 +463,11 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
         )
     else:
         if idle and idle[0] >= 0.5 * us:
-            d["cause_id"], d["cause"], d["sure"] = "slow_producer", f"its own work: {idle[1]} waits for it", "shown"
+            d["cause_id"], d["cause"], d["sure"] = (
+                "slow_producer",
+                f"slow producer: its own work, and {idle[1]} waits for it",
+                "shown",
+            )
         where = f"`{phase}`" if phase else "the kernel"
         cg = any(_codegen(m, nodes[n], codegen) for n in by)
         d["unknown"].append(

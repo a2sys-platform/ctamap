@@ -8,7 +8,7 @@ the map is not told what. The cases and their answers are in `cases.py`.
 | c01 | the compiler serialized the wgmma instructions of `project` | let them overlap |
 | c02 | registers of `blend` are in memory | fewer live values |
 | c03 | `blend` builds a table after its wait that does not need the data | build it before the wait |
-| c04 | blocks of `stats`, started early, share SMs with `blend` | move `stats` |
+| c04 | blocks of `stats`, started early, share SMs with `embed` | move `stats` |
 | c05 | `embed` works long, `blend` waits for it | a faster `embed` |
 | c06 | `blend` sleeps between two looks at the flag | another signal |
 | c07 | the other GPU answers late | look at the other GPU |
@@ -19,7 +19,7 @@ the map is not told what. The cases and their answers are in `cases.py`.
 | c12 | as c05; the wgmma instructions are serialized too, where it does not matter | a faster `embed` |
 | c13 | as c03; registers are in memory too, where it does not matter | the table before the wait |
 
-Every case also has some of eight harmless oddities, drawn anew for each repeat: many live values in a short loop, serialized
+Every case also has some of six harmless oddities, drawn anew for each repeat: serialized
 wgmma in a short kernel, a short sleep between two looks, a little uneven work, and so on. Otherwise a reader of the launches
 alone would see which value is odd.
 
@@ -49,6 +49,10 @@ alone would see which value is odd.
 - Changed after a review, also before any run on a GPU: `update` runs four blocks per SM, because one has too few loads under way to
   reach the bandwidth; `run.py` also checks that `update` is at the limit (c08), how long `blend` slept (c06) and that the
   preparation was hidden before (c10); both versions of c10 are mapped twice.
+- Changed after the first run on an H100 (31 of 39 right, 2 wrong directions called certain), because the faults were not what the
+  cases said: `stats` slowed `embed` 4.4 times and `blend` only 1.05 times, so c04 is about `embed`, and `stats` is no longer a
+  harmless oddity; neither is a short loop with 320 live values. The stand-in for the other GPU has a block on every SM: with one
+  block the scheduler put two blocks of `blend` on one SM and left another SM out. `blend` sleeps exactly as long as told.
 - A case whose fault did not appear on the GPU (for example, the compiler did not serialize) is repaired and run again, and the
   report says so. It is not dropped.
 
@@ -62,6 +66,5 @@ python simulate.py SIM        # without a GPU: made-up stamps of the same cases,
 ```
 
 `simulate.py` follows a timeline written by hand. Right answers on it show that the questions and the tool fit together, and
-nothing about real kernels. How much a block slows down beside another one (c04) is an assumption there: 1.7 times, and the tests
-also take 2.0 and 2.5. The GPU run measures it. The list of causes in the question uses the words of the tool, which helps the arm with the map. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
+nothing about real kernels. How much a block slows down beside another one (c04) is taken from the H100: 4.4 times. The list of causes in the question uses the words of the tool, which helps the arm with the map. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
 a proof that it is right on kernels it has not seen.
