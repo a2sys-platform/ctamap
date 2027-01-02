@@ -266,7 +266,8 @@ def _wait(m, kind, name, producer, phase, group) -> dict:
 
 
 def diagnose(m: Mapping, top: int = 5, peak: Optional[Mapping] = None, prev: Optional[Mapping] = None,
-             same: Sequence[Mapping] = (), codegen: Optional[Mapping] = None) -> dict:
+             same: Sequence[Mapping] = (), codegen: Optional[Mapping] = None,
+             same_prev: Sequence[Mapping] = ()) -> dict:
     """``peak``: {"bytes_per_s", "flops_per_s", "source"} (default ``meta.peak``). ``prev``: the version before. ``same``:
     more maps of this version, for the noise. ``codegen``: kernel -> ``check-kernel --build`` resources."""
     span = float(m.get("span_us") or 0.0)
@@ -299,19 +300,20 @@ def diagnose(m: Mapping, top: int = 5, peak: Optional[Mapping] = None, prev: Opt
     if abs(lost) > .05 + .002 * len(m.get("path", [])):
         out["warning"] = f"{lost:.1f} µs of the step are on no path segment: do not use this map"
     if prev is not None:
-        out["against"] = against(prev, m, same)
+        out["against"] = against(prev, m, same, same_prev)
     return out
 
 
-def against(prev: Mapping, cur: Mapping, same: Sequence[Mapping] = ()) -> dict:
+def against(prev: Mapping, cur: Mapping, same: Sequence[Mapping] = (), same_prev: Sequence[Mapping] = ()) -> dict:
     """What moved since the version before, and what came back elsewhere."""
     a, b = segments(prev), segments(cur)
-    noise = noise_of([cur, *same])
+    found = [x for x in (noise_of([cur, *same]), noise_of([prev, *same_prev])) if x]
+    limit = lambda k: max(x["segments"].get(k, x["any"]) for x in found) if found else None  # noqa: E731
     rows = []
     for k in {*a, *b}:
         d = b.get(k, 0.0) - a.get(k, 0.0)
         rows.append({"segment": k, "prev_us": _r(a.get(k)), "cur_us": _r(b.get(k)), "delta_us": _r(d),
-                     "noise_us": None if noise is None else _r(noise["segments"].get(k, noise["any"]))})
+                     "noise_us": _r(limit(k))})
     moved = [r for r in rows if abs(r["delta_us"]) > (r["noise_us"] if r["noise_us"] is not None else .02 * (prev["span_us"] or 0))
              and not r["segment"].startswith("producer-working")]
     moved.sort(key=lambda r: -abs(r["delta_us"]))
@@ -319,7 +321,7 @@ def against(prev: Mapping, cur: Mapping, same: Sequence[Mapping] = ()) -> dict:
     lost = sum(r["delta_us"] for r in moved if r["delta_us"] > 0)
     out = {"prev_us": _r(prev.get("span_us")), "cur_us": _r(cur.get("span_us")),
            "delta_us": _r(cur["span_us"] - prev["span_us"]), "saved_us": _r(saved), "lost_us": _r(lost),
-           "noise": "measured" if noise else "not measured", "step_noise_us": None if noise is None else noise["span"],
+           "noise": "measured" if found else "not measured", "step_noise_us": max((x["span"] for x in found), default=None),
            "moved": moved[:8]}
     grown = [r for r in moved if r["delta_us"] > 0 and r["segment"].startswith("work ")]
     nodes = [{n["name"]: n for n in x["nodes"]} for x in (prev, cur)]

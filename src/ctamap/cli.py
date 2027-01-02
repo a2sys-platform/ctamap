@@ -12,7 +12,8 @@
     ctamap view     MAP [-o MAP.html] [--launch KERNEL[:N] | --window T0:T1] [--tracks N]
     ctamap export   MAP (--perfetto OUT.json [--warps] | --png OUT.png [--renderer auto|browser|matplotlib])
                     [--launch KERNEL[:N] | --window T0:T1]
-    ctamap diff     PREV CUR [--json OUT] [--top N] [--by kind|op|node|layer|pair] [--kernel RE]
+    ctamap diagnose MAP [--vs PREV] [--same MAP] [--peak-gbs G] [--build CHECK.json] [--top N] [--json]  |  --root R --key K
+    ctamap diff     PREV CUR [--same MAP] [--json OUT] [--top N] [--by kind|op|node|layer|pair] [--kernel RE]
                     |  --root R --key K [--version V]
     ctamap store    --root R --version V --key K MAP
     ctamap propose  --root R --key K --segment SEG --target US --by WHO [--version V] [--note TEXT]
@@ -301,10 +302,39 @@ def cmd_export(a) -> int:
     return 0
 
 
+def cmd_diagnose(a) -> int:
+    from . import diagnose, store
+
+    prev, same, same_prev = None, [mapjson.load(x) for x in a.same], []
+    if a.root:
+        e = store.latest(a.root, a.key, a.version)
+        if e is None:
+            raise SystemExit(f"no map for {a.key} {a.version or ''}")
+        m = store.load(a.root, e)
+        same += [store.load(a.root, x) for x in store.repeats(a.root, e)]
+        if p := store.previous(a.root, a.key, e["version"]):
+            prev, same_prev = store.load(a.root, p), [store.load(a.root, x) for x in store.repeats(a.root, p)]
+    elif a.map:
+        m = mapjson.load(a.map)
+    else:
+        raise SystemExit("diagnose: a map file, or --root/--key")
+    if a.vs:
+        prev, same_prev = mapjson.load(a.vs), []
+    peak = {**({"bytes_per_s": a.peak_gbs * 1e9} if a.peak_gbs else {}), **({"flops_per_s": a.peak_tflops * 1e12} if a.peak_tflops
+                                                                              else {})}
+    build: dict = {}
+    for p in a.build:
+        for rep in [x if "build" in x else {"build": x} for x in (lambda d: d if isinstance(d, list) else [d])(_load_json(p))]:
+            build.update((rep["build"] or {}).get("kernels") or {})
+    d = diagnose.diagnose(m, a.top, peak or None, prev, same, build, same_prev)
+    print(json.dumps(d, indent=1) if a.json else diagnose.render_text(d))
+    return 0
+
+
 def cmd_diff(a) -> int:
     from . import diff, store
 
-    props = None
+    props, same, same_prev = None, [mapjson.load(x) for x in a.same], [mapjson.load(x) for x in a.same_prev]
     if a.root:
         cur_e = store.latest(a.root, a.key, a.version)
         if cur_e is None:
@@ -315,13 +345,15 @@ def cmd_diff(a) -> int:
             print(f"{a.key} {cur_e['version']}: no earlier map to compare with", file=sys.stderr)
             return 2
         prev, cur = store.load(a.root, prev_e), store.load(a.root, cur_e)
+        same += [store.load(a.root, x) for x in store.repeats(a.root, cur_e)]
+        same_prev += [store.load(a.root, x) for x in store.repeats(a.root, prev_e)]
         print(f"{a.key}: {prev_e['version']} -> {cur_e['version']}")
         props = [e for e in store.proposals(a.root, a.key) if e["base_version"] == prev_e["version"]]
     else:
         if len(a.maps) != 2:
             raise SystemExit("diff: two map files, or --root/--key")
         prev, cur = mapjson.load(a.maps[0]), mapjson.load(a.maps[1])
-    d = diff.compare(prev, cur, a.top, kernel=a.kernel)
+    d = diff.compare(prev, cur, a.top, kernel=a.kernel, same_prev=same_prev, same_cur=same)
     if a.by:
         d["groups"] = diff.compare_groups(prev, cur, a.by, a.kernel, a.top)
     if props:
@@ -470,6 +502,19 @@ def main(argv=None) -> int:
     p.add_argument("--vs", help="a second map (e.g. the previous version): its medians and the delta")
     p.add_argument("--counters", action="store_true", help="mean counters over each phase's intervals")
     p.set_defaults(fn=cmd_phases)
+    p = sub.add_parser("diagnose", help="short answers: where the time is, work or waiting, on whom, the floor, what change fits")
+    p.add_argument("map", nargs="?")
+    p.add_argument("--root", help="a map store: the last map of --key, against the version before")
+    p.add_argument("--key")
+    p.add_argument("--version")
+    p.add_argument("--vs", metavar="PREV", help="the map of the version before: what moved, and what came back elsewhere")
+    p.add_argument("--same", action="append", default=[], metavar="MAP", help="this version mapped again: gives the noise limit")
+    p.add_argument("--peak-gbs", type=float, help="measured memory bandwidth in GB/s, for the floor of Slot(needs=...)")
+    p.add_argument("--peak-tflops", type=float, help="measured peak arithmetic rate in TFLOP/s, likewise")
+    p.add_argument("--build", action="append", default=[], metavar="JSON", help="output of check-kernel --build --json: compiler messages")
+    p.add_argument("--top", type=int, default=5)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_diagnose)
     p = sub.add_parser("diff", help="per-segment comparison of two maps")
     p.add_argument("maps", nargs="*")
     p.add_argument("--root")
@@ -477,6 +522,8 @@ def main(argv=None) -> int:
     p.add_argument("--version")
     p.add_argument("--top", type=int, default=25)
     p.add_argument("--json")
+    p.add_argument("--same", action="append", default=[], metavar="MAP", help="CUR mapped again: gives the noise limit")
+    p.add_argument("--same-prev", action="append", default=[], metavar="MAP", help="PREV mapped again")
     p.add_argument("--by", choices=("kind", "op", "node", "layer", "pair"),
                    help="also compare the path per kernel kind / op (layer -> *) / node / layer / pair")
     p.add_argument("--kernel", help="regex: only segments / groups whose node name or kernel kind matches")

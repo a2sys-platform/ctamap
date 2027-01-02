@@ -6,6 +6,7 @@ Layout under a root directory::
     <root>/index.jsonl                 one JSON line per stored map (append-only, locked)
     <root>/<version>/<key>.json.gz     the map (ctamap.map/1)
     <root>/<version>/<key>.html        its viewer page (ctamap.view)
+    <root>/<version>/<key>~2.json.gz   the same version mapped again: what differs between the two is noise
     <root>/proposals.jsonl             one JSON line per proposal: the path segment it cuts and its target length
 
 ``key`` names the step shape (``decode_B1``, ``prefill_C1024``, plus ``_rank<r>`` on multi-GPU maps); ``version``
@@ -58,6 +59,8 @@ def store(root: str, version: str, key: str, m: Mapping, html: Optional[str] = N
     m["meta"] = {**dict(m.get("meta") or {}), "key": key, "version": version}
     d = os.path.join(root, v)
     os.makedirs(d, exist_ok=True)
+    n = sum(1 for e in index(root) if e["key"] == key and e["version"] == version)
+    k = f"{k}~{n + 1}" if n else k  # a repeat of the version: both stay, their difference is the noise
     path = os.path.join(d, f"{k}.json.gz")
     tmp = f"{path}.tmp{os.getpid()}"
     with gzip.open(tmp, "wt") as f:
@@ -110,6 +113,12 @@ def latest(root: str, key: str, version: Optional[str] = None) -> Optional[dict]
     """The last entry for ``key`` (of ``version`` if given)."""
     es = [e for e in index(root) if e["key"] == key and (version is None or e["version"] == version)]
     return es[-1] if es else None
+
+
+def repeats(root: str, entry: Mapping) -> list[dict]:
+    """The other maps kept for the version and key of ``entry``: the same kernels, measured again."""
+    return [e for e in index(root) if (e["key"], e["version"]) == (entry["key"], entry["version"])
+            and e["map"] != entry["map"]]
 
 
 def previous(root: str, key: str, version: str) -> Optional[dict]:
