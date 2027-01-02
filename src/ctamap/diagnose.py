@@ -85,6 +85,7 @@ def _phases(node: Mapping, cta: int, spans: Sequence[tuple]) -> dict:
 def _neighbours(m: Mapping, node: Mapping) -> Optional[dict]:
     """Do this launch's blocks take longer where blocks of another launch sit on their SM?"""
     mine = [c for c in node.get("ctas", []) if c[1] is not None and c[1] >= 0]
+    work = lambda cs: median(_work_us(node, c) for c in cs)  # noqa: E731
     best = None
     for other in m["nodes"]:
         if other is node:
@@ -103,13 +104,14 @@ def _neighbours(m: Mapping, node: Mapping) -> Optional[dict]:
                 min(max(0.0, min(b, o[5]) - max(a, o[3] if o[3] is not None else o[2])), _work_us(other, o))
                 for o in on.get(c[1], [])
             )
-            (beside if b > a and over >= 0.5 * (b - a) else alone).append(_work_us(node, c))
+            (beside if b > a and over >= 0.5 * (b - a) else alone).append(c)
         if not beside:
             continue
         row = {"launch": other["name"], "blocks_beside": len(beside), "blocks_alone": len(alone)}
-        if len(beside) >= ENOUGH and len(alone) >= ENOUGH and median(alone) > 0:
-            row["slower"] = _r(median(beside) / median(alone))
-            row["alone_us"] = _r(median(alone))
+        if len(beside) >= ENOUGH and len(alone) >= ENOUGH and work(alone) > 0:
+            row["slower"] = _r(work(beside) / work(alone))
+            row["alone_us"] = _r(work(alone))
+            row["groups"] = [{c[0] for c in beside}, {c[0] for c in alone}]
         if best is None or (row.get("slower") or 0) > (best.get("slower") or 0):
             best = row
     return best
@@ -202,6 +204,9 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
             f"{near['blocks_beside']} of its blocks shared their SM with {near['launch']}, and too few ran alone to compare: "
             "whether that slows it is not known. Measure it without that launch, or started later"
         )
+    if "shared_sms" in f.causes:
+        # a neighbour explains the difference between the groups: uneven work has to show inside one of them
+        times = {c: t for c, t in times.items() if c in next(g for g in near["groups"] if cta in g)}
     if len(times) >= ENOUGH:
         mean, mid = sum(times.values()) / len(times), median(times.values())
         if mid > 0 and times[cta] >= UNEVEN * mid and times[cta] - mean >= 0.1 * here and mean < here:
@@ -212,6 +217,7 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
                 f"block {cta} worked {times[cta]:.1f} µs, the median block {mid:.1f} µs; {slow} of {len(times)} blocks are more than "
                 f"{100 * (UNEVEN - 1):.0f} % over the median",
                 "share the work evenly between the blocks",
+                sure="likely" if "shared_sms" in f.causes else "shown",
                 floor={
                     "us": mean,
                     "why": "the mean of its blocks: what even shares would take",
@@ -237,7 +243,13 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
                 f"if `{nxt}` does not need the data of {prod}, do it before the wait: up to {min(stood, phases[nxt]):.1f} µs less",
                 sure="possible",
             )
-    # work before the dependency wait that is on the path
+    # work before the dependency wait that is on the path; waits summed over a loop may all lie in it
+    loops = sum(
+        i[1]
+        for s in m["path"]
+        if (s["node"], s["cta"]) == (name, cta)
+        for i in (*s.get("inner", ()), *s.get("maybe", ()))
+    )
     c = next(c for c in node["ctas"] if c[0] == cta)
     before = [(x, min(y, c[3]), w) for x, y, w in spans if c[3] is not None and x < c[3]]
     pre = {k: v for k, v in _phases(node, cta, before).items() if k} if before else {}
@@ -245,8 +257,8 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
         (s["producer"][0] for s in m["path"] if s["node"] == name and s["cta"] == cta and s.get("producer")), None
     )
     ran = next((n["ctas"] for n in m["nodes"] if n["name"] == prod), [])
-    if sum(pre.values()) >= 0.5 * us and ran:
-        t, names = sum(pre.values()), ", ".join(f"`{k}`" for k in pre)
+    if sum(pre.values()) - loops >= 0.5 * us and ran:
+        t, names = sum(pre.values()) - loops, ", ".join(f"`{k}`" for k in pre)
         end, took = max(x[5] for x in ran), max(x[5] for x in ran) - min(x[2] for x in ran)
         if c[2] >= end:
             f.add(
@@ -295,7 +307,10 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
             for k, v in _phases(nodes[n], c, spans).items():
                 phases[k] = phases.get(k, 0.0) + v
     us = sum(size.values()) - sum(i[1] for s in group for i in s.get("inner", ()))
-    phase = max(phases, key=phases.get)
+    loops = sum(i[1] for s in group for i in s.get("inner", ()))
+    phase, *others = sorted(phases, key=phases.get, reverse=True)
+    if others and phases[phase] - loops < phases[others[0]]:  # without its loop waits it may not be the longest
+        phase = None
     shown = {str(k or "(not marked)"): _r(v) for k, v in sorted(phases.items(), key=lambda kv: -kv[1])}
     d = {
         "where": {"launch": name, "phase": phase, "phases_us": shown},
@@ -329,6 +344,10 @@ def _work(m, name, group, peak, codegen, waiting_on) -> dict:
         d["unknown"].append(
             f"it was released while {', '.join(early)} still worked, and no mark says what it waits for from there: a part of this "
             "may be waiting"
+        )
+    if loops:
+        d["unknown"].append(
+            f"in which phase its loop waits lie: {loops:.1f} µs, not in the time above, still in the phases"
         )
     may = sum(i[1] for s in group for i in s.get("maybe", ()))
     if may:

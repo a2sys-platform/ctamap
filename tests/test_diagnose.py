@@ -260,3 +260,27 @@ def test_a_launch_faster_than_its_floor_has_a_wrong_floor():
 def test_a_wait_without_an_edge_asks_for_the_edge():
     m = make([one("a", "prep", "mix")], {(0, 0): warp(0, 20000, 30000, prep=1000, mix=29900)}, Graph(["a"]))
     assert "missing edge" in first(m)["unknown"][0] and "Slot(waits" not in first(m)["unknown"][0]
+
+
+@pytest.mark.parametrize("beside", [1.7, 2.0, 2.5])
+@pytest.mark.parametrize("repeat", range(3))
+def test_a_neighbour_is_not_uneven_work(beside, repeat):
+    """How much slower a shared block runs is assumed here, not measured."""
+    x = first(simulate.simulate(cases.quantities("c04", repeat)[0], repeat, beside)[0])
+    assert x["cause_id"] == "shared_sms" and x["sure"] == "likely" and x["also"] == []
+
+
+def test_uneven_work_beside_a_neighbour_is_still_seen():
+    us = lambda c: (30000 if c < 8 else 15000) + (15000 if c == 7 else 0)  # noqa: E731
+    m = make([Slot("k", grid=(16,), phases=("mix",)), Slot("stats", grid=(8,), phases=("work",))],
+             {(0, c): warp(0, 0, us(c), mix=us(c) - 50) for c in range(16)} | {(1, c): warp(0, 0, 28000, work=27900) for c in range(8)}, Graph(["k", "stats"]))
+    x = first(m)
+    assert x["cause_id"] == "shared_sms" and x["also"] == ["uneven work between blocks"]
+
+
+def test_loop_waits_before_the_release_are_not_work_that_started_late():
+    c = one("c", "wait_p", "prep", "mix", waits={"wait_p": "@peers"})
+    m = make([one("a", "x"), c], {(0, 0): warp(0, 0, 5000, x=4900), (1, 0): {**warp(6000, 21200, 30000, prep=21000, mix=29900), "acc": {"wait_p": (14000, 20)}}})
+    wait, work = diagnose(m)["items"][:2]
+    assert (wait["cause_id"], wait["us"]) == ("slow_peer", 14) and work["us"] == pytest.approx(9.8)
+    assert work["cause_id"] is None and work["where"]["phase"] is None and any("loop waits lie" in u for u in work["unknown"])

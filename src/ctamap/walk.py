@@ -271,9 +271,13 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
         if jump is None and (t > ws or made is None):
             segs.append(Segment(WORK, x.node, x.cta, ws, t, warp=by_warp,
                                 early=tuple(p.node for p in early if p.node not in named)))
-        if summed:
-            plain = sum(min(b, w.t[3]) - max(a, ws) for a, b, _ in inner if min(b, w.t[3]) > max(a, ws))
-            pieces = sums.setdefault((x.node, x.cta, id(w)), (summed, w.t[3] - ws - plain, []))[2]
+        done = _prepared(w, slot, waits, ws)
+        ready = max([done, *(b for _, b, _ in inner if b <= ws)])
+        pieces = []
+        if summed:  # the loop can be before the release or after it
+            parts = ((x.s, ready), (ws, w.t[3]))
+            work = sum(max(0.0, hi - lo) - sum(max(0.0, min(b, hi) - max(a, lo)) for a, b, _ in inner) for lo, hi in parts)
+            pieces = sums.setdefault((x.node, x.cta, id(w)), (summed, work, []))[2]
             pieces += [i for i in range(first, len(segs)) if segs[i].kind == WORK and segs[i].end > segs[i].start]
         if jump:
             x, t, warp = jump
@@ -293,8 +297,6 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                 x, t = z, r
                 continue
         # what x did before its wait is work: it is on the path as far as no producer worked beside it
-        done = _prepared(w, slot, waits, ws)
-        ready = max([done, *(b for _, b, _ in inner if b <= ws)])
         if ready > x.s:
             lo = max(x.s, R if R is not None else x.s)
             if ready > lo:
@@ -304,12 +306,15 @@ def walk(graph, ctas: Sequence[Sequence[CtaStamp]], slot_gap_ns: float = 2000.0,
                     segs.append(Segment(WAIT, x.node, x.cta, ready, ws, phase="waited"))
                 else:
                     ready = ws
+                first = len(segs)
                 t, jump = cut(lo, ready)
+                if jump is None:
+                    segs.append(Segment(WORK, x.node, x.cta, lo, t, warp=by_warp))
+                pieces += [i for i in range(first, len(segs)) if segs[i].kind == WORK and segs[i].end > segs[i].start]
                 if jump:
                     x, t, warp = jump
                     did = warp is not None
                     continue
-                segs.append(Segment(WORK, x.node, x.cta, lo, t, warp=by_warp))
                 ws = lo
         if R is not None and x.s <= R:  # resident before the producer finished
             segs.append(Segment(HANDOFF, x.node, x.cta, R, ws, (y.node, y.cta), wait_producer=max(0.0, R - max(x.s, done))))

@@ -62,5 +62,6 @@ python simulate.py SIM        # without a GPU: made-up stamps of the same cases,
 ```
 
 `simulate.py` follows a timeline written by hand. Right answers on it show that the questions and the tool fit together, and
-nothing about real kernels. The list of causes in the question uses the words of the tool, which helps the arm with the map. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
+nothing about real kernels. How much a block slows down beside another one (c04) is an assumption there: 1.7 times, and the tests
+also take 2.0 and 2.5. The GPU run measures it. The list of causes in the question uses the words of the tool, which helps the arm with the map. The rules of `ctamap diagnose` were written with these cases in mind, so part 2 is a check of the tool, not
 a proof that it is right on kernels it has not seen.

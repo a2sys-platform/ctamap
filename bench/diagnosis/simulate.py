@@ -19,8 +19,8 @@ from ctamap.record import Layout  # noqa: E402
 PEAK = 2.6e12
 
 
-def simulate(q, seed=0):
-    """(map, {launch: (start, end) us}) of one step."""
+def simulate(q, seed=0, beside=1.7):
+    """(map, {launch: (start, end) us}) of one step. ``beside``: how much slower a block runs beside ``stats``; assumed, not measured."""
     rng = random.Random(seed)
     j = lambda v, r=0.03: v * (1 + rng.uniform(-r, r))  # noqa: E731
     elements = (
@@ -51,7 +51,7 @@ def simulate(q, seed=0):
     stats = [(s := 0.2 + 0.01 * c, s + j(q["stats"])) for c in range(half)]
     for c, (s, e) in enumerate(stats):
         put("stats", c, s, s + 0.05, e + 0.05, work=e)
-    slow = lambda c, t: 1.7 if c < half and stats[c][1] > t + 5 else 1.0  # noqa: E731
+    slow = lambda c, t: beside if c < half and stats[c][1] > t + 5 else 1.0  # noqa: E731
     if q["fused"]:
         ends = []
         for c in range(cases.SM):
