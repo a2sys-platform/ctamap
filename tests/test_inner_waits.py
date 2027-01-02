@@ -396,3 +396,13 @@ int main() {{ static long long buf[256]; threadIdx.x = 4; k(buf); printf("%d", o
     subprocess.run([CXX, "-std=c++17", "-w", "-DCTAMAP=1", f"-DCTAMAP_LOOPS={loops}", "-o", tmp_path / "k", tmp_path / "k.cpp"], check=True)
     n = int(subprocess.run([tmp_path / "k"], capture_output=True, text=True, check=True).stdout)
     assert n == (2 if plain else 12)
+
+
+@pytest.mark.parametrize("wait, code", [
+    ("__syncthreads();", "W108"), ('asm volatile("bar.sync 0;");', "W108"), ("warpgroup_wait<0>();", "W108"),
+    ("while (see(p) < e) {}", None), ("/* before __syncthreads() */ while (see(p) < e) {}", None)])
+def test_a_barrier_in_a_loop_needs_the_ordered_timer(wait, code):
+    loop = "for (unsigned i = 0; i < e; ++i) { CTAMAP_ACC_BEGIN%s(wait_tile); " + wait + " CTAMAP_ACC_END%s(wait_tile); }"
+    assert ("W108" in codes(loop % ("", ""), "main")) == (code == "W108")
+    got = codes(loop % ("_ORDERED", "_ORDERED"), "main")
+    assert "W108" not in got and "E007" not in got

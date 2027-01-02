@@ -6,6 +6,12 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 
 ## Unreleased (branch comm-handoff)
 
+- **Waits in loops cost less** (#42): `CTAMAP_ACC_*` of a phase named `wait_*` reads the plain timer. Two pipelined products went from
+  +54 and +65 % to +9.5 and +5.5 %, a decode step from +17.5 to +2.1 % (docs/overhead.md). `CTAMAP_LOOPS=1` brings the ordered timer
+  back. Sums of the two are not comparable, so the map names the plain ones (`plain_timer_acc`, bit 47 of the record word: an older
+  ctamap shows such sums about 140000 µs too long). For a wait that is a barrier and not a poll use the new `CTAMAP_ACC_*_ORDERED`; `check-kernel` warns (W108).
+- **`diagnose` on real maps** (#42): names two blocks of one launch that share an SM (`stacked_blocks`), says when an early launch
+  did not start early, and calls uneven blocks `likely`, because times do not tell more work from a slower place.
 - **`ctamap diagnose`** (#40): for each large piece of the path, where it is, work or waiting, on whom, the floor, and what kind of
   change fits, each with its evidence, and `unknown` where the map cannot tell. `Slot(needs=...)` and a measured peak give the floor.
   `--vs` says whether the last change only moved the time. `diff`, `diagnose` and `store` take two maps of one version as the noise limit;

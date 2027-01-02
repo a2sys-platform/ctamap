@@ -7,7 +7,7 @@ Formats (``Slot.fmt``):
   records of 32 words each. Warp record word 0 = role + 1 in bits 0..7, the writing warp + 1 in 8..15 (older
   writers: role + 1 in bits 0..15; current ones also put %smid in bits 16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` for k=0/1/3 (start/waited/end),
   ``%globaltimer`` for k=2 (main) and k>=4 (named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word
-  with bit 63 set is an accumulated phase: bits 0..47 summed ns, bits 48..62 the count (mod 2^15). Older writers also
+  with bit 63 set is an accumulated phase: bits 0..46 summed ns, bit 47 the plain timer, bits 48..62 the count (mod 2^15). Older writers also
   filled the 16-word CTA header (header warp's timers and clocks, %smid, CTA id, warps, ``MAGIC``); current ones leave
   it empty and the CTA's start / waited / main / end / SM come from its warps. Both are read.
 - ``cta1`` (``ctamap.triton`` and the CTA-only legacy layout): the 16-word header only; slots 0..3 ``%globaltimer`` at
@@ -50,6 +50,7 @@ LANE_GT_START, LANE_GT_WAITED, LANE_GT_END = 29, 30, 31
 G0, G1, G2, G3, C0, C1, C2, C3, SM, CTA_ID, WARPS_SLOT, WW_SLOT, MAGIC_SLOT = range(13)
 BASE_PHASES = ("start", "waited", "main", "end")
 ACC_BIT = 1 << 63
+ACC_PLAIN_BIT = 1 << 47  # taken with the plain timer (waits that poll, CTAMAP_LOOPS=2)
 DEFAULT_CLOCK_GHZ = 1.98  # H100 SXM boost; only used when no CTA is long enough to fit the clock
 NODE_ALIGN_WORDS = 16
 STALE_NS = 100_000  # a warp record whose start is this far outside its CTA header's window is an older replay's  # each node's slice starts at a 128-byte boundary
@@ -279,6 +280,7 @@ class StampSet:
     phase_clocks: list = field(default_factory=list)  # per node warp phase clock provenance
     # per node {phase: "all" | "some"} of its stamps taken by CTAMAP_*_ISSUE; a loop's repeats count as one phase
     issue_phases: list = field(default_factory=list)
+    plain_acc: list = field(default_factory=list)  # per node the accumulated phases that were taken with the plain timer
 
 
 def fit_clock_ghz(anchors: Sequence[tuple], min_ns: int = 2000) -> float:
@@ -316,6 +318,7 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
     anchors: list = []
     sm_pts: dict = {}
     vals: set = set()
+    plain_acc: list = [set() for _ in layout.slots]
     for j, (sl, o) in enumerate(zip(layout.slots, layout.offsets)):
         rows = []
         R = sl.rec_words
@@ -452,6 +455,9 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                             continue
                         if x and _u(x) & ACC_BIT:
                             u = _u(x)
+                            if magic in (WARP_MAGIC, *ISSUE_MAGICS) and u & ACC_PLAIN_BIT:
+                                plain_acc[j].add(sl.all_phases[k])
+                                u ^= ACC_PLAIN_BIT
                             acc.append((k, (u & ((1 << 48) - 1)) / (1.0 if global_phases else ghz), (u >> 48) & 0x7FFF))
                             ts.append(None)
                             continue
@@ -535,7 +541,8 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
     issue_phases = [_issue_phases(sl, cs) for sl, cs in zip(layout.slots, out)]
     phase_clocks = ["globaltimer_issue" if i and c == "globaltimer_ordered" else c
                     for i, c in zip(issue_phases, phase_clocks)]
-    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources, phase_clocks, issue_phases)
+    return StampSet(layout, out, origin, missing, min(diffs) if diffs else 0, ghz, sources, phase_clocks, issue_phases,
+                    [sorted(x) for x in plain_acc])
 
 
 def _issue_phases(sl: Slot, cs: Sequence[CtaStamp]) -> dict:

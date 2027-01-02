@@ -118,8 +118,9 @@ def _neighbours(m: Mapping, node: Mapping) -> Optional[dict]:
     return best
 
 
-def _stacked(node: Mapping) -> Optional[dict]:
-    """Do blocks of this launch that share an SM with another block of the same launch take longer than the others?"""
+def _stacked(node: Mapping, sms: int) -> Optional[dict]:
+    """Do blocks of this launch that share an SM with another block of the same launch take longer than the others?
+    ``sms``: how many SMs the GPU has, as far as the map tells. A launch with more blocks than that has to share."""
     by_sm: dict = {}
     for c in node.get("ctas", []):
         if c[1] is not None and c[1] >= 0:
@@ -135,7 +136,13 @@ def _stacked(node: Mapping) -> Optional[dict]:
     slow, fast = (median(_work_us(node, c) for c in cs) for cs in (beside, alone))
     if fast <= 0 or slow < SLOWER * fast:
         return None
-    return {"slower": _r(slow / fast), "alone_us": _r(fast), "beside": {c[0] for c in beside}, "alone": len(alone)}
+    return {
+        "slower": _r(slow / fast),
+        "longest_alone_us": _r(max(_work_us(node, c) for c in alone)),
+        "beside": {c[0] for c in beside},
+        "alone": len(alone),
+        "forced": len(node["ctas"]) > sms,
+    }
 
 
 def _floor(node: Mapping, peak: Mapping) -> Optional[dict]:
@@ -208,7 +215,16 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
     whole = "cta_wait_us" in node or not _wait_names(node)  # older maps do not say how long the other blocks waited
     times = {c[0]: _work_us(node, c) for c in node["ctas"]} if whole else {}
     near = _neighbours(m, node) if whole else None
-    pile = _stacked(node) if whole else None
+    sms = 1 + max((c[1] for n in m["nodes"] for c in n.get("ctas", []) if c[1] is not None), default=-1)
+    pile = _stacked(node, sms) if whole else None
+    forced = pile if pile and pile["forced"] else None
+    if forced:
+        pile = None
+        if cta in forced["beside"]:
+            f.unknown.append(
+                f"{name} has more blocks than the map shows SMs, so {len(forced['beside'])} of them share one. Those take {forced['slower']} "
+                "times as long as the others: whether one block per SM would be faster is not known"
+            )
     if pile and cta in pile["beside"]:
         f.add(
             "stacked_blocks",
@@ -218,11 +234,22 @@ def _look(m: Mapping, node: Mapping, by_cta: Mapping, peak: Mapping, cg: Mapping
             f"one block of {name} per SM: start it when every SM has room, or make its blocks so large that two do not fit",
             sure="likely",
             floor={
-                "us": pile["alone_us"],
-                "why": "its blocks that have an SM without another one",
+                "us": min(pile["longest_alone_us"], times[cta]),
+                "why": "the longest of its blocks that have an SM without another one",
                 "limit": "one per SM",
             },
         )
+        f.unknown.append("whether the blocks that share an SM also have more work: a run with one block per SM tells")
+        others = {c: t for c, t in times.items() if c not in pile["beside"]}
+        worst, mid = max(others, key=others.get), median(others.values())
+        if mid > 0 and others[worst] >= UNEVEN * mid:
+            f.add(
+                "uneven_blocks",
+                "uneven work between blocks",
+                f"of the blocks with an SM of their own, block {worst} worked {others[worst]:.1f} µs, the median {mid:.1f} µs",
+                "share the work evenly between the blocks",
+                sure="likely",
+            )
     if pile:  # what the sharing explains is not uneven work
         times = {c: t for c, t in times.items() if (c in pile["beside"]) == (cta in pile["beside"])}
     if near and near.get("slower", 0) >= SLOWER:

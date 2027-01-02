@@ -49,6 +49,7 @@ Node:
 | `needs` | `bytes` and / or `flops` that the launch cannot avoid, as its slot says: the base of its floor |
 | `cta_wait_us` | `{cta: µs}`: marked waits of the CTA's last-ending writer after its release, for every CTA that has some |
 | `acc` | `{cta: [[warp, phase, total_us, count], ...]}`: accumulated phases (loop mode ACC) |
+| `plain_timer_acc` | the accumulated phases whose sums came from the plain timer (`CTAMAP_LOOPS=2`, waits that poll). Absent: all ordered |
 | `warp_summary` | role -> `warps` and the median µs after the warp's start of each phase (`<phase>.acc_us`, `<phase>.count`) |
 
 Path segment: `kind` (`work`, `handoff`, `slot`, `launch`, `skew`, `wait`), `node`, `cta`, `start`, `end`, optional `producer`

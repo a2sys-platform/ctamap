@@ -131,6 +131,8 @@ def build_map(graph, st, path: Path, kinds: Optional[Sequence[str]] = None, meta
             nd["phase_clock"] = st.phase_clocks[j] if j < len(st.phase_clocks) else "unknown"
             if j < len(st.issue_phases) and st.issue_phases[j]:
                 nd["issue_phases"] = st.issue_phases[j]
+            if j < len(st.plain_acc) and st.plain_acc[j]:
+                nd["plain_timer_acc"] = st.plain_acc[j]
             nd["phases"] = list(sl.all_phases)
             nd["roles"] = list(sl.roles)
             if "sent" in sl.phases:  # when the last block that recorded it had sent its data

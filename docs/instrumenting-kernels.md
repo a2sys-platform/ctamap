@@ -145,6 +145,7 @@ extern "C" __global__ void k(const float* a, float* c, int n CTAMAP_PARAM) {   /
 | `CTAMAP_PHASE_FIRST(name)` | in a loop: keep the first pass |
 | `CTAMAP_ACC_BEGIN(name)` / `CTAMAP_ACC_END(name)` | in a loop: sum the time between the two marks over all passes, and count the passes |
 | `CTAMAP_PHASE_IF(name, cond)` | the mark runs only where the warp-uniform `cond` holds: FIRST once (`i == 0`), LAST once (`i == n - 1`), every Nth |
+| `CTAMAP_ACC_BEGIN_ORDERED(name)` / `CTAMAP_ACC_END_ORDERED(name)` | the same with the ordered timer, for a wait that is a barrier and not a poll |
 | `CTAMAP_ACC_BEGIN_FIRST(name, first)` / `CTAMAP_ACC_END_FIRST(name, first)` | reuse one ordered timestamp for an ACC boundary and a distinct FIRST phase at exactly that point; still accumulate every pass |
 | `CTAMAP_ACC_BEGIN_IF(name, cond)` / `CTAMAP_ACC_END_IF(name, cond)` | ACC on sampled passes only (e.g. `(i & 3) == 0`); the count says how many were summed |
 | `CTAMAP_PHASE_AFTER(name, dep)` | a phase whose read cannot be hoisted above the computation of `dep` |
@@ -168,9 +169,9 @@ Build flags of the stamped build: `-DCTAMAP=1`, optionally:
   without PDL (the 1.3 µs element-wise kernel: +0.10 µs vs +0.19 µs).
 - `-DCTAMAP_GUARD=1` with `CTAMAP_WARPS`: the warps that do not record skip the marks, one branch per mark. With
   `CTAMAP_WRITERS` it is on. (`CTAMAP_WARPS=1 CTAMAP_GUARD=1`, "CTA mode" in overhead.md, is the same as the default.)
-- `-DCTAMAP_LOOPS=0|1|2`: the `CTAMAP_ACC_*` marks. 2 (default): those of waits (`wait_*`) read the plain timer. A wait ends when a polled
-  value has come, so nothing has to be ordered before it. Others use the ordered timer, which first loads a word from memory. 1: all
-  use the ordered timer. 0: none, for measuring only, because the map then counts such waits as work.
+- `-DCTAMAP_LOOPS=0|1|2`: the `CTAMAP_ACC_*` marks. 2 (default): those of waits (`wait_*`) read the plain timer. That is right for a
+  wait that polls: it ends when the value has come and the branch on it is taken. Behind a barrier use the `_ORDERED` marks. Other
+  phases use the ordered timer, which first loads a word from memory. 1: all use the ordered timer. 0: none, for measuring only, because the map then counts such waits as work.
 - `-DCTAMAP_ENDS_ONLY=1` is a measurement knob only: no start and no end-of-wait mark. Its records are not maps.
 - `-DCTAMAP_DIRECT=1` is a measurement knob only (each mark also stored at once, the older design; see overhead.md).
 
@@ -268,7 +269,10 @@ What the walk does with it:
 - The data was there before the wait began: the whole wait is handoff. Making the producer faster gains nothing.
 - No producer launch explains it: a `wait` segment. It is never work.
 
-In a loop use `CTAMAP_ACC_BEGIN(wait_x)` / `CTAMAP_ACC_END(wait_x)`. The map then knows how long the passes waited together,
+In a loop use `CTAMAP_ACC_BEGIN(wait_x)` / `CTAMAP_ACC_END(wait_x)` around the poll. Around a barrier (`bar.sync`, `__syncthreads`,
+a wgmma wait, a dependency wait) use `CTAMAP_ACC_BEGIN_ORDERED(wait_x)` / `CTAMAP_ACC_END_ORDERED(wait_x)`: the plain timer can run
+before the barrier is done. `check-kernel` says so (W108). The plain timer at the begin does not wait for earlier work either: what is
+still running then counts as waiting. The map then knows how long the passes waited together,
 not when. That time leaves the work and is listed as wait. If only a part of the block's work is on the path, the map says how
 much of the waiting may be in that part. With the `_IF` forms the sum covers the sampled passes only.
 
