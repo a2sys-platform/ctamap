@@ -9,7 +9,7 @@ only added within a major version, never renamed or removed. Times are µs unles
 |---|---|---|
 | `schema` | str | `"ctamap.map/1"` |
 | `unit` | str | `"us"` |
-| `meta` | object | free-form: `key` (step shape), `rank`, `version`, model, GPU... |
+| `meta` | object | free-form: `key` (step shape), `rank`, `version`, model, GPU...; maps of `ctamap profile` also say how the step was cut out of the window: `split`, `steps_in_window`, `cut_by_window` (pieces at its edges), `step_period_us` (from one step to the next) |
 | `span_us` | number | the walked path: first CTA start to last CTA end of the step on this GPU |
 | `timer_resolution_ns` | int | smallest step between distinct `%globaltimer` values seen (32 ns on H100) |
 | `clock_ghz` | number | SM clock fitted from anchors; used only for legacy `%clock64` phase conversion |
