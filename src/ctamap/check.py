@@ -52,7 +52,7 @@ from typing import Optional
 
 POLL_PATTERNS = (r"ld\.volatile", r"ld\.acquire", r"ld\.relaxed", r"\(\s*(?:const\s+)?volatile\s+[\w ]+\*", r"atomic(?:Add|Or|CAS|Max|Min)\w*\s*\(",
                  r"ld_acquire\w*\s*\(", r"\bcuda::atomic", r"mbarrier\.try_wait", r"__nanosleep")
-WAIT_PATTERNS = (r"griddepcontrol\.wait", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
+WAIT_PATTERNS = (r"griddepcontrol\.wait", r"\bpdl_wait\s*\(", r"cudaGridDependencySynchronize\s*\(", r"cuda::.*grid_dependency_sync")
 # operations whose completion only an ordered mark sees
 SYNC_PATTERNS = (*WAIT_PATTERNS, r"__syncthreads\w*\s*\(", r"__threadfence\w*\s*\(", r"\bbar(?:rier)?\.(?:cta\.)?(?:sync|red|arrive\.wait)",
                  r"\bmembar\.", r"\bfence\.(?:acq_rel|sc|proxy)", r"\b(?:cp\.async|wgmma)\.wait_group", r"mbarrier\.try_wait",
