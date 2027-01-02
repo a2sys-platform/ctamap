@@ -204,7 +204,9 @@ def test_one_phase_stamped_both_ways_is_labelled_so(tmp_path):
     lay, raw = capture(tmp_path, STRAIGHT % "CTAMAP_PHASE_ISSUE", phases=("a", "b", "c"))
     _, other = capture(tmp_path, STRAIGHT % "CTAMAP_PHASE", phases=("a", "b", "c"))
     two = Layout((Slot("k", warps=2, phases=("a", "b", "c")),))
-    m = build_map(two, raw + other[R.HDR_WORDS:R.HDR_WORDS + R.WARP_WORDS])
+    second = other[R.HDR_WORDS:R.HDR_WORDS + R.WARP_WORDS]
+    second[0] += 1 << 8  # written by warp 1
+    m = build_map(two, raw + second)
     assert m["nodes"][0]["issue_phases"] == {"b": "some"} and m["nodes"][0]["phase_clock"] == "globaltimer_issue"
     assert "b (some stamps)" in info.phase_clock_evidence(m)["warnings"][0]
 

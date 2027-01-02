@@ -1,7 +1,7 @@
 """Stamps for CuTe DSL kernels (``nvidia-cutlass-dsl``), writing the same ``ctamap1`` record as ``ctamap.cuh``.
 
 A kernel builder takes ``stamp=None`` (the normal build: every call below returns at trace time without emitting
-anything, so the IR is the uninstrumented kernel's) or a dict ``{"warps": W, "phases": [...], "roles": [...]}``
+anything, so the IR is the uninstrumented kernel's) or a dict ``{"phases": [...], "roles": [...], "writers": [0, 8]}``
 (the stamped build), makes ``st = Stamp(stamp)`` at trace time and, inside the kernel, with ``gS`` the int64 stamp
 tensor (the kernel's last argument, the launch's slice of ``Session``'s buffer)::
 
@@ -41,7 +41,13 @@ class Stamp:
         self.on = cfg is not None
         if not self.on:
             return
-        self.warps = int(cfg["warps"])
+        # one writer per CTA by default, as in CUDA C++; "warps": n records warps 0..n-1 instead
+        if "warps" in cfg and "writers" in cfg:
+            raise ValueError("give writers or warps, not both")
+        self.writers = tuple(range(int(cfg["warps"]))) if "warps" in cfg else tuple(map(int, cfg.get("writers", (0,))))
+        self.warps = len(self.writers)
+        if len(set(self.writers)) != self.warps or not all(0 <= w < 32 for w in self.writers):
+            raise ValueError(f"writers are distinct warps of a CTA (0..31), got {self.writers}")
         self.phases = BASE + tuple(cfg.get("phases", ()))
         self.roles = tuple(cfg.get("roles", ()))
         if len(self.phases) > 28:
@@ -50,13 +56,16 @@ class Stamp:
 
     # ------------------------------------------------------------------ PTX pieces
     def _prologue(self) -> str:
-        """p: lane 0 of a recorded warp; w: warp; o: CTA record address."""
+        """p: lane 0 of a recorded warp; w: its record in the CTA; o: CTA record address."""
+        pick = "" if self.writers == tuple(range(self.warps)) else (
+            "mov.u32 t, w; mov.u32 w, " + str(self.warps) + "; "
+            + "".join(f"setp.eq.u32 q, t, {x}; selp.b32 w, {i}, w, q; " for i, x in enumerate(self.writers)))
         return (
             ".reg .pred p, q; .reg .u32 l, tx, ty, tz, nx, ny, t, w, cx, cy, cz, gx, gy, sm; "
             ".reg .u64 c64, o, a, v, g, id; "
             "mov.u32 l, %laneid; mov.u32 tx, %tid.x; mov.u32 ty, %tid.y; mov.u32 tz, %tid.z; "
             "mov.u32 nx, %ntid.x; mov.u32 ny, %ntid.y; mad.lo.u32 t, tz, ny, ty; mad.lo.u32 t, t, nx, tx; "
-            "shr.u32 w, t, 5; setp.eq.u32 p, l, 0; setp.lt.and.u32 p, w, " + str(self.warps) + ", p; "
+            "shr.u32 w, t, 5; " + pick + "setp.eq.u32 p, l, 0; setp.lt.and.u32 p, w, " + str(self.warps) + ", p; "
             "mov.u32 cx, %ctaid.x; mov.u32 cy, %ctaid.y; mov.u32 cz, %ctaid.z; mov.u32 gx, %nctaid.x; "
             "mov.u32 gy, %nctaid.y; mul.wide.u32 id, cz, gy; cvt.u64.u32 c64, cy; add.u64 id, id, c64; "
             "cvt.u64.u32 c64, gx; mul.lo.u64 id, id, c64; cvt.u64.u32 c64, cx; add.u64 id, id, c64; "
@@ -111,8 +120,9 @@ class Stamp:
         body += ("mov.u64 v, %clock64; " if name in GT_LANE else self._timer("v")) + self._wstore(1 + k, "v")
         if name in GT_LANE:
             body += self._timer("g") + self._wstore(GT_LANE[name], "g")
-        if name == "end":  # identity: word 0 bytes 2..3 %smid, bytes 4..7 cta id mod 2^16 | magic << 16 (role: 0..1)
-            body += ("mov.u32 sm, %smid; " + self._wstore(0, "sm", "u16", 2)
+        if name == "end":  # identity: word 0 byte 1 warp + 1, 2..3 %smid, 4..7 cta id mod 2^16 | magic << 16 (role: byte 0)
+            body += ("mad.lo.u32 t, tz, ny, ty; mad.lo.u32 t, t, nx, tx; shr.u32 t, t, 5; add.u32 t, t, 1; "
+                     + self._wstore(0, "t", "u8", 1) + "mov.u32 sm, %smid; " + self._wstore(0, "sm", "u16", 2)
                      + "cvt.u32.u64 t, id; and.b32 t, t, 65535; or.b32 t, t, " + str(WARP_MAGIC << 16) + "; "
                      + self._wstore(0, "t", "u32", 4))
         self._asm(body, self._base(gS), None if pred is None else self._pred(pred))
@@ -172,5 +182,5 @@ class Stamp:
         if not self.on:
             return
         r = self.roles.index(name) + 1
-        body = self._prologue() + "mov.u32 t, " + str(r) + "; " + self._wstore(0, "t", "u16")
+        body = self._prologue() + "mov.u32 t, " + str(r) + "; " + self._wstore(0, "t", "u8")
         self._asm(body, self._base(gS))

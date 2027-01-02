@@ -21,15 +21,18 @@
 // with one coalesced write. CTAMAP_EARLY=1 computes the address and identity at START. Compiler register allocation
 // and occupancy must be measured with `ctamap check-kernel --build`; compare stamped and unstamped execution.
 // Keep the CTA headers zero (Session.zero() does this). Historical overhead tables do not describe this ordered timer.
-// CTA mode (-DCTAMAP_WARPS=1 -DCTAMAP_GUARD=1): warp 0 alone records and the other warps skip every mark; the CTA's
-// start / waited / end are warp 0's (its end is not the CTA's if another warp finishes later), no warp lanes.
+// Who writes. Default (µSmith App. H): one warp per CTA, CTAMAP_WRITERS=0; every other warp skips every mark. The CTA's
+// start / waited / end are then that warp's: choose one that ends last. Warps with different roles need one writer each:
+// CTAMAP_WRITERS=0,8 (nvcc splits -D at a comma: write -DCTAMAP_WRITERS=0\,8) records warps 0 and 8, and the host slot says writers=(0, 8).
+// -DCTAMAP_WARPS=<n> instead records warps 0..n-1, for the one kernel under study.
 //
-// Record per CTA, at buf + cta * (16 + CTAMAP_WARPS * 32) int64 words (cta = linear block id):
+// Record per CTA, at buf + cta * (16 + CTAMAP_WARPS * 32) int64 words (cta = linear block id; with CTAMAP_WRITERS,
+// CTAMAP_WARPS is their number and record w is the w-th writer's):
 //   header  0..15  not written by this header (zero after Session.zero()); older versions wrote a CTA header here
 //           (start / waited / main / end timers and clocks, %smid, cta id, warps, magic CTAMAP_MAGIC) and the host
 //           still reads such records.
 //   warp w  (w < CTAMAP_WARPS; warp = linear thread id / 32), 32 words:
-//           0      bits 0..15 role id + 1 (0: no role set), 16..31 %smid, 32..47 cta id mod 2^16,
+//           0      bits 0..7 role id + 1 (0: no role set), 8..15 warp + 1 (0: older writer), 16..31 %smid, 32..47 cta id mod 2^16,
 //                  48..63 CTAMAP_WARP_MAGIC (the record was written by this version)
 //           1,2,4 %clock64 at start / waited / end (frequency diagnostics only).
 //           3,5..28 %globaltimer at main / named phases (at most 24); no average-frequency conversion.
@@ -74,8 +77,17 @@
 #define CTAMAP_LANE_GT_WAITED 30
 #define CTAMAP_LANE_GT_END 31
 
-#ifndef CTAMAP_WARPS  // warps per CTA that keep a record (warps >= CTAMAP_WARPS record nothing); host must agree
-#define CTAMAP_WARPS 4
+#if defined(CTAMAP_WRITERS) && defined(CTAMAP_WARPS)
+#error "ctamap: give CTAMAP_WRITERS (these warps record) or CTAMAP_WARPS (warps 0..n-1 record), not both"
+#endif
+#ifndef CTAMAP_WARPS
+#ifndef CTAMAP_WRITERS  // the warps of each CTA that record, e.g. 0 or 0,8; the host slot must agree
+#define CTAMAP_WRITERS 0
+#endif
+#define CTAMAP_WARPS CTAMAP_NARG(CTAMAP_WRITERS)
+#ifndef CTAMAP_GUARD
+#define CTAMAP_GUARD 1
+#endif
 #endif
 #ifndef CTAMAP_LOCAL_HEADER  // narrow the ordering read of the CTA-private global header, never user data
 #define CTAMAP_LOCAL_HEADER 0
@@ -98,6 +110,9 @@
 #define CTAMAP_REC_MAGIC_ ((CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC) + CTAMAP_ISSUE_MAGIC_STEP)
 #else
 #define CTAMAP_REC_MAGIC_ (CTAMAP_PACKED ? CTAMAP_PACKED_MAGIC : CTAMAP_WARP_MAGIC)
+#endif
+#ifndef CTAMAP_ENDS_ONLY  // 1: no START and no WAITED timer, for measuring what those two cost; the records are not maps
+#define CTAMAP_ENDS_ONLY 0
 #endif
 #ifndef CTAMAP_DIRECT  // 1: also store every mark to global memory at once (lane 0; the older design). For overhead
 #define CTAMAP_DIRECT 0  // comparisons only (tests/gpu/overhead.py): FIRST / ACC keep register semantics.
@@ -211,12 +226,40 @@ __device__ __forceinline__ unsigned warp() {
 // word 0 of the warp record without the role: magic | cta id mod 2^16 | %smid
 __device__ __forceinline__ long long ident(unsigned id) {
   return (long long)(((unsigned long long)CTAMAP_REC_MAGIC_ << 48) | ((unsigned long long)(id & 0xFFFFu) << 32) |
-                     ((unsigned long long)smid() << 16));
+                     ((unsigned long long)smid() << 16) | ((unsigned long long)((warp() + 1) & 0xFFu) << 8));
+}
+// one bit per warp of the list; 0 if a warp is there twice or cannot exist
+template <unsigned N>
+__device__ constexpr unsigned long long bits(const unsigned (&w)[N]) {
+  unsigned long long m = 0;
+  bool ok = true;
+  for (unsigned i = 0; i < N; ++i) {
+    const unsigned x = w[i];
+    ok = ok && x < 32 && !(m >> (x & 31) & 1);
+    m |= 1ull << (x & 31);
+  }
+  return ok ? m : 0;
+}
+// which record of the CTA this warp writes; ~0u: none
+__device__ __forceinline__ unsigned record() {
+  const unsigned w = warp();
+#ifdef CTAMAP_WRITERS
+  constexpr unsigned writers[] = {CTAMAP_WRITERS};
+  constexpr unsigned long long mask = bits(writers);
+  static_assert(mask != 0, "ctamap: CTAMAP_WRITERS lists distinct warps of a CTA, 0..31");
+  unsigned r = ~0u;
+#pragma unroll
+  for (unsigned i = 0; i < sizeof(writers) / sizeof(writers[0]); ++i)
+    if (w == writers[i]) r = i;
+  return r;
+#else
+  return w < (unsigned)CTAMAP_WARPS ? w : ~0u;
+#endif
 }
 // word offset of lane ln's record word from the stamp pointer; ~0u for warps that record nothing
 __device__ __forceinline__ unsigned slot(unsigned id, unsigned ln) {
-  const unsigned w = warp();
-  return w < (unsigned)CTAMAP_WARPS
+  const unsigned w = record();
+  return w != ~0u
              ? id * (CTAMAP_HDR_WORDS + CTAMAP_WARPS * CTAMAP_WARP_WORDS) + CTAMAP_HDR_WORDS + w * CTAMAP_WARP_WORDS + ln
              : ~0u;
 }
@@ -295,7 +338,7 @@ __device__ __forceinline__ void phase_issue(long long* buf, St& s, unsigned L) {
   keep(buf, s, L, (long long)(((unsigned long long)CTAMAP_ISSUE_TAG << 32) | (unsigned)g));
 #endif
 }
-__device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.r, s.ln, 0, (s.r & ~0xFFFFLL) | role1); }
+__device__ __forceinline__ void keep_role(St& s, long long role1) { s.r = sel(s.r, s.ln, 0, (s.r & ~0xFFLL) | role1); }
 // accumulated phase in lane L, modulo 2^64: begin subtracts the clock, end adds it back plus one count (2^48) and
 // sets bit 63; after n passes lane L holds 2^63 | n * 2^48 | summed nanoseconds. No extra register.
 __device__ __forceinline__ void acc_begin(St& s, unsigned L, long long v) {
@@ -315,7 +358,12 @@ __device__ __forceinline__ St begin(long long* buf) {
   s.ln = lane();
   s.r = 0;
   s.o = ~0u;
-  s.on = CTAMAP_GUARD ? warp() < (unsigned)CTAMAP_WARPS : true;
+  s.on = CTAMAP_GUARD ? record() != ~0u : true;
+#if CTAMAP_ENDS_ONLY
+  if (s.on) place(s);
+  return s;
+#endif
+  if (!s.on) return s;  // never taken without CTAMAP_GUARD
   const long long c = clk();
 #if defined(CTAMAP_ENTRY_CLOCK) && CTAMAP_ENTRY_CLOCK
   // Only before any user work, barrier, or PDL wait. All subsequent reads stay ordered.
@@ -372,10 +420,14 @@ __device__ __forceinline__ void finish(long long* buf, St& s) {
   } while (0)
 #endif
 
-#define CTAMAP_START() ctamap::St ctamap_s = ctamap::begin(ctamap_buf)
+#if CTAMAP_ENDS_ONLY
+#define CTAMAP_WAITED() ((void)0)
+#else
 #define CTAMAP_WAITED()                                                                                        \
   CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 2, ctamap::clk());                                            \
              ctamap::keep(ctamap_buf, ctamap_s, CTAMAP_LANE_GT_WAITED, ctamap::now(ctamap_buf)))
+#endif
+#define CTAMAP_START() ctamap::St ctamap_s = ctamap::begin(ctamap_buf)
 #define CTAMAP_MAIN(dep) CTAMAP_ON_(ctamap::keep(ctamap_buf, ctamap_s, 3, ctamap::now_after(dep, ctamap_buf)))
 #define CTAMAP_ROLE(name) CTAMAP_ON_(ctamap::keep_role(ctamap_s, (long long)(ctamap_role_##name) + 1))
 #define CTAMAP_PHASE(name) CTAMAP_ON_(ctamap::phase(ctamap_buf, ctamap_s, 1 + (ctamap_ph_##name), ctamap::now(ctamap_buf)))

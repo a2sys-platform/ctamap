@@ -178,9 +178,9 @@ After the change: measure the unstamped step (decides), map the new version, `ct
 The default build compiles every mark to nothing (verified by `ctamap check-kernel --sass`), so add marks once and
 never remove them.
 
-Begin with Level 0 and captured graph edges. Use a whole-step CTA map only if a measured comparison shows it
-changes the optimization decision enough to justify its overhead. Select Level 3 for the kernel under study;
-instrument its neighbours only when their waits or handoffs remain ambiguous.
+Use the default form on every kernel that may be on the path: one writer per block, start, end of wait, and 2 to 5 phases that
+end outside the loops. Name every wait inside a kernel `wait_<what>` and declare what it waits for. Record several warps or
+counters only for the one kernel under study.
 
 1. **Level 1** (selected kernels whose internal waits need explanation): `#include <ctamap/ctamap.cuh>`; `CTAMAP_PARAM` as the last parameter;
    `CTAMAP_START();` first; `CTAMAP_WAITED();` right after `griddepcontrol.wait` (or the dependency spin);
@@ -191,19 +191,21 @@ instrument its neighbours only when their waits or handoffs remain ambiguous.
    loops use `CTAMAP_PHASE_FIRST`, `CTAMAP_PHASE_LAST` or `CTAMAP_ACC_BEGIN/END`. A phase is named by the mark that
    ends it (it runs from the previous mark to its own): put `CTAMAP_PHASE(mainloop)` right after the main loop and
    `CTAMAP_PHASE(epilogue)` after the epilogue's stores.
-4. Start from a template (`templates/cuda/*.cu`, `templates/cute/*.py`) for warp-specialized GEMM, split-K, PDL
+4. **Waits**: after a flag spin or any poll, `CTAMAP_PHASE(wait_tile)`; host `Slot(waits={"wait_tile": "<launch>"})`. An
+   undeclared wait is printed as `on ?`, an unmarked one is read as work (W107).
+5. Start from a template (`templates/cuda/*.cu`, `templates/cute/*.py`) for warp-specialized GEMM, split-K, PDL
    consumer, all-reduce.
-5. Check: `ctamap check-kernel kernel.cu --build --sass` must print OK: every path reaches `CTAMAP_END`, `WAITED`
+6. Check: `ctamap check-kernel kernel.cu --build --sass` must print OK: every path reaches `CTAMAP_END`, `WAITED`
    follows the wait, names are declared, loop modes stated, the off build is byte-identical to the stripped source,
    and the stamped build keeps occupancy and shared memory.
-6. Host: `Slot(name, grid=..., warps=<CTAMAP_WARPS>, phases=(...), roles=(...))` in the same order as the macros;
+7. Host: `Slot(name, grid=..., phases=(...), roles=(...))` in the same order as the macros;
    launch the stamped build with the slice pointer as the last argument (docs/collecting.md).
 
-7. Numbers: `ctamap pair -o DIR --manual --wait -- <program>` gives kernel times from a light capture, phase shares from
+8. Numbers: `ctamap pair -o DIR --manual --wait -- <program>` gives kernel times from a light capture, phase shares from
    the ordered one and the overhead of both (docs/collecting.md). Quote those, not the times of a Level 3 map.
 
 ## Do not
 
 - Do not put a mark inside a lane-divergent branch, or a plain `CTAMAP_PHASE` in a loop.
-- Do not stamp every kernel at Level 3; stamp the ones you study (selective stamping), the rest stay Level 0-1.
+- Do not record several warps, or phases inside loops, on every kernel. The default form is for all, the rest for one.
 - Do not compare a stamped step time with an unstamped one.

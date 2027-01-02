@@ -6,6 +6,11 @@ All notable changes are listed here. Versions follow semantic versioning; schema
 
 ## Unreleased (branch comm-handoff)
 
+- **One writer per block is the default** (#38), as in µSmith's map: start, end of wait, and the timer at the end of each
+  phase. `CTAMAP_WRITERS=0,8` / `Slot(writers=(0, 8))` choose the warps, one per role; `summary` names them, and a record
+  written by another warp is refused. Before, warps 0 to 3 recorded: `CTAMAP_WARPS=4` and `Slot(warps=4)` bring that back.
+  Word 0 of a record now also holds the warp's number: a reader from before this change shows no roles for new records.
+  Warps that do not write no longer read the timer at the start. `CTAMAP_ENDS_ONLY=1` measures the cost of start and wait.
 - **Waits inside a kernel** (#35): phases named `wait_*` and `Slot(waits=...)`. Each is charged to the producer launch up to
   the moment it published the data, or to the handoff after it; else it is a `wait` segment. None counts as work any more,
   `received` and `arrive<peer>` included. A consumer released before its producer ended is no longer charged with the whole

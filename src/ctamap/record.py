@@ -4,8 +4,8 @@ per-CTA / per-warp times.
 Formats (``Slot.fmt``):
 
 - ``ctamap1`` (``include/ctamap/ctamap.cuh``, ``ctamap.cute``): per CTA a 16-word header slot and ``warps`` warp
-  records of 32 words each. Warp record word 0 = role + 1 in bits 0..15 (current writers also put %smid in bits
-  16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` for k=0/1/3 (start/waited/end),
+  records of 32 words each. Warp record word 0 = role + 1 in bits 0..7, the writing warp + 1 in 8..15 (older
+  writers: role + 1 in bits 0..15; current ones also put %smid in bits 16..31, the CTA id mod 2^16 in 32..47 and ``WARP_MAGIC`` in 48..63), words 1 + k = ``%clock64`` for k=0/1/3 (start/waited/end),
   ``%globaltimer`` for k=2 (main) and k>=4 (named), words 29/30/31 = ``%globaltimer`` at the warp's start / waited / end. A word
   with bit 63 set is an accumulated phase: bits 0..47 summed ns, bits 48..62 the count (mod 2^15). Older writers also
   filled the 16-word CTA header (header warp's timers and clocks, %smid, CTA id, warps, ``MAGIC``); current ones leave
@@ -70,7 +70,7 @@ class Slot:
     name: str
     kind: str = ""
     grid: tuple = (1, 1, 1)
-    warps: int = 4
+    warps: int = 1  # records per CTA: one writer by default (CTAMAP_WRITERS), or warps 0..n-1 (CTAMAP_WARPS=n)
     phases: tuple = ()  # named phases, CTAMAP_PHASES order
     roles: tuple = ()  # CTAMAP_ROLES order
     stamped: bool = True
@@ -81,6 +81,15 @@ class Slot:
     # wait phase -> what it waits for: a launch's name, "@self:<role>", "@peers", or {"on", "until", "match"}
     # (docs/instrumenting-kernels.md "Waits inside a kernel")
     waits: Optional[dict] = field(default=None, hash=False)
+    writers: tuple = ()  # the warps that record, as CTAMAP_WRITERS gives them; (): warps 0..warps-1
+
+    def __post_init__(self):
+        if self.writers:
+            w = tuple(int(x) for x in self.writers)
+            if len(set(w)) != len(w) or min(w) < 0 or max(w) > 31:
+                raise ValueError(f"{self.name}: writers are distinct warps of a CTA (0..31), got {w}")
+            object.__setattr__(self, "writers", w)
+            object.__setattr__(self, "warps", len(w))
 
     @property
     def ctas(self) -> int:
@@ -108,6 +117,7 @@ class Slot:
                 "phases": list(self.phases), "roles": list(self.roles), "stamped": self.stamped, "fmt": self.fmt,
                 **({"flow": self.flow} if self.flow else {}),
                 **({"waits": self.waits} if self.waits else {}),
+                **({"writers": list(self.writers)} if self.writers else {}),
                 **({"worker": self.worker} if self.worker else {}),
                 **({"cta_jobs": list(self.cta_jobs)} if self.cta_jobs else {})}
 
@@ -115,7 +125,8 @@ class Slot:
     def from_json(cls, d: Mapping) -> "Slot":
         return cls(d["name"], d.get("kind", ""), tuple(d.get("grid", (1, 1, 1))), int(d.get("warps", 4)),
                    tuple(d.get("phases", ())), tuple(d.get("roles", ())), bool(d.get("stamped", True)),
-                   d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())), d.get("worker", ""), d.get("flow"), d.get("waits"))
+                   d.get("fmt", "ctamap1"), tuple(d.get("cta_jobs", ())), d.get("worker", ""), d.get("flow"), d.get("waits"),
+                   tuple(d.get("writers", ())))
 
 
 def check_waits(s: Slot, slots: Mapping) -> None:
@@ -464,12 +475,20 @@ def parse(raw: Sequence[int], layout: Layout, offset_ns: float = 0.0,
                         if v < 1 << 31:
                             issue.append(len(ts))
                         ts.append(rel(x, j))
-                    role1 = q[0] & 0xFFFF
+                    role1 = q[0] & (0xFFFF if q[0] >> 48 in (0, LEGACY_WARP_MAGIC) else 0xFF)
+                    wrote = ((q[0] >> 8) & 0xFF) - 1 if q[0] >> 48 not in (0, LEGACY_WARP_MAGIC) else -1
+                    told = sl.writers[w] if sl.writers else w
+                    if wrote >= 0 and wrote != told:
+                        raise ValueError(f"{sl.name}: record {w} was written by warp {wrote}, the slot says warp {told}: "
+                                         "its writers must be those of CTAMAP_WRITERS")
                     role = role1 - 1 if 0 < role1 <= len(sl.roles) else -1
                     if loop:
                         from .flow import check_loop
                         check_loop(sl, ts, count, checked_shapes)
-                    ws.append(WarpStamp(w, role, tuple(ts), tuple(acc), count, tuple(issue)))
+                    ws.append(WarpStamp(told, role, tuple(ts), tuple(acc), count, tuple(issue)))
+                if lost := set(sl.writers) - {x.warp for x in ws}:
+                    raise ValueError(f"{sl.name}: CTA {c} has no record of warp {min(lost)}, which the slot names as a "
+                                     "writer: build with the same CTAMAP_WRITERS, and name only warps that the CTA has")
                 s = min(x.t[0] for x in ws if x.t[0] is not None) if any(x.t[0] is not None for x in ws) else \
                     min(rel(q[LANE_GT_START], j) for _, q in warps)
                 e = max(rel(q[LANE_GT_END], j) if q[LANE_GT_END] else rel(q[LANE_GT_START], j) + (q[4] - q[1]) / ghz

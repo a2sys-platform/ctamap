@@ -18,10 +18,10 @@ from ctamap.nvrtc import Kernel, ptr, i32
 
 src = open("kernels.cu").read()
 k_norm = Kernel.build(src, "my_kernel")                       # normal build
-k_stmp = Kernel.build(src, "my_kernel", stamped=True, warps=8)   # -DCTAMAP=1 -DCTAMAP_WARPS=8
+k_stmp = Kernel.build(src, "my_kernel", stamped=True, writers=(0, 8))   # warps 0 and 8 write; default: warp 0
 
 sess = Session([Slot("prep", grid=(64,), stamped=False),     # normal build: Level 0 (CUPTI only)
-                Slot("main", kind="gemm", grid=(132,), warps=8, phases=("load", "mma"), roles=("loader", "mma"))])
+                Slot("main", kind="gemm", grid=(132,), writers=(0, 8), phases=("load", "mma"), roles=("loader", "mma"))])
 stream = torch.cuda.current_stream().cuda_stream
 tr = cupti.KernelTracer()
 ...warm up; then the unstamped pass (decides), then the stamped pass:
@@ -80,7 +80,7 @@ ctamap pair --join capture          # join again, no GPU
 | Capture | Build | Used for |
 |---|---|---|
 | `normal` | no marks | reference for both overheads (`--no-normal` leaves it out; the light overhead is then unknown) |
-| `light` | `CTAMAP_LEVEL=1 CTAMAP_WARPS=1 CTAMAP_GUARD=1` | the kernel times |
+| `light` | `CTAMAP_LEVEL=1`, one writer per block (or the writers that its slot names) | the kernel times |
 | `ordered` | every mark | phase shares in percent, and its overhead. Its times are not shown |
 
 `--rounds` (default 2) repeats all three in alternating order; the text shows the range of every overhead over the rounds.
@@ -94,7 +94,7 @@ compiler:
 
 ```python
 from ctamap import passes
-macros = passes.macros(warps=8)            # {} in the normal pass: build without marks, launch without the stamp pointer
+macros = passes.macros(writers=(0, 8))            # {} in the normal pass: build without marks, launch without the stamp pointer
 layout = Layout(tuple(map(passes.slot, slots)))
 layout.save_raw(path, [] if passes.current() == "normal" else words, {"meta": {"key": "decode_B8"}})
 ```

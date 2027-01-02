@@ -117,7 +117,7 @@ ctamap check-kernel my_kernel.cu                    # the rules (any machine)
 ctamap check-kernel my_kernel.cu --build --sass     # + both builds compared, off build == uninstrumented (Linux, NVRTC)
 ```
 
-Then build it twice (normal, and with `-DCTAMAP=1 -DCTAMAP_WARPS=<n>`), give the stamped launch its slice of a
+Then build it twice (normal, and with `-DCTAMAP=1`), give the stamped launch its slice of a
 `ctamap.Session` buffer, and call `Session.build(...)` - see [docs/collecting.md](docs/collecting.md).
 
 `include/` at the top of the repository is a symbolic link to `src/ctamap/include/`; tools that do not follow links
