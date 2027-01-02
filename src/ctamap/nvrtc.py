@@ -182,9 +182,6 @@ class Kernel:
         b = tuple(block) + (1,) * (3 - len(tuple(block)))
         params = (tuple(a[0] for a in args), tuple(a[1] for a in args)) if args else 0
         st = cu.CUstream(int(stream))
-        if smem > 48 << 10:  # the driver refuses more dynamic shared memory unless the function allows it
-            most = cu.CUfunction_attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
-            _ck(cu.cuFuncSetAttribute(self.func, most, smem), f"shared memory of {self.name}")
         if cooperative:
             _ck(cu.cuLaunchCooperativeKernel(self.func, *g, *b, smem, st, params), f"launch(cooperative) {self.name}")
             return
